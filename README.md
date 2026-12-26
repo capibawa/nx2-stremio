@@ -2,6 +2,8 @@
 
 The official Stremio app for Android TV, running natively on a Switch 2 with kaiHEN. This is an unofficial port, not made or supported by Stremio.
 
+**[Download the latest version](https://github.com/capibawa/nx2-stremio/releases/latest)**
+
 The app's ARM64 code runs directly on the CPU, without emulation. The [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer) provides the parts of Android it needs, and [chromium-nx](https://github.com/shodowlo/chromium-nx) provides the Linux underneath.
 
 <img src="screenshots/home.jpg" alt="Home page">
@@ -26,7 +28,7 @@ Films shown: Big Buck Bunny, Sintel and others by the Blender Foundation, CC BY.
 
 ## Install
 
-1. Copy the `switch` folder to the root of your SD card. You need 400 MB of free space.
+1. Download `nx2-stremio-<version>.zip` from the [latest release](https://github.com/capibawa/nx2-stremio/releases/latest) and copy its `switch` folder to the root of your SD card. You need 400 MB of free space.
 2. Hold R while launching a Switch 2 game to open the homebrew menu, then start Stremio.
 3. The first launch downloads Stremio (75 MB) and sets it up.
 4. Sign in with your phone or computer, using the QR code or the link on the screen.
