@@ -25918,6 +25918,35 @@ index 63f22ec..71963df 100644
  	public static interface OnCheckedChangeListener {
  		@Export
  		public void onCheckedChanged(CompoundButton buttonView, boolean isChecked);
+diff --git a/src/api-impl/android/widget/EdgeEffect.java b/src/api-impl/android/widget/EdgeEffect.java
+index eadac94..c6a7270 100644
+--- a/src/api-impl/android/widget/EdgeEffect.java
++++ b/src/api-impl/android/widget/EdgeEffect.java
+@@ -1,18 +1,16 @@
+ package android.widget;
+ 
+ import android.content.Context;
++import android.graphics.Canvas;
+ import android.util.AttributeSet;
+-import android.view.View;
+ 
+-public class EdgeEffect extends View {
++public class EdgeEffect {
+ 
+-	public EdgeEffect(Context context) {
+-		super(context);
+-	}
++	public EdgeEffect(Context context) {}
+ 
+-	public EdgeEffect(Context context, AttributeSet attributeSet) {
+-		super(context, attributeSet);
+-	}
++	public EdgeEffect(Context context, AttributeSet attributeSet) {}
++
++	public boolean draw(Canvas canvas) { return false; }
+ 
+ 	public void setSize(int width, int height) {}
+ 	public void onPull(float deltaDistance) {}
 diff --git a/src/api-impl/android/widget/EditText.java b/src/api-impl/android/widget/EditText.java
 index 9419792..14fbb80 100644
 --- a/src/api-impl/android/widget/EditText.java

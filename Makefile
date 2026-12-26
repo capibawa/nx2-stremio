@@ -52,7 +52,7 @@ ff/pc/lib/libavcodec.a: log/images-pc build/ffmpeg-pc.sh patches/ffmpeg.patch $(
 # the Android layer: its Java, its C, and its compiled Java and that of the core library
 $(B)/api-impl.jar: log/images log/downloads log/alpine apk/tv.apk build/java.sh $(filter-out %.c %.h,$(call files,build/java atlsrc)); $(call run,bash build/java.sh)
 $(B)/libtranslation_layer_main.so: $(B)/api-impl.jar build/layer.py gxsrc/gx/gxhost.h gxsrc/gx/guest/gxhost.c $(filter %.c %.h,$(call files,atlsrc/src)); $(call run,python3 -I build/layer.py)
-$(O)/core.odex: art/out/dex2oat build/compile.sh $(call files,build/compile); $(call run,bash build/compile.sh core)
+$(O)/core.odex: art/out/dex2oat build/compile.sh build/image/artpatch.py $(call files,build/compile); $(call run,bash build/compile.sh core)
 $(O)/api-impl.odex: $(O)/core.odex $(B)/api-impl.jar; $(call run,bash build/compile.sh layer)
 $(O)/stremio-tv.odex: $(O)/api-impl.odex apk/tv.apk image/compiler; $(call run,bash build/compile.sh app)
 

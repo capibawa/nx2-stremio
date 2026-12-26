@@ -7,7 +7,8 @@ A=$TOP/a64/aot; D=$A/usr/lib/java/dex/android_translation_layer; L=/usr/lib/art/
 Y="--no-generate-debug-info --copy-dex-files=false"
 mkdir -p $A/tmp/o; cp $TOP/build/compile/* $A/tmp/
 for w in "$@"; do case $w in
- core) X="--no-generate-debug-info" bash $TOP/build/inroot.sh $A /bin/sh /tmp/core.sh;;
+ core) python3 -I $TOP/build/image/artpatch.py $TOP/a64/atl/usr/lib/art/libart.so $A/usr/lib/art/libart.so || exit 1   # the compiler uses it, as on the console
+  X="--no-generate-debug-info" bash $TOP/build/inroot.sh $A /bin/sh /tmp/core.sh;;
  layer) for j in api-impl ghax; do rm -f $D/$j.jar; python3 -I $TOP/build/image/store.py $TOP/atlb/b/$j.jar $D/$j.jar .depend/ || exit 1; done
   X="$Y" bash $TOP/build/inroot.sh $A /bin/sh /tmp/app.sh $L/api-impl.jar /tmp/o/api-impl.odex 'PCL[]';;
  app) mkdir -p $A/root/stremio; python3 -I $TOP/build/image/store.py $TOP/apk/tv.apk $A/root/stremio/stremio-tv.apk lib/
