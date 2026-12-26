@@ -2,12 +2,10 @@
  * bits - picture.c's way from 10 or 12 bits, and from planes of any size, to
  * what the screen is given: every number against the plain calculation, and
  * four neighbours of one value against that value.
- *
- *   gcc -g -fsanitize=address,undefined -o bits bits.c ../../gxsrc/gx/pace.c -lm && ./bits
  */
 #include <stdio.h>
 #include <time.h>
-#include "../../gxsrc/gx/picture.c"
+#include "picture.c"
 
 struct host_lock *host_lock_new(void) { return (struct host_lock *)1; }
 void host_lock_acquire(struct host_lock *l) { (void)l; }
@@ -44,7 +42,7 @@ static int check(int width, int height, int bits, int across, int down, int pair
 			if (bits > 8) { ((uint16_t *)(u + row * us))[x] = rand() & ((1 << bits) - 1); ((uint16_t *)(v + row * us))[x] = rand() & ((1 << bits) - 1); }
 			else { u[row * us + x] = rand(); v[row * us + x] = rand(); }
 	gx_picture_place(0, 0, 100, 100);
-	if (picture_show(&in, bits, NULL))
+	if (picture_show(&in, bits, NULL, 0))
 		return printf("refused\n");
 	pictures[1].due = 0;
 	out = picture_take();

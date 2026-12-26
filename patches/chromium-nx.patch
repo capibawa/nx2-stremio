@@ -5900,7 +5900,7 @@ index f4c6472..0113ee6 100644
  	if (to_launcher && (appletGetAppletType() == AppletType_Application ||
  			    appletGetAppletType() == AppletType_SystemApplication) &&
 diff --git a/gx/host_posix.c b/gx/host_posix.c
-index dc33c00..5b72de9 100644
+index dc33c00..2d5660f 100644
 --- a/gx/host_posix.c
 +++ b/gx/host_posix.c
 @@ -1,3 +1,4 @@
@@ -6379,14 +6379,37 @@ index dc33c00..5b72de9 100644
   */
  int host_input(struct cdp_input *in)
  {
-@@ -906,6 +1099,12 @@ int host_input(struct cdp_input *in)
+@@ -890,22 +1083,28 @@ int host_input(struct cdp_input *in)
+ 	queued = next = 0;
+ 	memset(queue, 0, sizeof(queue));
+ 	if (sscanf(action, "tap %d %d", &x1, &y1) == 2) {
+-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1, "" };
+-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x1, y1, "" };
++		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1 };
++		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x1, y1 };
+ 	} else if (sscanf(action, "drag %d %d %d %d", &x1, &y1, &x2, &y2) == 4) {
+-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1, "" };
++		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1 };
+ 		for (int i = 1; i <= 8; i++)
+ 			queue[queued++] = (struct cdp_input){ CDP_TOUCH_MOVE, x1 + (x2 - x1) * i / 8,
+-							      y1 + (y2 - y1) * i / 8, "" };
+-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x2, y2, "" };
++							      y1 + (y2 - y1) * i / 8 };
++		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x2, y2 };
+ 	} else if (sscanf(action, "scroll %d", &y1) == 1) {
+-		queue[queued++] = (struct cdp_input){ CDP_SCROLL, 0, y1, "" };
++		queue[queued++] = (struct cdp_input){ CDP_SCROLL, 0, y1 };
+ 	} else if (!strcmp(action, "back")) {
+ 		queue[queued++].type = CDP_BACK;
+ 	} else if (!strcmp(action, "reload")) {
  		queue[queued++].type = CDP_RELOAD;
  	} else if (sscanf(action, "key %d", &x1) == 1) {
- 		queue[queued++] = (struct cdp_input){ CDP_KEY, x1, 0, "" };
+-		queue[queued++] = (struct cdp_input){ CDP_KEY, x1, 0, "" };
++		queue[queued++] = (struct cdp_input){ CDP_KEY, x1, 0 };
 +	} else if (sscanf(action, "down %d", &x1) == 1) {
-+		queue[queued++] = (struct cdp_input){ CDP_KEY_DOWN, x1, 0, "" };
++		queue[queued++] = (struct cdp_input){ CDP_KEY_DOWN, x1, 0 };
 +	} else if (sscanf(action, "up %d", &x1) == 1) {
-+		queue[queued++] = (struct cdp_input){ CDP_KEY_UP, x1, 0, "" };
++		queue[queued++] = (struct cdp_input){ CDP_KEY_UP, x1, 0 };
 +	} else if (!strcmp(action, "memory")) {
 +		gmem_report();
  	} else if (!strcmp(action, "activate")) {
