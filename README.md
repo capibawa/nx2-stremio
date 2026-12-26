@@ -22,7 +22,6 @@ Films shown: Big Buck Bunny, Sintel and others by the Blender Foundation, CC BY.
 
 - HDR output (currently tone-mapped to SDR)
 - Hardware decoding for HEVC and 10-bit video, if homebrew can access it
-- Use the console's language by default
 - In-app trailers
 
 ## Install
