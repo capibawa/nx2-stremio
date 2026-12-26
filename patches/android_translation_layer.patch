@@ -12141,6 +12141,111 @@ index 1febd57..fa9faad 100644
 +		super(name);
 +	}
  }
+diff --git a/src/api-impl/android/content/CacheCleaner.java b/src/api-impl/android/content/CacheCleaner.java
+new file mode 100644
+index 0000000..b527971
+--- /dev/null
++++ b/src/api-impl/android/content/CacheCleaner.java
+@@ -0,0 +1,99 @@
++package android.content;
++
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
++import android.system.StructStat;
++import android.util.Log;
++import java.io.File;
++import java.util.ArrayList;
++import java.util.Collections;
++
++/**
++ * Deletes the oldest files of an app's cache when it gets large, as Android does when storage runs low.
++ * Apps rely on it: Stremio's image cache may take 250 MB, and its web cache has no limit. Here the cache is in /tmp, which is
++ * the memory of the console's Linux kernel (192 MB): when that was full, the kernel stopped, and Stremio with it.
++ */
++final class CacheCleaner extends Thread {
++	private static final String TAG = "CacheCleaner";
++	private static final long LIMIT = 64 << 20;
++	private static final long KEPT = 48 << 20;
++	private static final long INTERVAL_MS = 10000;
++
++	private final File dir;
++
++	CacheCleaner(File dir) {
++		super(TAG);
++		this.dir = dir;
++		setDaemon(true);
++	}
++
++	@Override
++	public void run() {
++		try {
++			while (true) {
++				Thread.sleep(INTERVAL_MS);
++				clean();
++			}
++		} catch (InterruptedException e) {
++			Log.w(TAG, "stopped, the cache can grow without end now", e);
++		}
++	}
++
++	private void clean() {
++		ArrayList<CachedFile> files = new ArrayList<>();
++		collect(dir, files);
++		long size = 0;
++		for (CachedFile file : files)
++			size += file.size;
++		if (size <= LIMIT)
++			return;
++		Collections.sort(files);
++		long before = size;
++		int deleted = 0;
++		for (CachedFile file : files) {
++			if (size <= KEPT)
++				break;
++			if (file.path.delete()) {
++				size -= file.size;
++				deleted++;
++			}
++		}
++		Log.i(TAG, "the cache had " + (before >> 20) + " MB in " + files.size() + " files, " + (size >> 20) + " MB without the oldest " + deleted);
++	}
++
++	private static void collect(File dir, ArrayList<CachedFile> files) {
++		String[] names = dir.list();
++		if (names == null)
++			return;
++		for (String name : names) {
++			File path = new File(dir, name);
++			try {
++				StructStat stat = Os.lstat(path.getPath());
++				if (OsConstants.S_ISDIR(stat.st_mode))
++					collect(path, files);
++				else if (stat.st_blocks > 0)
++					files.add(new CachedFile(path, stat.st_blocks * 512, stat.st_mtime));
++			} catch (ErrnoException e) {
++				// the app has deleted it in the meantime
++			}
++		}
++	}
++
++	private static final class CachedFile implements Comparable<CachedFile> {
++		final File path;
++		final long size;
++		final long written;
++
++		CachedFile(File path, long size, long written) {
++			this.path = path;
++			this.size = size;
++			this.written = written;
++		}
++
++		@Override
++		public int compareTo(CachedFile other) {
++			return Long.compare(written, other.written);
++		}
++	}
++}
 diff --git a/src/api-impl/android/content/ComponentCallbacks.java b/src/api-impl/android/content/ComponentCallbacks.java
 index 0a0a9da..d724b16 100644
 --- a/src/api-impl/android/content/ComponentCallbacks.java
@@ -12167,7 +12272,7 @@ index 3e03f28..6adf547 100644
 +	void onTrimMemory(int level);
 +}
 diff --git a/src/api-impl/android/content/Context.java b/src/api-impl/android/content/Context.java
-index 88fed48..fc5f2c7 100644
+index 88fed48..d235e04 100644
 --- a/src/api-impl/android/content/Context.java
 +++ b/src/api-impl/android/content/Context.java
 @@ -58,11 +58,14 @@ import android.util.DisplayMetrics;
@@ -12211,7 +12316,7 @@ index 88fed48..fc5f2c7 100644
  		sys_config = new Configuration();
  		native_updateConfig(sys_config);
  		ATLLoadedApp primary_application = ATLLoadedApp.getPrimaryApplication();
-@@ -147,8 +153,21 @@ public abstract class Context {
+@@ -147,11 +153,29 @@ public abstract class Context {
  	private static native void nativeRegisterUnifiedPush(String token, String application);
  	protected static native void nativeStartExternalService(Intent service);
  
@@ -12233,6 +12338,14 @@ index 88fed48..fc5f2c7 100644
  		Application application = ATLLoadedApp.getPrimaryApplication().getApplication();
  		application.native_window = native_window;
  		this_application = application;
++		File cache = application.getCacheDir();
++		if (cache != null) {
++			System.setProperty("java.io.tmpdir", cache.getPath()); // as Android does
++			new CacheCleaner(cache).start();
++		}
+ 		return application;
+ 	}
+ 
 diff --git a/src/api-impl/android/content/DialogInterface.java b/src/api-impl/android/content/DialogInterface.java
 index df33dbd..e15c005 100644
 --- a/src/api-impl/android/content/DialogInterface.java
@@ -28789,10 +28902,18 @@ index 0000000..291a884
 +	}
 +}
 diff --git a/src/api-impl/meson.build b/src/api-impl/meson.build
-index a281dca..5cbf4bd 100644
+index a281dca..65cf71f 100644
 --- a/src/api-impl/meson.build
 +++ b/src/api-impl/meson.build
-@@ -367,6 +367,7 @@ srcs = [
+@@ -112,6 +112,7 @@ srcs = [
+ 	'android/content/ActivityNotFoundException.java',
+ 	'android/content/AsyncQueryHandler.java',
+ 	'android/content/BroadcastReceiver.java',
++	'android/content/CacheCleaner.java',
+ 	'android/content/ClipboardManager.java',
+ 	'android/content/ClipData.java',
+ 	'android/content/ClipDescription.java',
+@@ -367,6 +368,7 @@ srcs = [
  	'android/media/MediaRecorder.java',
  	'android/media/MediaRouter.java',
  	'android/media/MediaScannerConnection.java',
@@ -28800,7 +28921,7 @@ index a281dca..5cbf4bd 100644
  	'android/media/Ringtone.java',
  	'android/media/RingtoneManager.java',
  	'android/media/SoundPool.java',
-@@ -490,11 +491,16 @@ srcs = [
+@@ -490,11 +492,16 @@ srcs = [
  	'android/provider/Settings.java',
  	'android/provider/Telephony.java',
  	'android/provider/UserDictionary.java',
@@ -28817,7 +28938,7 @@ index a281dca..5cbf4bd 100644
  	'android/speech/tts/TextToSpeech.java',
  	'android/speech/tts/UtteranceProgressListener.java',
  	'android/speech/tts/Voice.java',
-@@ -513,6 +519,7 @@ srcs = [
+@@ -513,6 +520,7 @@ srcs = [
  	'android/text/Editable.java',
  	'android/text/GetChars.java',
  	'android/text/Html.java',
@@ -28825,7 +28946,7 @@ index a281dca..5cbf4bd 100644
  	'android/text/InputFilter.java',
  	'android/text/Layout.java',
  	'android/text/NoCopySpan.java',
-@@ -575,10 +582,13 @@ srcs = [
+@@ -575,10 +583,13 @@ srcs = [
  	'android/text/util/Linkify.java',
  	'android/transition/AutoTransition.java',
  	'android/transition/ChangeBounds.java',
@@ -28839,7 +28960,7 @@ index a281dca..5cbf4bd 100644
  	'android/transition/TransitionSet.java',
  	'android/transition/Visibility.java',
  	'android/util/AndroidException.java',
-@@ -606,6 +616,7 @@ srcs = [
+@@ -606,6 +617,7 @@ srcs = [
  	'android/util/LongSparseArray.java',
  	'android/util/LruCache.java',
  	'android/util/MapCollections.java',
@@ -28847,7 +28968,7 @@ index a281dca..5cbf4bd 100644
  	'android/util/MathUtils.java',
  	'android/util/Pair.java',
  	'android/util/Patterns.java',
-@@ -613,6 +624,7 @@ srcs = [
+@@ -613,6 +625,7 @@ srcs = [
  	'android/util/PrefixPrinter.java',
  	'android/util/Printer.java',
  	'android/util/Property.java',
@@ -28855,7 +28976,7 @@ index a281dca..5cbf4bd 100644
  	'android/util/Rational.java',
  	'android/util/Size.java',
  	'android/util/SizeF.java',
-@@ -829,6 +841,7 @@ srcs = [
+@@ -829,6 +842,7 @@ srcs = [
  	'com/android/internal/util/FastXmlSerializer.java',
  	'com/android/internal/util/GrowingArrayUtils.java',
  	'com/android/internal/util/XmlUtils.java',
