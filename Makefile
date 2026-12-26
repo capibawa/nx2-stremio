@@ -1,4 +1,4 @@
-# make: the console program (nro1080.nro) and the image (gxw/app.sqfs), and of what they are made only what has changed since the last time
+# make: the console program (nx2-stremio.nro) and the image (nx2-stremio.img), and of what they are made only what has changed since the last time
 # make pc: what the tests in test/ need. make release: the files of a release. What each step says is in log/
 SHELL := /bin/bash
 # one order of files on every machine
@@ -17,7 +17,7 @@ endif
 # anywhere, or the time of the build as long as there are changes that are not committed
 commit := $(shell [ -n "$$(git status --porcelain)" ] || git log -1 --format=%ct)
 $(if $(commit),$(shell echo $(commit) | cmp -s - log/commit || echo $(commit) > log/commit))
-nro1080.nro: export SOURCE_DATE_EPOCH = $(or $(commit),$(shell date +%s))
+nx2-stremio.nro: export SOURCE_DATE_EPOCH = $(or $(commit),$(shell date +%s))
 
 files = $(shell find $(1) -type f -not -path '*/.git/*')
 # a file gets the time at which its step began: what was edited in the meantime is newer, and the next make builds it
@@ -25,7 +25,7 @@ run = @echo "$$(date +%T) $@"; l=log/$(subst /,-,$(@:log/%=%)); touch $$l.began;
 B := atlb/b
 O := a64/aot/tmp/o
 
-all: nro1080.nro gxw/app.sqfs
+all: nx2-stremio.nro nx2-stremio.img
 pc: gxw/gx-out/gx gxw/app-test.sqfs
 release: all; bash build/release.sh
 .PHONY: all pc release
@@ -57,11 +57,11 @@ $(O)/api-impl.odex: $(O)/core.odex $(B)/api-impl.jar; $(call run,bash build/comp
 $(O)/stremio-tv.odex: $(O)/api-impl.odex apk/tv.apk image/compiler; $(call run,bash build/compile.sh app)
 
 # what the console gets
-nro1080.nro: $(wildcard log/commit) ff/nx/lib/libavcodec.a log/downloads build/console.sh build/disk.sh $(call files,build/console gxsrc/gx gxsrc/nro/source); $(call run,bash build/console.sh)
-gxw/app.sqfs: log/fonts icu/libicuuc.so a64/pthread64.so wolf/jni/libwolfssljni.so start/stremio-start art/out/libartcore.so $(B)/libtranslation_layer_main.so \
+nx2-stremio.nro: $(wildcard log/commit) ff/nx/lib/libavcodec.a log/downloads build/console.sh build/disk.sh $(call files,build/console gxsrc/gx gxsrc/nro/source); $(call run,bash build/console.sh)
+nx2-stremio.img: log/fonts icu/libicuuc.so a64/pthread64.so wolf/jni/libwolfssljni.so start/stremio-start art/out/libartcore.so $(B)/libtranslation_layer_main.so \
 	$(O)/api-impl.odex gxsrc/gx/version.h build/image.sh $(call files,image build/image); $(call run,bash build/image.sh)
 
 # what the tests get
 gxw/gx-out/gx: ff/pc/lib/libavcodec.a log/downloads build/pc.sh $(call files,build/pc gxsrc/gx); $(call run,bash build/pc.sh)
 gxw/testcore.so: apk/tv.apk build/pretend.sh test/testca.py test/chain.py; $(call run,bash build/pretend.sh)
-gxw/app-test.sqfs: gxw/app.sqfs $(O)/stremio-tv.odex gxw/testcore.so build/image-test.sh; $(call run,bash build/image-test.sh)
+gxw/app-test.sqfs: nx2-stremio.img $(O)/stremio-tv.odex gxw/testcore.so build/image-test.sh; $(call run,bash build/image-test.sh)

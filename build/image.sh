@@ -76,4 +76,4 @@ sq() { rm -f $2; mksquashfs $1 $2 -comp zstd -Xcompression-level $3 -b 1M -all-r
 mkdir $S/usr/share/stremio; sed -n 's/^#define GX_VERSION "\(.*\)"$/\1/p' $TOP/gxsrc/gx/version.h > $S/usr/share/stremio/version; cp $TOP/image/app $S/usr/share/stremio/app; cp $TOP/image/compiler $S/usr/share/stremio/compiler
 ( cd $S && cat $J/{api-impl,ghax}.jar usr/lib/java/dex/art/oat/arm64/core.odex usr/share/stremio/compiler usr/bin/dex2oat | sha256sum | cut -c1-64 ) > $S/usr/share/stremio/layer
 P=$TOP/a64/app; rm -rf $P; mv $S/stremio $P
-sq $S $TOP/gxw/app.sqfs 22
+sq $S $TOP/nx2-stremio.img 22

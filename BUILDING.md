@@ -10,7 +10,7 @@ You need Ubuntu 24.04 (x86-64) with root access, Docker, 20 GB of free disk spac
 
 **Use a virtual machine or a spare computer.** The scripts start Docker and register QEMU as the system-wide handler for ARM64 programs.
 
-Run `make` in the repository's folder. It makes the console program, `nro1080.nro`, and the image, `gxw/app.sqfs`. After a change, run it again: it only builds what the change affects. If a step fails, `make` shows the end of its log and continues from there the next time. All logs are in `log/`.
+Run `make` in the repository's folder. It makes the console program, `nx2-stremio.nro`, and the image, `nx2-stremio.img`, as a release has them: copy both to `/switch/nx2-stremio` on the SD card. After a change, run it again: it only builds what the change affects. If a step fails, `make` shows the end of its log and continues from there the next time. All logs are in `log/`.
 
 The same commit always gives the same files, as long as Alpine and devkitPro have the same packages. They only keep the latest version of each, so `make` stops when one is not the version that was tested. To use the new versions, run `NEW_PACKAGES=1 make`, then the tests. If `artpatch.py` or `muslpatch.py` fails with them, build the old version from Alpine's `aports`, using the commit listed in `licences/README.md`.
 
