@@ -36,6 +36,7 @@
 #define FONT "assets/droid-sans-fallback.ttf"          /* the image's fonts have a link to it in HOME_DIR */
 #define DATA "/root/d"
 #define OLD_DATA "/root/before"
+#define CACHE "/root/.cache/com.stremio.one"           /* the app's (Context.java): nothing in it is missed */
 #define VERSION "/usr/share/stremio/version"
 #define APP "/usr/share/stremio/app"
 #define LAYER "/usr/share/stremio/layer"
@@ -457,6 +458,7 @@ static int get_app(void)
 		return -1;
 	unlink(HOME_DIR "/app");   /* first of all: with it keep_data() would do its work again after a power cut */
 	remove_tree(HOME_DIR);
+	remove_tree(CACHE);
 	mkdir(HOME_DIR, 0755);
 	mkdir(HOME_DIR "/lib", 0755);
 	mkdir(HOME_DIR "/assets", 0755);

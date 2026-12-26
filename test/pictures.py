@@ -27,4 +27,4 @@ for f in glob.glob(sys.argv[1]+'/*.raw'):
         rgb=shown(rgb/255,trc,prim)*255
         box=np.s_[ys[0]:ys[-1]+1,xs[0]:xs[-1]+1]; out[box]+=(rgb*(255-win[box][...,3:].astype(np.float32))/255).astype(np.int32)
     with open(f[:-3]+'ppm','wb') as o: o.write(b'P6\n%d %d\n255\n'%(w,H)); o.write(out.clip(0,255).astype(np.uint8).tobytes())
-    os.remove(f)
+    t=os.path.getmtime(f); os.utime(f[:-3]+'ppm',(t,t)); os.remove(f)   # keeps when it was shown

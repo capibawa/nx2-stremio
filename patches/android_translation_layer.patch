@@ -12184,10 +12184,10 @@ index 1febd57..fa9faad 100644
  }
 diff --git a/src/api-impl/android/content/CacheCleaner.java b/src/api-impl/android/content/CacheCleaner.java
 new file mode 100644
-index 0000000..b527971
+index 0000000..9ce446f
 --- /dev/null
 +++ b/src/api-impl/android/content/CacheCleaner.java
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,100 @@
 +package android.content;
 +
 +import android.system.ErrnoException;
@@ -12201,13 +12201,14 @@ index 0000000..b527971
 +
 +/**
 + * Deletes the oldest files of an app's cache when it gets large, as Android does when storage runs low.
-+ * Apps rely on it: Stremio's image cache may take 250 MB, and its web cache has no limit. Here the cache is in /tmp, which is
-+ * the memory of the console's Linux kernel (192 MB): when that was full, the kernel stopped, and Stremio with it.
++ * Apps rely on it: Stremio's image cache may take 250 MB, and its web cache has no limit. Here the cache is on the disk that has
++ * the app's data, and that has about 150 MB to spare. Folders count too: the web cache makes some for each answer of a server, which
++ * take more than the answer.
 + */
 +final class CacheCleaner extends Thread {
 +	private static final String TAG = "CacheCleaner";
-+	private static final long LIMIT = 64 << 20;
-+	private static final long KEPT = 48 << 20;
++	private static final long LIMIT = 96 << 20;
++	private static final long KEPT = 72 << 20;
 +	private static final long INTERVAL_MS = 10000;
 +
 +	private final File dir;
@@ -12244,7 +12245,7 @@ index 0000000..b527971
 +		for (CachedFile file : files) {
 +			if (size <= KEPT)
 +				break;
-+			if (file.path.delete()) {
++			if (file.path.delete()) {   // a folder only once it is empty
 +				size -= file.size;
 +				deleted++;
 +			}
@@ -12262,7 +12263,7 @@ index 0000000..b527971
 +				StructStat stat = Os.lstat(path.getPath());
 +				if (OsConstants.S_ISDIR(stat.st_mode))
 +					collect(path, files);
-+				else if (stat.st_blocks > 0)
++				if (stat.st_blocks > 0)
 +					files.add(new CachedFile(path, stat.st_blocks * 512, stat.st_mtime));
 +			} catch (ErrnoException e) {
 +				// the app has deleted it in the meantime
@@ -12313,7 +12314,7 @@ index 3e03f28..6adf547 100644
 +	void onTrimMemory(int level);
 +}
 diff --git a/src/api-impl/android/content/Context.java b/src/api-impl/android/content/Context.java
-index 88fed48..d235e04 100644
+index 88fed48..9e15ad5 100644
 --- a/src/api-impl/android/content/Context.java
 +++ b/src/api-impl/android/content/Context.java
 @@ -58,11 +58,14 @@ import android.util.DisplayMetrics;
@@ -12387,6 +12388,15 @@ index 88fed48..d235e04 100644
  		return application;
  	}
  
+@@ -289,7 +313,7 @@ public abstract class Context {
+ 
+ 	public File getCacheDir() {
+ 		if (cache_dir == null) {
+-			cache_dir = new File("/tmp/atl_cache/" + getPackageName());
++			cache_dir = new File(System.getenv("HOME") + "/.cache/" + getPackageName()); // stays for the next start, unlike /tmp
+ 		}
+ 		if (!cache_dir.exists()) {
+ 			if (!cache_dir.mkdirs()) {
 diff --git a/src/api-impl/android/content/DialogInterface.java b/src/api-impl/android/content/DialogInterface.java
 index df33dbd..e15c005 100644
 --- a/src/api-impl/android/content/DialogInterface.java
