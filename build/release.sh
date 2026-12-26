@@ -1,6 +1,6 @@
 # release.sh: a release, from the image and the console program as they are. Two files, to be offered side by side under the tag v<version>: the zip
 # with the files for the SD card, the readme and the licences, which the console program updates itself from (gx/update.c); and the source of
-# everything in it, ours (source/, the repository) and the others' (upstream/)
+# everything in it, ours (source/, the repository) and the others' (upstream/), under a name that nobody takes for the download
 set -eE -o pipefail
 cd /tmp/w; V=$(sed -n 's/^#define GX_VERSION "\(.*\)"$/\1/p' gxsrc/gx/version.h); P=/tmp/w/rel; O=${OUT:-/tmp/w/release-$V}; N=nx2-stremio-$V; D=$P/zip; R=$P/$N-source/source
 strings -n 4 nro1080.nro | grep -Fx "$V" > /dev/null || { echo "nro1080.nro is not version $V (console.sh)"; exit 1; }
@@ -18,5 +18,5 @@ cat $R/licences/README.md $R/setup.sh $R/build/{all,wolfssl}.sh > $P/list
 cmp -s $P/list srcs/list || { rm -rf srcs; python3 build/release/sources.py a64/atldev/lib/apk/db/installed a64/astage srcs; cp $P/list srcs/list; }
 cp -al srcs $P/$N-source/upstream; rm $P/$N-source/upstream/list
 
-rm -f $O/$N.zip $O/$N-source.tar; (cd $D; zip -qr $O/$N.zip README.md licences switch); tar -C $P --owner=0 --group=0 -cf $O/$N-source.tar $N-source
+rm -f $O/$N.zip $O/source-code-for-developers.tar; (cd $D; zip -qr $O/$N.zip README.md licences switch); tar -C $P --owner=0 --group=0 -cf $O/source-code-for-developers.tar $N-source
 rm -rf $O/README.md $O/source; cp $D/README.md $O/; cp -r $R $O/source; ls -la $O; find $R -type f | wc -l

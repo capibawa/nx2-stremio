@@ -70,6 +70,6 @@ You can also update by hand: copy the `switch` folder from the new download over
 ## Sharing
 
 - **Never share a `stremio-data.ext4` that you have used.** It contains your login and your add-ons' keys.
-- If you redistribute this download, the GPL requires you to offer the release's `-source.tar` alongside it. `licences/README.md` lists every component and its licence.
+- If you redistribute this download, the GPL requires you to offer the release's `source-code-for-developers.tar` alongside it. `licences/README.md` lists every component and its licence.
 
 To build the port yourself or contribute, see [BUILDING.md](https://github.com/capibawa/nx2-stremio/blob/main/BUILDING.md).

@@ -1,6 +1,6 @@
 # Licences
 
-These are the components of a build and their licences. The full licence texts are in this folder. The release's `-source.tar` contains the source of our own code and of every component under the GPL, LGPL or MPL. Stremio's app is not part of a build: the console downloads it from Stremio.
+These are the components of a build and their licences. The full licence texts are in this folder. The release's `source-code-for-developers.tar` contains the source of our own code and of every component under the GPL, LGPL or MPL. Stremio's app is not part of a build: the console downloads it from Stremio.
 
 ## Modified or bundled components
 
