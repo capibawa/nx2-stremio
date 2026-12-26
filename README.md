@@ -64,7 +64,7 @@ You can also update by hand: copy the `switch` folder from the new download over
 
 ## Troubleshooting
 
-- Logs are saved to `/switch/nx2-stremio/log.txt` and overwritten on each launch. Copy the file before you start Stremio again.
+- Logs are saved to `/switch/nx2-stremio/log.txt` and overwritten on each launch. Copy the file before you start Stremio again. It names the servers that Stremio connected to, but leaves out keys, links and titles.
 - If the download keeps failing, get [the app](https://dl.strem.io/android/v1.14.1-androidTV/com.stremio.one-1.14.1-104545729-arm64-v8a.apk) on another device and save it as `/switch/nx2-stremio/stremio.apk`.
 
 ## Sharing

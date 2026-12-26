@@ -845,7 +845,7 @@ index 0000000..42444ce
 +	return 0;
 +}
 diff --git a/gx/gsys.c b/gx/gsys.c
-index 43133c6..13d6a30 100644
+index 43133c6..5289784 100644
 --- a/gx/gsys.c
 +++ b/gx/gsys.c
 @@ -1,3 +1,4 @@
@@ -1193,7 +1193,7 @@ index 43133c6..13d6a30 100644
 +			self->blocked = f->x[0] == 0 ? was | *set : f->x[0] == 1 ? was & ~*set : *set;
 +		if (old)
 +			*old = was;
- 		return 0;
++		return 0;
 +	}
 +	case 132: {                        /* sigaltstack */
 +		uint64_t was[3];
@@ -1203,7 +1203,7 @@ index 43133c6..13d6a30 100644
 +			memcpy(self->alt_stack, (void *)f->x[0], sizeof(was));
 +		if (f->x[1])
 +			memcpy((void *)f->x[1], was, sizeof(was));
-+		return 0;
+ 		return 0;
 +	}
  	case 129: case 130: case 131:      /* kill, tkill, tgkill */
 +		if (nr != 129 && is_end_wait((int)(nr == 131 ? f->x[2] : f->x[1])))
@@ -1353,13 +1353,20 @@ index 43133c6..13d6a30 100644
  	if (f->x[8] == 167 && f->x[0] == 15 /* prctl(PR_SET_NAME) */ && f->x[1]) {
  		strncpy(self->name, (const char *)f->x[1], sizeof(self->name) - 1);
  		self->name[sizeof(self->name) - 1] = 0;
-@@ -912,8 +1185,15 @@ long gx_do_syscall(struct gx_frame *f)
+@@ -912,8 +1185,22 @@ long gx_do_syscall(struct gx_frame *f)
  			__atomic_add_fetch(&kind_calls[nr], 1, __ATOMIC_RELAXED);
  			__atomic_add_fetch(&kind_ns[nr], host_now_ns() - t0, __ATOMIC_RELAXED);
  		}
 +		/* openat, faccessat and newfstatat never wait for anybody else's doing. */
-+		if ((nr == 56 || nr == 48 || nr == 79) && host_now_ns() - t0 > 100000000)
-+			host_log("gx: %s took %d ms to look up\n", (char *)f->x[1], (int)((host_now_ns() - t0) / 1000000));
++		if ((nr == 56 || nr == 48 || nr == 79) && host_now_ns() - t0 > 100000000) {
++			char line[300];
++			struct gx_iovec text = { line };
++
++			/* Through the filter: Stremio's server names a folder after the torrent. */
++			text.len = snprintf(line, sizeof(line), "gx: %.200s took %d ms to look up\n", (char *)f->x[1],
++					    (int)((host_now_ns() - t0) / 1000000));
++			gx_print(2, &text, 1);
++		}
  	}
  	self->nr = -1;
 +	if (ret == -LKL_EINTR || (ret <= -512 && ret >= -516)) {   /* 512...: the kernel's own ERESTART codes */
@@ -1717,7 +1724,7 @@ index 0000000..6d6a2ef
 +
 +#endif
 diff --git a/gx/host_nx.c b/gx/host_nx.c
-index f4c6472..93b3831 100644
+index f4c6472..0113ee6 100644
 --- a/gx/host_nx.c
 +++ b/gx/host_nx.c
 @@ -1,3 +1,4 @@
@@ -3520,11 +3527,30 @@ index f4c6472..93b3831 100644
  	if (strncmp(name, "egl", 3) && strncmp(name, "gl", 2))
  		return NULL;
  	glwin_init(&gl_host);
-@@ -2976,7 +3766,8 @@ static int net_add(void)
+@@ -2937,7 +3727,7 @@ static int net_add(void)
+ 	struct lkl_netdev_args args;
+ 	struct lkl_netdev *nd;
+ 	static uint8_t mac[6];
+-	int id;
++	int id, resolvers;
+ 
+ 	{
+ 		/* More room than libnx asks for by default: the system gives
+@@ -2968,15 +3758,16 @@ static int net_add(void)
+ 		nifmGetCurrentIpConfigInfo(&addr, &mask, &gateway, &dns, &dns2);
+ 		nifmExit();
+ 	}
++	resolvers = !!dns + !!dns2;
+ 	if (!dns)
+ 		dns = inet_addr("1.1.1.1");
+ 	nd = nat_create(dns, dns2, mac);
+ 	memset(&args, 0, sizeof(args));
+ 	args.mac = mac;
  	id = nd ? lkl_netdev_add(nd, &args) : -1;
- 	host_log("gx: network device %d, resolver %s", id, inet_ntoa((struct in_addr){ dns }));
- 	host_log(" and %s\n", dns2 ? inet_ntoa((struct in_addr){ dns2 }) : "no other");
+-	host_log("gx: network device %d, resolver %s", id, inet_ntoa((struct in_addr){ dns }));
+-	host_log(" and %s\n", dns2 ? inet_ntoa((struct in_addr){ dns2 }) : "no other");
 -	log_server_start();
++	host_log("gx: network device %d, %d resolvers from the console\n", id, resolvers);
 +	if (profiling)
 +		log_server_start();
  	return id;
@@ -6714,7 +6740,7 @@ index 5d9ba2e..9a70bf8 100644
  		goto out_free;
  
 diff --git a/gx/nat.c b/gx/nat.c
-index d8a1c4b..12a397b 100644
+index d8a1c4b..36a49f4 100644
 --- a/gx/nat.c
 +++ b/gx/nat.c
 @@ -1,3 +1,4 @@
@@ -6722,7 +6748,28 @@ index d8a1c4b..12a397b 100644
  /*
   * nat.c - a network device for LKL made of host sockets.
   *
-@@ -594,6 +595,39 @@ static struct udp_flow *udp_flow(struct nat *nat, uint16_t gport)
+@@ -363,8 +364,7 @@ static void tcp_open(struct nat *nat, uint16_t gport, uint32_t remote, uint16_t
+ 	c->timer = c->active = now_ms();
+ 	c->life = ++nat->lives;
+ 	if (connect(c->fd, (struct sockaddr *)&sa, sizeof(sa)) && errno != EINPROGRESS) {
+-		COMPLAIN("cannot connect to %u.%u.%u.%u:%u (error %d)\n", remote >> 24, remote >> 16 & 255,
+-			 remote >> 8 & 255, remote & 255, rport, errno);
++		COMPLAIN("cannot connect to port %u (error %d)\n", rport, errno);
+ 		tcp_reset(nat, c);
+ 	}
+ }
+@@ -476,9 +476,7 @@ static void tcp_host_event(struct nat *nat, struct tcp_conn *c, int revents)
+ 			return;
+ 		if (getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &error, &len) || error ||
+ 		    (revents & (POLLERR | POLLHUP | POLLNVAL))) {
+-			COMPLAIN("connection to %u.%u.%u.%u:%u failed (error %d, events %#x)\n",
+-				 c->remote >> 24, c->remote >> 16 & 255, c->remote >> 8 & 255,
+-				 c->remote & 255, c->rport, error, revents);
++			COMPLAIN("a connection to port %u failed (error %d, events %#x)\n", c->rport, error, revents);
+ 			tcp_reset(nat, c);
+ 			return;
+ 		}
+@@ -594,6 +592,39 @@ static struct udp_flow *udp_flow(struct nat *nat, uint16_t gport)
  	return f;
  }
  
@@ -6762,7 +6809,7 @@ index d8a1c4b..12a397b 100644
  static void udp_input(struct nat *nat, uint32_t remote, const uint8_t *udp, size_t len)
  {
  	struct sockaddr_in sa = { 0 };
-@@ -601,6 +635,8 @@ static void udp_input(struct nat *nat, uint32_t remote, const uint8_t *udp, size
+@@ -601,6 +632,8 @@ static void udp_input(struct nat *nat, uint32_t remote, const uint8_t *udp, size
  
  	if (len < 8 || get16(udp + 4) < 8 || get16(udp + 4) > len)
  		return;
@@ -6771,7 +6818,7 @@ index d8a1c4b..12a397b 100644
  	f = udp_flow(nat, get16(udp));
  	if (!f)
  		return;
-@@ -645,8 +681,13 @@ static void udp_host_event(struct nat *nat, struct udp_flow *f)
+@@ -645,8 +678,13 @@ static void udp_host_event(struct nat *nat, struct udp_flow *f)
  			return;
  		udp = slot->data + 34;
  		n = recvfrom(f->fd, udp + 8, FRAME_MAX - 42, 0, (struct sockaddr *)&sa, &sa_len);
@@ -6786,7 +6833,7 @@ index d8a1c4b..12a397b 100644
  		remote = ntohl(sa.sin_addr.s_addr);
  		if ((remote == nat->dns || (nat->dns2 && remote == nat->dns2)) && ntohs(sa.sin_port) == 53) {
  			remote = NAT_DNS;
-@@ -757,6 +798,8 @@ static int nat_rx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
+@@ -757,6 +795,8 @@ static int nat_rx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
  	return len;
  }
  
@@ -6795,7 +6842,7 @@ index d8a1c4b..12a397b 100644
  /* Waits for the host sockets and turns what they bring into frames. */
  static int nat_poll(struct lkl_netdev *nd)
  {
-@@ -833,6 +876,13 @@ static int nat_poll(struct lkl_netdev *nd)
+@@ -833,6 +873,13 @@ static int nat_poll(struct lkl_netdev *nd)
  
  			while (recv(nat->wake_fd, drain, sizeof(drain), 0) > 0)
  				;
@@ -7786,31 +7833,40 @@ index 0000000..d76d1e1
 +#endif
 diff --git a/gx/print.c b/gx/print.c
 new file mode 100644
-index 0000000..6fdb929
+index 0000000..480f2c6
 --- /dev/null
 +++ b/gx/print.c
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,148 @@
 +/*
 + * print.c - what the guest prints, on its way into the log.
 + *
 + * People pass that log on when something goes wrong, and the addresses in it
 + * work like keys: a link from a debrid service, or an add-on's with the
-+ * account in it, opens for anybody. Of an address only the server is kept.
++ * account in it, opens for anybody. Of an address only the server is kept, and
++ * of its name the last two parts: a hosted add-on can have its user's name
++ * before them.
 + *
 + * Addresses come plain, in JSON with its slashes escaped, and as a part of
-+ * another address, encoded once or twice.
++ * another address, encoded once or twice. Stremio's own server prints what it
++ * is asked for, with the film in it, or the torrent.
 + */
++#include <ctype.h>
 +#include <string.h>
 +#include <strings.h>
 +#include "gx.h"
 +
-+static const char *const marks[] = { "://", ":\\/\\/", "%3a%2f%2f", "%253a%252f%252f" };
++/* What stands before a server's name. */
++static const char *const marks[] = {
++	"://", ":\\/\\/", "%3a%2f%2f", "%253a%252f%252f",
++	/* messages of Java's and OkHttp's */
++	"resolve host \"", "failed to connect to /", "failed to connect to ", "Hostname ",
++	/* Stremio's server; the first part of the path is taken for the name */
++	"-> GET /", "-> HEAD /", "-> POST /",
++};
 +
-+/* The length of what stands between "https" and the server, or 0. */
++/* The length of the mark at s, or 0. */
 +static size_t mark_at(const char *s, size_t len)
 +{
-+	if (*s != ':' && *s != '%')
-+		return 0;
 +	for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
 +		size_t n = strlen(marks[i]);
 +
@@ -7820,9 +7876,20 @@ index 0000000..6fdb929
 +	return 0;
 +}
 +
++/* A torrent's hash: a word of 40 hexadecimal digits. */
++static int is_hash(const char *s, size_t len)
++{
++	size_t n = 0;
++
++	while (n < len && isxdigit((unsigned char)s[n]))
++		n++;
++	return n == 40 && (n == len || !isalnum((unsigned char)s[n]));
++}
++
++/* Not at an apostrophe: addresses have them as they are, in a film's name. */
 +static int ends_address(char c)
 +{
-+	return (unsigned char)c <= ' ' || strchr("\"'<>`", c);
++	return (unsigned char)c <= ' ' || strchr("\"<>", c);
 +}
 +
 +struct printed {
@@ -7849,11 +7916,28 @@ index 0000000..6fdb929
 +	}
 +}
 +
++/* A server's name, and its port. */
++static void print_server(struct printed *p, const char *s, size_t len)
++{
++	const char *port = memchr(s, ':', len);
++	size_t from = port ? (size_t)(port - s) : len;
++
++	for (int dots = 0; from; from--)
++		if (s[from - 1] == '.' && ++dots == 2)
++			break;
++	if (from)
++		print(p, "*.", 2);
++	print(p, s + from, len - from);
++}
++
 +/* write() and writev() to the console, 1 or 2. Returns how much that was. */
 +long gx_print(int fd, const struct gx_iovec *iov, int count)
 +{
++	/* Within an address, past the server: 1 until something was left out.
++	 * It may go on in the thread's next write(), as the C library cuts long
++	 * lines, and prints what it does not buffer in pieces. */
++	static __thread int hiding;
 +	struct printed p = { .fd = fd };
-+	int hiding = 0;         /* within an address, past the server */
 +	long total = 0;
 +
 +	for (int piece = 0; piece < count; piece++) {
@@ -7865,10 +7949,18 @@ index 0000000..6fdb929
 +			size_t n, server, end;
 +
 +			if (hiding && !ends_address(s[i])) {
++				if (hiding == 1)
++					print(&p, "/...", 4);
++				hiding = 2;
 +				i++;
 +				continue;
 +			}
 +			hiding = 0;
++			if ((!i || !isalnum((unsigned char)s[i - 1])) && is_hash(s + i, len - i)) {
++				print(&p, "...", 3);
++				i += 40;
++				continue;
++			}
 +			n = mark_at(s + i, len - i);
 +			if (!n) {
 +				print(&p, s + i++, 1);
@@ -7880,11 +7972,12 @@ index 0000000..6fdb929
 +			for (server = end = i; end < len && !ends_address(s[end]) && !strchr("/?#%\\", s[end]); end++)
 +				if (s[end] == '@')
 +					server = end + 1;
-+			print(&p, s + server, end - server);
++			if (is_hash(s + server, end - server))
++				print(&p, "...", 3);
++			else
++				print_server(&p, s + server, end - server);
 +			/* Without a server it is a file of our own. */
-+			hiding = end > i && end < len && !ends_address(s[end]);
-+			if (hiding)
-+				print(&p, "/...", 4);
++			hiding = end > i || end == len;
 +			i = end;
 +		}
 +	}
