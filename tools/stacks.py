@@ -1,7 +1,7 @@
 # stacks.py AT OUT [TIMES]: AT seconds from now, where every thread of the run (LANE) is, TIMES times 2 s apart
 import ctypes,os,re,subprocess,sys,time
 from names import Names
-lane=os.environ.get('LANE',''); L=f'/tmp/w/app{lane}.log'; c=ctypes.CDLL(None); time.sleep(float(sys.argv[1])); marks=[]
+lane=os.environ.get('LANE',''); L=f'app{lane}.log'; c=ctypes.CDLL(None); time.sleep(float(sys.argv[1])); marks=[]
 # by the container: a process whose first thread has ended shows no command line
 pid=int(next(l.split()[0] for l in subprocess.run(['docker','top','stremio-run'+lane,'-o','pid,comm'],capture_output=True,text=True).stdout.splitlines() if l.split()[1].startswith('qemu')))
 print(open(f'/proc/{pid}/status').read()[:400])

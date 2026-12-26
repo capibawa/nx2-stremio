@@ -1,5 +1,5 @@
 # sources.py INSTALLED IMAGE OUT: the source, for the archive beside a release (GPL-2 3, LGPL-2.1 4 and 6), of what our patches and scripts do not carry themselves:
-# the projects we changed, at the versions that setup.sh and build/all.sh use, and Alpine's packages (apk's database INSTALLED) in the folder IMAGE whose licence asks for it, with Alpine's build instructions
+# the projects we changed, at the versions that build/sources.sh and build/downloads.sh use, and Alpine's packages (apk's database INSTALLED) in the folder IMAGE whose licence asks for it, with Alpine's build instructions
 import hashlib,os,re,subprocess,sys
 import licences
 installed,image,out=sys.argv[1:]
@@ -14,9 +14,9 @@ def save(path,data,digest=None):
     os.makedirs(os.path.dirname(path),exist_ok=True); open(path,'wb').write(data)
 
 os.makedirs(out,exist_ok=True)
-for name,folder in ('chromium-nx','gxsrc'),('lkl-linux','gxw/linux'),('android_translation_layer','atlsrc'),('art_standalone','art/rel'):   # as they were at the commit, without our patch
-    subprocess.run(['bash','-o','pipefail','-c','git -C "$0" archive --prefix="$1/" HEAD | xz -T0 > "$2/$1.tar.xz"','/tmp/w/'+folder,name,out],check=True); print(name,flush=True)
-for name,path in ('ffmpeg-9.1.tar.xz','ff/ffmpeg-9.1.tar.xz'),('wolfssl-5.9.6.tar.gz','wolf/w.tgz'): save(f'{out}/{name}',open('/tmp/w/'+path,'rb').read())
+for name,folder,commit in ('chromium-nx','gxsrc','base'),('lkl-linux','gxw/linux','HEAD'),('android_translation_layer','atlsrc','base'),('art_standalone','art/rel','base'):   # without our patch (base: sources.sh)
+    subprocess.run(['bash','-o','pipefail','-c','git -C "$0" archive --prefix="$1/" "$3" | xz -T0 > "$2/$1.tar.xz"',folder,name,out,commit],check=True); print(name,flush=True)
+for name,path in ('ffmpeg-9.1.tar.xz','ff/ffmpeg-9.1.tar.xz'),('wolfssl-5.9.6.tar.gz','wolf/w.tgz'): save(f'{out}/{name}',open(path,'rb').read())
 for origin,p in sorted({p['o']:p for p in licences.shipped(installed,image) if asks(p)}.items()):
     script,sources=licences.recipe(p); save(f'{out}/alpine/{origin}/APKBUILD',script)
     for name,url,digest in sources:

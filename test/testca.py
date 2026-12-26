@@ -4,7 +4,7 @@ import sys,datetime
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import hashes,serialization as S
-so=bytearray(open(sys.argv[1],'rb').read()); D='/tmp/w/mock/'
+so=bytearray(open(sys.argv[1],'rb').read()); D='mock/'
 raw=lambda k:k.public_bytes(S.Encoding.X962,S.PublicFormat.UncompressedPoint)
 for c in x509.load_pem_x509_certificates(open('/etc/ssl/certs/ca-certificates.crt','rb').read()):
     k=c.public_key()

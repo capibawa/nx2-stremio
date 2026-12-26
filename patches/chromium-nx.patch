@@ -52,7 +52,7 @@ index 79c71d5..d3bb765 100644
 +	{ tail -n 40 /tmp/lkl-build.log; exit 1; }
  ls -la tools/lkl/liblkl.a
 diff --git a/gx/build-nx.sh b/gx/build-nx.sh
-index e9f045f..b52fcce 100644
+index e9f045f..de3c1d5 100644
 --- a/gx/build-nx.sh
 +++ b/gx/build-nx.sh
 @@ -1,6 +1,7 @@
@@ -65,7 +65,15 @@ index e9f045f..b52fcce 100644
  #
  #   docker exec lkl-gx-nx bash /project/gx/build-nx.sh
  #
-@@ -19,8 +20,12 @@
+@@ -9,7 +10,6 @@
+ #   docker run -d --name lkl-gx-nx -v <repository>:/project -v lklwork:/work \
+ #       devkitpro/devkita64:latest sleep infinity
+ #   docker exec lkl-gx-nx apt-get install -y flex bison bc libelf-dev cpio rsync build-essential
+-# The guest programs come from the sysroot build-pc.sh made (/work/gx-out).
+ #
+ # SWITCH2=1 builds for the Switch 2 instead, with libounce (libnx for the
+ # Switch 2) and OunceVK (its EGL and GLES) from ounce-devkit
+@@ -19,8 +19,12 @@
  #       ounce-devkit sleep infinity
  #   docker exec cnx-nx2 apt-get install -y flex bison bc libelf-dev cpio rsync build-essential python3
  #   docker exec -e SWITCH2=1 cnx-nx2 bash /project/gx/build-nx.sh
@@ -80,12 +88,12 @@ index e9f045f..b52fcce 100644
  set -eu
  
  export DEVKITPRO=/opt/devkitpro
-@@ -39,18 +44,8 @@ SRC=$(cd "$(dirname "$0")" && pwd)
+@@ -39,30 +43,14 @@ SRC=$(cd "$(dirname "$0")" && pwd)
  LINUX=${LINUX:-/work/linux-nx$SFX}
  LKL=$LINUX/tools/lkl
  OUT=${OUT:-/work/gx-nx$SFX}
 -DIST=$SRC/dist-nx$SFX
- PC_OUT=${PC_OUT:-/work/gx-out}
+-PC_OUT=${PC_OUT:-/work/gx-out}
 -PC_SYSROOT=$PC_OUT/sysroot
  CROSS=aarch64-none-elf-
 -# UNIX: AF_UNIX sockets and socketpair(), as in build-lkl.sh.
@@ -99,7 +107,21 @@ index e9f045f..b52fcce 100644
  
  mkdir -p "$OUT/obj" "$OUT/lkl"
  
-@@ -77,6 +72,7 @@ for f in Makefile os.h init.h kern.h hostfs_lkl.c; do
+ echo "== kernel"
+ if [ ! -d "$LINUX" ]; then
+-	# A copy of the PC's kernel tree (build-lkl.sh), built apart.
+-	if [ -d /work/linux/.git ]; then
+-		git clone -q file:///work/linux "$LINUX"
+-	else
+-		cp -a /work/linux "$LINUX"
+-		make -C "$LINUX" mrproper >/dev/null 2>&1 || true
+-	fi
++	git -C /work/linux worktree prune
++	git -C /work/linux worktree add -q --detach "$LINUX" HEAD
+ fi
+ # hostfs, UML's filesystem of the host's files, made to build in LKL: the
+ # browser's profile and downloads are folders of the SD card (gx/hostfs_nx.c
+@@ -77,6 +65,7 @@ for f in Makefile os.h init.h kern.h hostfs_lkl.c; do
  		rm -f "$LKL/lib/lkl.o"
  	fi
  done
@@ -107,7 +129,7 @@ index e9f045f..b52fcce 100644
  # UML's hostfs forgets every name as soon as it is unused, so that what the
  # host changes behind it is seen: each lookup went to the card (3000 a page
  # load). Nothing else writes these folders here: names are kept.
-@@ -85,30 +81,11 @@ if grep -q "sb->s_d_op = &simple_dentry_operations;" "$LINUX/fs/hostfs/hostfs_ke
+@@ -85,30 +74,11 @@ if grep -q "sb->s_d_op = &simple_dentry_operations;" "$LINUX/fs/hostfs/hostfs_ke
  		"$LINUX/fs/hostfs/hostfs_kern.c"
  	rm -f "$LKL/lib/lkl.o"
  fi
@@ -140,15 +162,20 @@ index e9f045f..b52fcce 100644
  if [ ! -e "$OUT/lkl-nro.o" ] || [ "$LKL/lib/lkl.o" -nt "$OUT/lkl-nro.o" ]; then
  	# Without debug information, and with .rodata writable: the kernel's
  	# holds pointers that are relocated when the NRO is loaded, and the
-@@ -131,6 +108,7 @@ cp "$LKL"/lib/{iomem.c,iomem.h,jmp_buf.c,jmp_buf.h,utils.c,virtio.c,virtio.h,vir
+@@ -131,9 +101,11 @@ cp "$LKL"/lib/{iomem.c,iomem.h,jmp_buf.c,jmp_buf.h,utils.c,virtio.c,virtio.h,vir
  # and what it needs is added to virtio.c.
  cp "$SRC/lkl/virtio_blk.c" "$OUT/lkl/virtio_blk.c"
  cat "$SRC/lkl/virtio-defer.c" >>"$OUT/lkl/virtio.c"
 +sed -i "s/^#define VIRTIO_REQ_MAX_BUFS.*/#define VIRTIO_REQ_MAX_BUFS 130/" "$OUT/lkl/virtio.h"
  
  # The EGL and GLES functions the guest can reach: those of its thunk libraries
- # (lists made by build-pc.sh) that Mesa for the Switch has.
-@@ -153,10 +131,26 @@ if [ -n "$SWITCH2" ]; then
+-# (lists made by build-pc.sh) that Mesa for the Switch has.
++# (build-pc.sh makes them from the same headers) that Mesa for the Switch has.
++thunks() { grep -ohE "$1 [a-zA-Z0-9]+" "${@:2}" | awk '{ print $2 }'; }
+ PORTLIBS=$DEVKITPRO/portlibs/switch
+ # The Switch 2's: OunceVK's EGL and GLES, in portlibs/switch2, in place of
+ # Mesa's; the rest of the portlibs (FFmpeg, curl, FreeType...) are the
+@@ -153,10 +125,26 @@ if [ -n "$SWITCH2" ]; then
  	# newlib's malloc, the one gx is written for.
  	# And threads started without a stack size get more than libounce's
  	# 128 KB (host_nx.c, __wrap___syscall_thread_create).
@@ -175,7 +202,16 @@ index e9f045f..b52fcce 100644
  	# The arena spans the stack and alias regions, wherever they are in
  	# the 512 GB of addresses (host_nx.c, host_reserve()).
  	ARENA="(512UL<<30)"
-@@ -187,153 +181,40 @@ n=$(grep -c '^	{ "' "$OUT/gl_table.c") || true
+@@ -174,7 +162,7 @@ fi
+ 	echo "/* Made by build-nx.sh. */"
+ 	echo "struct gx_gl_entry { const char *name; void (*fn)(void); };"
+ 	names=$(comm -12 \
+-		<( (sed 's/GX_THUNK(\(.*\))/\1/' "$PC_OUT/egl.list" "$PC_OUT/gles.list"; echo eglGetProcAddress) | sort -u) \
++		<( (thunks EGLAPIENTRY "$GLLIBS/include/EGL/egl.h"; thunks GL_APIENTRY "$GLLIBS/include/GLES2/gl2.h" "$GLLIBS/include/GLES3/gl32.h") | sort -u) \
+ 		<(${CROSS}nm $GL_NM 2>/dev/null |
+ 			awk '$2 == "T" { print $3 }' | sort -u))
+ 	for n in $names; do echo "void $n(void);"; done
+@@ -187,153 +175,40 @@ n=$(grep -c '^	{ "' "$OUT/gl_table.c") || true
  echo "$n EGL and GLES functions"
  [ "$n" -gt 0 ] || { echo "no EGL or GLES function found in $GL_NM"; exit 1; }
  
@@ -2935,10 +2971,11 @@ index f4c6472..0113ee6 100644
  void __real_exit(int code) __attribute__((noreturn));
  void __wrap_exit(int code)
  {
-@@ -1951,6 +2509,14 @@ void host_exit(int code)
+@@ -1951,7 +2509,15 @@ void host_exit(int code)
  	host_log("\ngx: the program exited with code %d. Press + to quit.\n", code);
  	sync_log();
  	finished = 1;
+-	/* Other guest threads are left alone: Horizon cannot stop them, and
 +	/* With a window its last picture stays on the screen, as if it hung:
 +	 * out, or the error dialog first. */
 +	if (wayland) {
@@ -2947,9 +2984,10 @@ index f4c6472..0113ee6 100644
 +		else
 +			__atomic_store_n(&quit_wanted, 1, __ATOMIC_SEQ_CST);
 +	}
- 	/* Other guest threads are left alone: Horizon cannot stop them, and
++	/* Other guest threads are left alone: Horizon cannot stop them, and
  	 * quitting ends the whole process. */
  	for (;;)
+ 		svcSleepThread(1000000000ULL);
 @@ -1998,8 +2564,11 @@ uint64_t host_now_ns(void) { return armTicksToNs(armGetSystemTick()); }
  
  uint64_t host_hwcap(int which)
@@ -3014,8 +3052,8 @@ index f4c6472..0113ee6 100644
 -	host_log("gx: processor %s\n", want ? "boosted" : "at its usual speed");
 +	host_log("gx: processor %s (it took %lu us)\n", want ? "boosted" : "at its usual speed",
 +		 (unsigned long)((host_now_ns() - now) / 1000));
-+}
-+
+ }
+ 
 +/* How fast the processor goes, which the system does not say: additions that
 + * each need the one before take a cycle each. The best of a few, for a thread
 + * may be made to wait. */
@@ -3086,8 +3124,8 @@ index f4c6472..0113ee6 100644
 +		appletSetMediaPlaybackState(playing);
 +		host_log("gx: %s\n", playing ? "media playing, no sleep" : "no media playing, sleep allowed");
 +	}
- }
- 
++}
++
 +/* No sleep either until the program has a window and host_tick() decides: the
 + * first start downloads and compiles for minutes without a button pressed. */
  static void booster_start(void)
@@ -3248,14 +3286,14 @@ index f4c6472..0113ee6 100644
 +			rc = audoutInitialize();
 +			channels = 2;
 +		}
- 	}
++	}
 +	if (R_SUCCEEDED(rc))
 +		rc = audoutStartAudioOut();
 +	if (R_FAILED(rc)) {
 +		host_log("gx: sound: the output does not open again (%#x)\n", rc);
 +		audoutExit();
 +		return 0;
-+	}
+ 	}
 +	host_log("gx: sound: playing on %d channels\n", channels);
 +	return channels;
 +}
@@ -4400,11 +4438,23 @@ index f4c6472..0113ee6 100644
  	host_log("gx: shown (GL error %#x)\n", glGetError());
  	free(pixels);
  }
-@@ -3635,19 +4783,32 @@ void host_frame(const uint8_t *jpeg, size_t len)
- 	if (!frames++)
- 		host_log("gx: first picture of the page (%dx%d); the rest is in the log\n", width, height);
- 	draw_number(pixels, width, height, cdp_frames_per_second);
+@@ -3629,39 +4777,208 @@ void host_frame(const uint8_t *jpeg, size_t len)
+ 		room = width * height * 4;
+ 		pixels = malloc(room);
+ 	}
+-	if (!pixels || tjDecompress2(decoder, jpeg, len, pixels, width, 0, height, TJPF_RGBA,
+-				     TJFLAG_FASTDCT))
+-		return;
+-	if (!frames++)
+-		host_log("gx: first picture of the page (%dx%d); the rest is in the log\n", width, height);
+-	draw_number(pixels, width, height, cdp_frames_per_second);
 -	screen_show(pixels, width, height, 0, 1);
++	if (!pixels || tjDecompress2(decoder, jpeg, len, pixels, width, 0, height, TJPF_RGBA,
++				     TJFLAG_FASTDCT))
++		return;
++	if (!frames++)
++		host_log("gx: first picture of the page (%dx%d); the rest is in the log\n", width, height);
++	draw_number(pixels, width, height, cdp_frames_per_second);
 +	screen_show(pixels, width, height, 0, height, 0, 1, NULL);
 +}
 +
@@ -4415,42 +4465,37 @@ index f4c6472..0113ee6 100644
 +		if (memcmp(pixels, pixels + 4, (width - 1) * 4) || (y && memcmp(pixels, pixels - stride, 4)))
 +			return 0;
 +	return 1;
- }
- 
- /* The window of a Chromium that has one (wl.c): its pixels as they are. */
--void host_present(const uint8_t *pixels, int width, int height, int stride)
++}
++
++/* The window of a Chromium that has one (wl.c): its pixels as they are. */
 +uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, int top, int bottom,
 +		      const struct picture *video, int now)
- {
- 	static u8 *packed;
- 	static int room;
- 
- 	/* The screen is the guest's own once it draws with the GPU. */
- 	if (window_surface != EGL_NO_SURFACE)
--		return;
--	if (stride != width * 4) {
++{
++	static u8 *packed;
++	static int room;
++
++	/* The screen is the guest's own once it draws with the GPU. */
++	if (window_surface != EGL_NO_SURFACE)
 +		return 0;
 +	/* The start screen stays until there is something to see. */
 +	if (console_on == SCREEN_START && (!pixels || is_empty(pixels, width, height, stride)))
 +		return 0;
 +	if (pixels && stride != width * 4) {
- 		/* GLES 2 takes rows that follow each other. */
- 		if (width * height * 4 > room) {
- 			free(packed);
-@@ -3655,14 +4816,170 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
- 			packed = malloc(room);
- 		}
- 		if (!packed)
--			return;
++		/* GLES 2 takes rows that follow each other. */
++		if (width * height * 4 > room) {
++			free(packed);
++			room = width * height * 4;
++			packed = malloc(room);
++		}
++		if (!packed)
 +			return 0;
- 		for (int y = 0; y < height; y++)
- 			memcpy(packed + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
- 		pixels = packed;
- 	}
--	screen_show(pixels, width, height, 1, 1);
++		for (int y = 0; y < height; y++)
++			memcpy(packed + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
++		pixels = packed;
++	}
 +	return screen_show(pixels, width, height, top, bottom, 1, now ? 1 : 0, video);
- }
- 
++}
++
 +#ifdef __SWITCH2__
 +/*
 + * When the pictures of a video really come on the screen, for pace.c. The
@@ -4536,14 +4581,18 @@ index f4c6472..0113ee6 100644
 +		}
 +		pace_shown(given, shown ? host_now_ns() : 0);
 +	}
-+}
-+
+ }
+ 
+-/* The window of a Chromium that has one (wl.c): its pixels as they are. */
+-void host_present(const uint8_t *pixels, int width, int height, int stride)
 +/* Each picture goes to the screen through this (build-nx.sh: --wrap). */
 +Result __real_vi2PresentLayer(Vi2Layer *layer, u8 slot, u32 image, const Vi2PresentOptions *options,
 +			      const Vi2Dependency *producer, u64 *slots, Vi2Dependency *release);
 +Result __wrap_vi2PresentLayer(Vi2Layer *layer, u8 slot, u32 image, const Vi2PresentOptions *options,
 +			      const Vi2Dependency *producer, u64 *slots, Vi2Dependency *release)
-+{
+ {
+-	static u8 *packed;
+-	static int room;
 +	static enum { NOT_YET, ASKED, WATCHING, FAILED } state;
 +	static Vi2Dependency before;
 +	static Thread thread;
@@ -4553,7 +4602,16 @@ index f4c6472..0113ee6 100644
 +	Vi2Dependency mine;
 +	Vi2Display *display;
 +	Result rc;
-+
+ 
+-	/* The screen is the guest's own once it draws with the GPU. */
+-	if (window_surface != EGL_NO_SURFACE)
+-		return;
+-	if (stride != width * 4) {
+-		/* GLES 2 takes rows that follow each other. */
+-		if (width * height * 4 > room) {
+-			free(packed);
+-			room = width * height * 4;
+-			packed = malloc(room);
 +	/* The window keeps every picture on the screen for a sixtieth of a
 +	 * second. One of a film that came sooner after one of the menus had to
 +	 * wait for that, and the film stuttered whenever they were there. */
@@ -4592,7 +4650,12 @@ index f4c6472..0113ee6 100644
 +			if (R_FAILED(made))
 +				host_log("gx: screen: no thread to watch it (%#x)\n", made);
 +			state = R_SUCCEEDED(made) ? WATCHING : FAILED;
-+		}
+ 		}
+-		if (!packed)
+-			return;
+-		for (int y = 0; y < height; y++)
+-			memcpy(packed + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
+-		pixels = packed;
 +		mutexLock(&watched.lock);
 +		if (state == WATCHING && watched.in - watched.out < 8) {
 +			watched.pictures[watched.in % 8].before = before;
@@ -4601,15 +4664,15 @@ index f4c6472..0113ee6 100644
 +			condvarWakeOne(&watched.more);
 +		}
 +		mutexUnlock(&watched.lock);
-+	}
+ 	}
+-	screen_show(pixels, width, height, 1, 1);
 +	before = mine;
 +	return rc;
-+}
+ }
 +#endif
-+
+ 
  /*
   * The user: a finger on the screen is a finger on the page; the sticks
-  * scroll; R is the Enter key and L the Backspace key. With the Chromium that
 @@ -3688,10 +5005,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
  	return R_SUCCEEDED(rc) && out[0];
  }

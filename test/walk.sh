@@ -1,5 +1,5 @@
 # walk.sh WALK EACH [env...]: one scripted run on the built image, with a summary. Pictures: one-WALK.png. LANE=1..: runs side by side
-W=$1; E=$2; shift 2; cd /tmp/w; export LANE
+W=$1; E=$2; shift 2; cd "$(dirname "$0")/.."; export LANE
 T=$(awk '{x=$1} END{print int(x/1000)+15}' test/presses/$W.txt); K=$(dmesg | grep -c 'Out of memory: Killed')
 env "$@" GX_VIDEO=1 GX_AUDIO=/work/audio$LANE.raw GX_FRAMES_EACH=$E GX_INPUT=/presses/$W.txt timeout ${MAXT:-290} bash test/signed-in.sh $T 20 > ram$LANE.log 2>&1
 [ $(dmesg | grep -c 'Out of memory: Killed') = $K ] || echo "NOT VALID: the PC ran out of memory and ended a run (it looks like a freeze)"

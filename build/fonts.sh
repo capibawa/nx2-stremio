@@ -1,8 +1,8 @@
 # fonts, from Alpine's packages: noto/use/ (Google's for the scripts and symbols that DejaVu lacks or that Android draws with them), noto/alpine/ (Roboto, emoji)
 set -e
-cd /tmp/w; mkdir -p noto/apk noto/use noto/alpine
+cd "$(dirname "$0")/.."; TOP=$PWD; mkdir -p noto/apk noto/use noto/alpine
 S="naskh-arabic hebrew ethiopic thai devanagari gujarati gurmukhi tamil malayalam bengali telugu kannada oriya sinhala khmer lao myanmar tibetan symbols"
-docker run --rm --network host -e HTTPS_PROXY -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro -v /tmp/w/noto/apk:/o alpine:edge \
+docker run --rm --network host -e HTTPS_PROXY -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro -v $TOP/noto/apk:/o alpine:edge \
 	apk fetch -q --no-cache --keys-dir /usr/share/apk/keys/aarch64 --arch aarch64 -o /o font-roboto font-noto-emoji $(printf 'font-noto-%s ' $S)
 for s in $S; do
 	n=$(sed -E 's/-/ /g; s/\b(.)/\U\1/g; s/ //g' <<<$s); case $s in naskh-arabic) f=Noto$n;; tibetan) f=NotoSerif$n;; symbols) f=NotoSans${n}2;; *) f=NotoSans$n;; esac

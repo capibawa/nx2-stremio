@@ -1,6 +1,6 @@
 # supers.py android.jar app.apk layer.jar...: framework classes that lack a supertype they have in real Android
 import sys,struct,zipfile
-ns={}; src=open('/tmp/w/build/java/missing.py').read(); exec(src[:src.index("if __name__")],ns)
+ns={}; src=open('build/java/missing.py').read(); exec(src[:src.index("if __name__")],ns)
 def parse(b):
     n=struct.unpack_from('>H',b,8)[0]; o=10; cp=[None]*n; i=1
     while i<n:

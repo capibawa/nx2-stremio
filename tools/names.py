@@ -1,6 +1,6 @@
 # names of the places in a run's log ("gx: at", "from", "st"): Names(log).name(address). For prof2.py and stacks.py
 import bisect,os,re,subprocess
-R='/tmp/w/a64/'
+R='a64/'
 def load(f):
     d=f.endswith('.odex'); p=R+'aot/tmp/o/'+os.path.basename(f) if d else R+'astage'+f
     o=subprocess.run(['nm']+([] if d else ['-D'])+['--defined-only','-n']+([] if d else ['-C'])+[p],capture_output=True,text=True).stdout

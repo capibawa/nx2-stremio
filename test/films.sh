@@ -1,5 +1,6 @@
 # films.sh: the films of the tests, into media/: a test picture and a 440 Hz tone. long.mkv (12 minutes), h264.mp4 and phone.mp4 (upright, but stored on its side, in full range) are for runs (walks.sh), the short ones for test/decoder/run.sh
-set -e; mkdir -p /tmp/w/media; cd /tmp/w/media
+cd "$(dirname "$0")/.."; TOP=$PWD
+set -e; mkdir -p $TOP/media; cd $TOP/media
 f() { local out=${!#}; [ -e $out ] || { ffmpeg -v error -y "${@:1:$#-1}" part.$out && mv part.$out $out; }; }
 p() { echo "-f lavfi -i testsrc2=s=$1:r=$2:d=$3"; }   # SIZE RATE SECONDS
 X="-c:v libx264 -preset veryfast -pix_fmt yuv420p" H="-c:v libx265 -preset ultrafast -x265-params log-level=error"

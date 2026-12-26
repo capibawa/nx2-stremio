@@ -1,7 +1,7 @@
 # prof2.py FROM TO N OUT: samples the app's main thread N times between two times after now, or (start-up) every 1/N s between two texts in the log; what it was in, by share of the samples
 import collections,ctypes,os,re,sys,time
 from names import Names
-A,B,N=sys.argv[1],sys.argv[2],int(sys.argv[3]); L='/tmp/w/app.log'; c=ctypes.CDLL(None); start=not A[0].isdigit()
+A,B,N=sys.argv[1],sys.argv[2],int(sys.argv[3]); L='app.log'; c=ctypes.CDLL(None); start=not A[0].isdigit()
 seen=lambda t: t.encode() in open(L,'rb').read()
 if start:
     while not seen(A): time.sleep(.02)

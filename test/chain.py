@@ -4,7 +4,7 @@ import datetime,ipaddress
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import hashes,serialization as S
-D='/tmp/w/mock/'; t=datetime.datetime.now()-datetime.timedelta(1); e=t+datetime.timedelta(365)
+D='mock/'; t=datetime.datetime.now()-datetime.timedelta(1); e=t+datetime.timedelta(365)
 N=lambda s:x509.Name([x509.NameAttribute(x509.NameOID.ORGANIZATION_NAME,'Test'),x509.NameAttribute(x509.NameOID.COMMON_NAME,s)])
 old,root,mid,leaf=(ec.generate_private_key(ec.SECP384R1() if i<2 else ec.SECP256R1()) for i in range(4))
 def cert(s,k,i,ik,ca=True,san=None):

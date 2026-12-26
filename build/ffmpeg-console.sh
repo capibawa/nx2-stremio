@@ -1,6 +1,7 @@
 # ffmpeg-console.sh: FFmpeg 9.1 for the Switch 2, with fast code for HEVC of 10 bits (src/hevc10/), as static libraries in ff/nx
-cd /tmp/w/ff; cp ../src/hevc10/hevcdsp_inter_10_neon.c ffmpeg-9.1/libavcodec/aarch64/
-docker run --rm -v /tmp/w/ff:/ff ounce-full bash -c '
+cd "$(dirname "$0")/.."; TOP=$PWD
+cd $TOP/ff; cp ../src/hevc10/hevcdsp_inter_10_neon.c ffmpeg-9.1/libavcodec/aarch64/
+docker run --rm $STOP -v $TOP/ff:/ff ounce-full bash -c '
 set -e
 export DEVKITPRO=/opt/devkitpro; . $DEVKITPRO/devkita64.sh; export PATH=$DEVKITPRO/devkitA64/bin:$DEVKITPRO/portlibs/switch/bin:$PATH
 CPU="$(sed -n "s/^SWITCH2_CPU[[:space:]]*:=[[:space:]]*//p" $DEVKITPRO/libounce/switch2_cpu.mk)"

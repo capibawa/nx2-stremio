@@ -1,13 +1,13 @@
 # layer.py: the layer's C code for ARM64, into atlb/b, by the commands that meson wrote there for x86 (java/build.sh)
-import json,re,shlex,subprocess,sys
+import json,os,re,shlex,subprocess,sys
 from concurrent.futures import ThreadPoolExecutor
-W='/tmp/w/atlb'; B=W+'/b'
+TOP=os.getcwd(); W=TOP+'/atlb'; B=W+'/b'
 
 def here(argument):   # with its paths as they are outside of the container
-    return re.sub('^(-I|-L|)/(usr|tmp/s)/',lambda m: m[1]+{'usr':'/tmp/w/a64/atldev/usr/','tmp/s':W+'/'}[m[2]],argument)
+    return re.sub('^(-I|-L|)/(usr|tmp/s)/',lambda m: m[1]+{'usr':TOP+'/a64/atldev/usr/','tmp/s':W+'/'}[m[2]],argument)
 
 def cc(arguments):   # the protector as Alpine's compiler has it by itself
-    r=subprocess.run(['bash','/tmp/w/build/cc64.sh','-O2','-std=gnu2x','-fstack-protector-strong',*arguments],cwd=B,stderr=subprocess.PIPE,text=True)
+    r=subprocess.run(['bash',TOP+'/build/cc64.sh','-O2','-std=gnu2x','-fstack-protector-strong',*arguments],cwd=B,stderr=subprocess.PIPE,text=True)
     if r.stderr: print(r.stderr,file=sys.stderr)
     return r.returncode==0
 
