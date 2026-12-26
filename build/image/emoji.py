@@ -2,7 +2,7 @@
 import io,sys
 from fontTools.ttLib import TTFont
 from PIL import Image
-f=TTFont(sys.argv[1]); half=lambda v:round(v/2)
+f=TTFont(sys.argv[1],recalcTimestamp=False); half=lambda v:round(v/2)
 for data,loc in zip(f['CBDT'].strikeData,f['CBLC'].strikes):
     b=loc.bitmapSizeTable; b.ppemX=half(b.ppemX); b.ppemY=half(b.ppemY)
     for m in (b.hori,b.vert):

@@ -20,6 +20,6 @@ cat $R/licences/README.md $R/build/{sources,downloads,wolfssl}.sh > $P/list
 cmp -s $P/list srcs/list || { rm -rf srcs; python3 build/release/sources.py a64/atldev/lib/apk/db/installed a64/astage srcs; cp $P/list srcs/list; }
 cp -al srcs $P/$N-source/upstream; rm $P/$N-source/upstream/list
 
-rm -f $O/$N.zip $O/source-code-for-developers.tar; (cd $D; zip -qr $O/$N.zip README.md licences switch)
+rm -f $O/$N.zip $O/source-code-for-developers.tar; find $D -exec touch -d @$(git log -1 --format=%ct) {} +; (cd $D; find README.md licences switch | LC_ALL=C sort | TZ=UTC zip -qX -@ $O/$N.zip)   # the same zip for the same commit
 tar -C $P --owner=0 --group=0 -cf $O/source-code-for-developers.tar $N-source
 rm -rf $O/README.md $O/source; cp $D/README.md $O/; cp -r $R $O/source; ls -la $O; find $R -type f | wc -l

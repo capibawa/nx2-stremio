@@ -2,7 +2,7 @@
 import sys
 from fontTools.ttLib import TTFont
 for p in sys.argv[1:]:
-    f=TTFont(p)
+    f=TTFont(p,recalcTimestamp=False)
     if 'fpgm' not in f: continue
     for n in f['glyf'].keys(): f['glyf'][n].removeHinting()
     for t in 'fpgm','prep','cvt ','hdmx','VDMX','LTSH':

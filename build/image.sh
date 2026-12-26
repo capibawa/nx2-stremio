@@ -1,6 +1,6 @@
 # app image: the layer, and what fetches and prepares Stremio's app on the console (src/start.c), compressed; data on a second, writable image.
 cd "$(dirname "$0")/.."; TOP=$PWD
-set -eE -o pipefail
+set -eE -o pipefail; export SOURCE_DATE_EPOCH=1767225600   # one date for all that is made here, or each image would be another
 R=$TOP/a64/atl; S=$TOP/a64/astage; B=$TOP/atlb/b; J=usr/lib/java/dex/android_translation_layer; A=$TOP/a64/aot; O=$A/tmp/o; F=$TOP/noto
 rm -rf $S; cp -a $R $S; mkdir -p $S/{root,tmp,dev,proc,sys,run,stremio/lib,usr/share/gx}
 cp $B/libtranslation_layer_main.so $B/libandroid.so.0 $S/$J/natives/; cp $B/libgxhost.so $S/usr/lib/; cp $B/android-translation-layer $TOP/start/stremio-start $TOP/art/out/dex2oat $S/usr/bin/
@@ -30,7 +30,7 @@ rm $S/usr/lib/libOpenSLES*; cp $B/libOpenSLES.so.1 $S/usr/lib/
 # wolfssl.sh: TLS with the processor's AES and SHA instructions, of its 3283 functions only what Java's side and stremio-start call
 D=$TOP/a64/atldev; rm $S/usr/lib/libwolfssl.so*
 { echo '{ global:'; llvm-nm -Du --format=just-symbols $TOP/wolf/jni/libwolfssljni.so $S/usr/bin/stremio-start | grep -E '^(wolf|wc_)' | sort -u | sed 's/$/;/'; echo 'local: *; };'; } > $S/map
-clang --target=aarch64-alpine-linux-musl --sysroot=$D --gcc-toolchain=$D/usr -shared -fuse-ld=lld -Wl,--gc-sections,--version-script=$S/map,-soname,libwolfssl.so.47 -o $S/usr/lib/libwolfssl.so.47 $(find $TOP/wolf/arm/{src,wolfcrypt} -name '*.o'); rm $S/map
+clang --target=aarch64-alpine-linux-musl --sysroot=$D --gcc-toolchain=$D/usr -shared -fuse-ld=lld -Wl,--gc-sections,--version-script=$S/map,-soname,libwolfssl.so.47 -o $S/usr/lib/libwolfssl.so.47 $(find $TOP/wolf/arm/{src,wolfcrypt} -name '*.o' | sort); rm $S/map
 cp $TOP/wolf/jni/libwolfssljni.so $S/usr/lib/java/dex/art/natives/   # wolfssl-java.sh: Java's side of it, which frees a connection only after the last call on it
 cp $S/../shim64.so $S/usr/lib/libcshim.so.0; cp $S/../pthread64.so $S/usr/lib/libpthread_bio.so.0; sed -i 's/^libc.so .*/libc.so             libcshim.so.0/' $S/usr/share/bionic_translation/cfg.d/bionic_translation.cfg
 bash $TOP/build/image/missing.sh
@@ -48,7 +48,7 @@ diff <(grep -oE '[A-Za-z0-9-]+\.ttf' $TOP/image/fonts.xml | sort) <(ls $D | sort
 # where Java looks for its time zones (ANDROID_ROOT is /usr)
 mkdir -p $S/usr/usr/share/zoneinfo; python3 -I $TOP/build/image/tzdata.py $S/usr/share/zoneinfo $(awk '/^P:/{p=$0} /^V:/ && p=="P:tzdata" {print substr($0,3,5)}' $R/lib/apk/db/installed) $S/usr/usr/share/zoneinfo/tzdata
 # fc-cache notes when each folder changed; the image keeps whole seconds only, and with another time every start scanned all fonts
-find $D -type d -exec touch -d "$(date '+%F %T')" {} +
+find $D -type d -exec touch -d @$SOURCE_DATE_EPOCH {} +
 rm $S/usr/share/glib-2.0/schemas/org.{gnome.crypto,gtk.Settings,gtk.exampleapp}.*   # settings of programs that are not here
 for c in "/usr/bin/fc-cache -s" "/usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas" "/usr/bin/gdk-pixbuf-query-loaders --update-cache" \
 	"/usr/bin/trust extract --overwrite --format=java-cacerts --filter=ca-anchors --purpose server-auth /etc/ssl/certs/java/cacerts"; do HOME=/root bash $TOP/build/inroot.sh $S $c 2>&1 | tail -2; done   # the last: whom Java trusts

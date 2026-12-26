@@ -3,7 +3,7 @@ import os,sys
 from glob import glob
 from fontTools.subset import Subsetter
 from fontTools.ttLib import TTFont
-font=TTFont(sys.argv[1]); chars=set(font.getBestCmap())
+font=TTFont(sys.argv[1],recalcTimestamp=False); chars=set(font.getBestCmap())
 for p in glob(sys.argv[2]+'/*.ttf'):
     if not os.path.samefile(p,sys.argv[1]): chars-=set(TTFont(p,lazy=True).getBestCmap())
 s=Subsetter(); s.populate(unicodes=chars); s.subset(font)

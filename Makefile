@@ -1,6 +1,8 @@
 # make: the console program (nro1080.nro) and the image (gxw/app.sqfs), and of what they are made only what has changed since the last time
 # make pc: what the tests in test/ need. make release: the files of a release. What each step says is in log/
 SHELL := /bin/bash
+# one order of files on every machine
+export LC_ALL := C.UTF-8
 # for docker run: else Ctrl-C would leave the container at work in a folder that the next make uses
 export STOP := --init -e TINI_KILL_PROCESS_GROUP=1
 .DELETE_ON_ERROR:
@@ -11,6 +13,11 @@ ready := $(shell mkdir -p log a64 ff gxw mock start/test; { bash build/sources.s
 ifneq ($(.SHELLSTATUS),0)
 $(error stopped)
 endif
+# The console program has a date in it, by which it knows whether a trial that failed was its own. It is the commit's, so that a commit gives the same file
+# anywhere, or the time of the build as long as there are changes that are not committed
+commit := $(shell [ -n "$$(git status --porcelain)" ] || git log -1 --format=%ct)
+$(if $(commit),$(shell echo $(commit) | cmp -s - log/commit || echo $(commit) > log/commit))
+nro1080.nro: export SOURCE_DATE_EPOCH = $(or $(commit),$(shell date +%s))
 
 files = $(shell find $(1) -type f -not -path '*/.git/*')
 # a file gets the time at which its step began: what was edited in the meantime is newer, and the next make builds it
@@ -50,7 +57,7 @@ $(O)/api-impl.odex: $(O)/core.odex $(B)/api-impl.jar; $(call run,bash build/comp
 $(O)/stremio-tv.odex: $(O)/api-impl.odex apk/tv.apk image/compiler; $(call run,bash build/compile.sh app)
 
 # what the console gets
-nro1080.nro: ff/nx/lib/libavcodec.a log/downloads build/console.sh build/disk.sh $(call files,build/console gxsrc/gx gxsrc/nro/source); $(call run,bash build/console.sh)
+nro1080.nro: $(wildcard log/commit) ff/nx/lib/libavcodec.a log/downloads build/console.sh build/disk.sh $(call files,build/console gxsrc/gx gxsrc/nro/source); $(call run,bash build/console.sh)
 gxw/app.sqfs: log/fonts icu/libicuuc.so a64/pthread64.so wolf/jni/libwolfssljni.so start/stremio-start art/out/libartcore.so $(B)/libtranslation_layer_main.so \
 	$(O)/api-impl.odex gxsrc/gx/version.h build/image.sh $(call files,image build/image); $(call run,bash build/image.sh)
 

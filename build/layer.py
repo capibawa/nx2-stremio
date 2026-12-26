@@ -7,7 +7,7 @@ def here(argument):   # with its paths as they are outside of the container
     return re.sub('^(-I|-L|)/(usr|tmp/s)/',lambda m: m[1]+{'usr':TOP+'/a64/atldev/usr/','tmp/s':W+'/'}[m[2]],argument)
 
 def cc(arguments):   # the protector as Alpine's compiler has it by itself
-    r=subprocess.run(['bash',TOP+'/build/cc64.sh','-O2','-std=gnu2x','-fstack-protector-strong',*arguments],cwd=B,stderr=subprocess.PIPE,text=True)
+    r=subprocess.run(['bash',TOP+'/build/cc64.sh','-O2','-std=gnu2x','-fstack-protector-strong',f'-ffile-prefix-map={TOP}=/tmp/w',*arguments],cwd=B,stderr=subprocess.PIPE,text=True)
     if r.stderr: print(r.stderr,file=sys.stderr)
     return r.returncode==0
 

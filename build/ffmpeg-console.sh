@@ -6,7 +6,7 @@ set -e
 export DEVKITPRO=/opt/devkitpro; . $DEVKITPRO/devkita64.sh; export PATH=$DEVKITPRO/devkitA64/bin:$DEVKITPRO/portlibs/switch/bin:$PATH
 CPU="$(sed -n "s/^SWITCH2_CPU[[:space:]]*:=[[:space:]]*//p" $DEVKITPRO/libounce/switch2_cpu.mk)"
 F="-D__SWITCH__ -D__SWITCH2__ -D_GNU_SOURCE $CPU -mtp=soft -fPIC -ftls-model=local-exec -ffunction-sections -fdata-sections -I$DEVKITPRO/portlibs/switch/include -isystem $DEVKITPRO/libounce/include"
-mkdir -p /ff/nxb; cd /ff/nxb
+mkdir -p /ff/nxb; cd /ff/nxb; [ ! -L src ] || unlink src   # with it there already, configure would write other paths into the library
 /ff/ffmpeg-9.1/configure --prefix=/ff/nx --enable-cross-compile --cross-prefix=aarch64-none-elf- --arch=aarch64 --target-os=none --enable-pic \
 	--pkg-config=aarch64-none-elf-pkg-config --extra-cflags="$F" --extra-ldflags="-specs=$DEVKITPRO/libounce/switch.specs -mtp=soft -fPIE -L$DEVKITPRO/portlibs/switch/lib -L$DEVKITPRO/libounce/lib" --extra-libs="-lounce -lm" \
 	--disable-runtime-cpudetect --disable-programs --disable-debug --disable-doc --disable-autodetect --disable-everything --disable-network \
