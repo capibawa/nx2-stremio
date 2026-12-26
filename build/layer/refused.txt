@@ -37,3 +37,5 @@ android/view/ViewGroup.setTransitionGroup(Z)V
 android/view/WindowInsets.getSystemWindowInsets()Landroid/graphics/Insets;
 android/view/accessibility/AccessibilityNodeInfo$RangeInfo.obtain(IFFF)Landroid/view/accessibility/AccessibilityNodeInfo$RangeInfo;
 android/widget/EdgeEffect.draw(Landroid/graphics/Canvas;)Z
+android/app/Notification$Action$Builder.setContextual(Z)Landroid/app/Notification$Action$Builder;
+android/app/Notification$Action$Builder.setStyleHint(I)Landroid/app/Notification$Action$Builder;

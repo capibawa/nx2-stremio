@@ -1,4 +1,4 @@
-# compile a jar/apk: test/in-container.sh in out context
+# compile a jar/apk: app.sh IN OUT [CONTEXT]
 cd /tmp; J=/usr/lib/java/dex/art; B=
 for n in core-oj bouncycastle core-libart okhttp wolfssljni; do B=$B${B:+:}$J/$n-hostdex.jar; done
 export LD_LIBRARY_PATH=/usr/lib/art ANDROID_ROOT=/usr ANDROID_DATA=/tmp; mkdir -p $(dirname $2)

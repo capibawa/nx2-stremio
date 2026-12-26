@@ -3,7 +3,7 @@
 # usage: classes.py android-24.jar miss.txt api-impl-source-dir dropped.txt
 import sys,re,os,struct,zipfile
 jar,miss,src,dropf=sys.argv[1:5]
-ns={}; t=open('build/java/stubs.py').read(); sys.argv[1:4]=[os.devnull,src,dropf]
+ns={}; t=open('build/layer/stubs.py').read(); sys.argv[1:4]=[os.devnull,src,dropf]
 exec(t[:t.index('def types(d):')],ns); have=ns['classes']; drop=ns['drop']; clean=ns['clean']
 PUBLIC,PROTECTED,STATIC,FINAL,INTERFACE,ABSTRACT,SYNTHETIC,ENUM=1,4,8,16,0x200,0x400,0x1000,0x4000
 P=dict(V='void',Z='boolean',B='byte',S='short',C='char',I='int',J='long',F='float',D='double')

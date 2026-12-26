@@ -27,8 +27,8 @@ def recipe(p):
         try: script=fetch(base+'APKBUILD'); break
         except subprocess.CalledProcessError: pass
     else: raise LookupError('no APKBUILD in aports')
-    # an APKBUILD is a shell script: run where it can reach nothing
-    out=subprocess.run(['docker','run','--rm','-i','--network','none','alpine:edge','sh','-c','cat > /b; startdir=/; srcdir=/; pkgdir=/; . /b > /dev/null; echo $source; echo $sha512sums'],input=script,check=True,stdout=subprocess.PIPE).stdout.decode().split('\n')
+    # an APKBUILD is a shell script: run without rights and without a network
+    out=subprocess.run(['unshare','--net','su','-s','/bin/sh','nobody','-c','startdir=/; srcdir=/; pkgdir=/; eval "$(cat)" > /dev/null; echo $source; echo $sha512sums'],input=script,check=True,stdout=subprocess.PIPE).stdout.decode().split('\n')
     sums=out[1].split(); sums=dict(zip(sums[1::2],sums[::2])); sources=[]
     for s in out[0].split():
         name,_,url=s.rpartition('::'); name=name or os.path.basename(url); sources.append((name,url if '://' in url else base+url,sums[name]))

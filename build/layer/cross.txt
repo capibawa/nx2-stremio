@@ -1,0 +1,26 @@
+# the ARM64 system for meson (layer.sh). The programs that write sources run here: the ARM64 system has its own, which pkg-config would name
+[binaries]
+c = ['clang', '--target=aarch64-alpine-linux-musl', '--sysroot=/arm64/dev', '--gcc-toolchain=/arm64/dev/usr']
+c_ld = 'lld'
+ar = 'llvm-ar'
+strip = 'llvm-strip'
+java = 'javac'
+pkg-config = 'pkg-config'
+glib-genmarshal = '/usr/bin/glib-genmarshal'
+gdbus-codegen = '/usr/bin/gdbus-codegen'
+glib-compile-resources = '/usr/bin/glib-compile-resources'
+wayland-scanner = '/usr/bin/wayland-scanner'
+
+[built-in options]
+c_std = 'gnu2x'
+c_args = ['-fstack-protector-strong']
+
+[properties]
+sys_root = '/arm64/dev'
+pkg_config_libdir = '/arm64/dev/usr/lib/pkgconfig:/arm64/dev/usr/share/pkgconfig'
+
+[host_machine]
+system = 'linux'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'

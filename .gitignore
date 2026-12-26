@@ -1,24 +1,6 @@
-# what the build makes: everything at the top but the repository's own folders and files
-/*
-!/.gitignore
-!/BUILDING.md
-!/LICENSE
-!/Makefile
-!/README.md
-!/build/
-!/image/
-!/licences/
-!/patches/
-!/screenshots/
-!/src/
-!/test/
-!/tools/
+# what the build makes
+/out/
+/projects/
+/nx2-stremio.nro
+/nx2-stremio.img
 __pycache__/
-# what the tests make beside themselves
-/test/decoder/out*.log
-/test/decoder/test
-/test/decoder/testt
-/test/decoder/*-video.o
-/test/start/test
-/test/start/test.ttf
-/test/start/s*.ppm

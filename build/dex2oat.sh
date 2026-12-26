@@ -1,8 +1,6 @@
-# build the changed compiler (dex2oat: one program with ART's compiler and VIXL, for ARM64 code only) and the hook that opens the compiled core library, for arm64 with clang
-# dex2oat.sh [dex2oat|hook]: from art/rel (art_standalone, the version of the package) into art/out
-cd "$(dirname "$0")/.."; TOP=$PWD
-[ -e /.dockerenv ] || exec docker run --rm $STOP -v $TOP:/tmp/w atl-build bash /tmp/w/build/dex2oat.sh "$@"   # Alpine's clang: an older one does not take the headers of its GCC. The program has the names of its headers in it: always the same ones
-R=$TOP/art/rel; O=$TOP/art/out; V=$TOP/art/vixl-8.0.0/src; S=$TOP/a64/atldev; mkdir -p $O/gen; cd $R
+# dex2oat.sh dex2oat|hook: into out/art/, for arm64, from projects/art_standalone (the version of Alpine's package): the changed compiler (dex2oat: one program with
+# ART's compiler and VIXL, for ARM64 code only), and the hook that opens the compiled core library (src/artcore.cc)
+TOP=$PWD R=$PWD/projects/art_standalone O=$PWD/out/art V=$PWD/out/downloads/vixl-8.0.0/src S=/arm64/dev; mkdir -p $O/gen; cd $R
 CXX="clang++ --target=aarch64-alpine-linux-musl --sysroot=$S --gcc-toolchain=$S/usr -stdlib=libstdc++"
 F="-std=gnu++17 -fno-rtti -O2 -fPIC -fstrict-aliasing -fvisibility=protected -w -Wno-invalid-offsetof -DANDROID -DNDEBUG -D__STDC_FORMAT_MACROS -D__STDC_CONSTANT_MACROS -DBUILDING_LIBART=1
  -DART_DEFAULT_GC_TYPE_IS_CMS -DIMT_SIZE=64 -DART_FRAME_SIZE_LIMIT=1736 -DART_DEFAULT_COMPACT_DEX_LEVEL=none -DART_BASE_ADDRESS=0x60000000 -DART_BASE_ADDRESS_MIN_DELTA=-0x1000000 -DART_BASE_ADDRESS_MAX_DELTA=0x1000000
