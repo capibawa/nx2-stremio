@@ -1,4 +1,4 @@
-#include "../../gxsrc/gx/overlay.c"
+#include "overlay.c"
 int wl_width = 1280, wl_height = 720; float wl_scale = 1.5f; int wl_portrait(void) { return 0; }
 /* t < TEXTS: a line "done|buttons|text" each, \n written as such; pictures s0.ppm ... */
 int main(void)

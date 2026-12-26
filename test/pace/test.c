@@ -18,7 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../gxsrc/gx/pace.c"
+#include "pace.c"
 
 enum { STARTS = 20, SECONDS = 20 };
 

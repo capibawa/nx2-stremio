@@ -1,8 +1,10 @@
-# names of the places in a run's log ("gx: at", "from", "st"): Names(log).name(address). For prof2.py and stacks.py
+# for prof2.py and stacks.py, which run beside a run in its container: its process, pid(), and the names of the places in its log ("gx: at", "from", "st"),
+# Names(log).name(address)
 import bisect,os,re,subprocess
-R='a64/'
+def pid():   # by the name of its first thread: once that has ended, a process shows no command line
+    return int(next(p for p in os.listdir('/proc') if p.isdigit() and open(f'/proc/{p}/comm').read().startswith('qemu')))
 def load(f):
-    d=f.endswith('.odex'); p=R+'aot/tmp/o/'+os.path.basename(f) if d else R+'astage'+f
+    d=f.endswith('.odex'); p='out/java/'+os.path.basename(f) if d else 'out/image'+f
     o=subprocess.run(['nm']+([] if d else ['-D'])+['--defined-only','-n']+([] if d else ['-C'])+[p],capture_output=True,text=True).stdout
     v=[(int(l.split(None,2)[0],16),l.split(None,2)[2]) for l in o.splitlines() if len(l.split())>2]
     h=subprocess.run(['readelf','-lW',p],capture_output=True,text=True).stdout

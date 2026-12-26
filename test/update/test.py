@@ -4,7 +4,7 @@ HERE=os.path.dirname(os.path.abspath(__file__)); T=tempfile.mkdtemp(); PORT=8765
 def build(v):
     out=f'{T}/test-{v}'
     subprocess.run(['cc','-O1','-g','-Wall','-Wno-unused-function','-fsanitize=address,undefined',f'-DGX_VERSION="{v}"','-DUPDATE_DIR="."','-DUPDATE_WAIT=0',
-        f'-DUPDATE_RELEASES="http://127.0.0.1:{PORT}/releases/"','-I',HERE,'-I',HERE+'/../../gxsrc/gx',HERE+'/test.c','-o',out,'-lcurl','-lz','-lpthread'],check=True)
+        f'-DUPDATE_RELEASES="http://127.0.0.1:{PORT}/releases/"','-I',HERE,'-I',HERE+'/../../projects/chromium-nx/gx',HERE+'/test.c','-o',out,'-lcurl','-lz','-lpthread'],check=True)
 def contents(v,name):   # zip leaves the image as it is, and packs the program
     r=random.Random(name+v); return f'{name} {v} '.encode()+(r.randbytes(2500000) if name==IMAGE else r.randbytes(800000).hex().encode())
 def pack(v,names=(PROGRAM,IMAGE)):   # as build/release.sh does

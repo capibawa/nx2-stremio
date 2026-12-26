@@ -1,5 +1,4 @@
-/* What gx/print.c lets through:
- * gcc -Wall -fsanitize=address,undefined -I../../gxsrc/gx test.c ../../gxsrc/gx/print.c -o test && ./test */
+/* What gx/print.c lets through */
 #include <stdio.h>
 #include <string.h>
 #include "gx.h"

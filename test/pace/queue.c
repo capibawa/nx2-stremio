@@ -2,14 +2,12 @@
  * queue - picture.c with one thread that gives pictures and one that shows
  * them: each comes out whole, stays so while it is shown, and never after a
  * newer one; none is lost while the showing thread keeps up.
- *
- *   gcc -g -fsanitize=thread -o queue queue.c ../../gxsrc/gx/pace.c -lpthread -lm && ./queue
  */
 #include <pthread.h>
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
-#include "../../gxsrc/gx/picture.c"
+#include "picture.c"
 
 enum { PICTURES = 300, WIDTH = 64, HEIGHT = 36 };
 

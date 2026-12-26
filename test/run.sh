@@ -1,2 +1,14 @@
-cd "$(dirname "$0")/.."; TOP=$PWD
-S=$1; shift; docker run --rm --network host -v $TOP/gxw:/work -v $TOP/test/presses:/presses:ro -v $TOP/image/env.txt:/env.txt:ro -v ${APP:-$TOP/test/in-container.sh}:/r.sh:ro -e LANE -e SIZE -e IMG -e HTTPS_PROXY -e GX_INPUT -e GX_TEXT -e GX_AUDIO -e GX_SURROUND -e GX_VIDEO -e GX_RECORD -e GX_FRAMES_EACH -e GX_SCREEN -e ART -e XENV -e ZONE -e TALK -e HOMEF -e XMX ${QEMU:+-e QEMU -v $QEMU:/usr/bin/qemu-aarch64-static:ro} --name ${NAME:-stremio-run$LANE} -e QEMU_CPU gx-bench bash /r.sh $S "$@" > $TOP/app$LANE.log 2>&1; python3 $TOP/test/pictures.py $TOP/gxw/$LANE/frames; tr -c '[:print:]\n' '.' < $TOP/app$LANE.log > $TOP/a$LANE.txt; wc -l $TOP/a$LANE.txt; grep -v 'gx: code of\|patched\| sys ' $TOP/a$LANE.txt | tail -${N:-45} | cut -c1-230
+# run.sh NAME SECONDS [gx's options]: Stremio in the layer, on this PC, under the console's rules, with a pretend server for its account (stremio.py). It leaves log,
+# server.log, frames/ (pictures) and home.ext4 (its data) in out/test/NAME. In the environment: IMG and HOME_DISK (other files than app.sqfs and home.ext4), what
+# gx and stremio.py take from there, ZONE, TALK (its language), XMX (its memory), XENV, ART
+R=out/test/$1 S=$2; shift 2; mkdir -p $R; rm -rf $R/frames; mkdir $R/frames; cp ${HOME_DISK:-out/test/home.ext4} $R/home.ext4
+P=${HTTPS_PROXY##*:}; P=${P%/}   # a proxy of this machine, or none
+port=$(python3 -Ic 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+timeout $((S+12)) python3 -I test/stremio.py $port ${P:-0} ${LOGIN:-20} $ANNOUNCE > $R/server.log 2>&1 & server=$!; sleep 1
+E=; while read l; do E="$E -e $l"; done < image/env.txt
+P=http://10.0.2.2:$port; E="$E -e HTTPS_PROXY=$P -e https_proxy=$P -e NO_PROXY=localhost,127.0.0.1"   # the only way out
+export GX_NO_SHARED=1 GX_KERNEL_ARGS="mem=192M loglevel=4 nohz=off" GX_FRAMES=$PWD/$R/frames GX=/work/gx-out/gx
+{ timeout -s KILL $S qemu-aarch64 $GX -n -w -c 6 -p $R/home.ext4 $E -e NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt -e TZ=${ZONE:-America/New_York} -e LANG=${TALK:-en_US} ${XENV:+-e $XENV} "$@" \
+	${IMG:-out/test/app.sqfs} /usr/bin/stremio-start /usr/bin/android-translation-layer /root/stremio/stremio-tv.apk -X -Xmx${XMX:-512}m -X -Xusejit:false -X -Xnoimage-dex2oat -X -XX:DisableHSpaceCompactForOOM \
+	-X -Dhttps.proxyHost=10.0.2.2 -X -Dhttps.proxyPort=$port $ART ${SIZE:--w 1280 -h 720} > $R/log 2>&1; status=$?; } 2> /dev/null   # bash says so when the time is over
+kill $server; tr -c '[:print:]\n' '.' < $R/log > $R/log.text; mv $R/log.text $R/log; python3 test/pictures.py $R/frames; exit $status

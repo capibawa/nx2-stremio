@@ -1,4 +1,4 @@
-# first-server.py CERT KEY FILE [short|wrong|gone|stall]: stands in for Stremio's download server (dl.strem.io) on port 443, for first-start.sh
+# first-server.py CERT KEY FILE [short|wrong|gone|stall]: stands in for Stremio's download server (dl.strem.io) on port 443, for first.sh
 import http.server,ssl,sys,time,os
 cert,key,path=sys.argv[1:4]; how=sys.argv[4] if len(sys.argv)>4 else ''; size=os.path.getsize(path)
 class H(http.server.BaseHTTPRequestHandler):

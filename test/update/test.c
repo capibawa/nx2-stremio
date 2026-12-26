@@ -1,7 +1,7 @@
 /* test begin|later|install|back|watch|stop: update.c's functions, a process each, as the console's starts are */
 #include <string.h>
 #include <stdarg.h>
-#include "../../gxsrc/gx/update.c"
+#include "update.c"
 void host_log(const char *format, ...) { va_list a; va_start(a, format); vfprintf(stderr, format, a); va_end(a); }
 int main(int argc, char **argv)
 {

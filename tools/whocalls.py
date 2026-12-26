@@ -2,7 +2,7 @@
 import sys,zipfile,re
 from loguru import logger; logger.remove()
 from androguard.core.dex import DEX
-z=zipfile.ZipFile('apk/tv.apk'); want=sys.argv[1:]
+z=zipfile.ZipFile('out/downloads/stremio.apk'); want=sys.argv[1:]
 for n in z.namelist():
     if not re.fullmatch(r'classes\d*\.dex',n): continue
     b=z.read(n)

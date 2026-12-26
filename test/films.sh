@@ -1,6 +1,6 @@
-# films.sh: the films of the tests, into media/: a test picture and a 440 Hz tone. long.mkv (12 minutes), h264.mp4 and phone.mp4 (upright, but stored on its side, in full range) are for runs (walks.sh), the short ones for test/decoder/run.sh
-cd "$(dirname "$0")/.."; TOP=$PWD
-set -e; mkdir -p $TOP/media; cd $TOP/media
+# films.sh: the films of the tests, into out/test/films/: a test picture and a 440 Hz tone. long.mkv (12 minutes), h264.mp4 and phone.mp4 (upright, but stored on its side, in full range) are for runs (walk.sh), the short ones for test/decoder/run.sh
+O=out/test/films
+set -e; mkdir -p $O; cd $O; export SVT_LOG=1   # the AV1 encoder: errors only
 f() { local out=${!#}; [ -e $out ] || { ffmpeg -v error -y "${@:1:$#-1}" part.$out && mv part.$out $out; }; }
 p() { echo "-f lavfi -i testsrc2=s=$1:r=$2:d=$3"; }   # SIZE RATE SECONDS
 X="-c:v libx264 -preset veryfast -pix_fmt yuv420p" H="-c:v libx265 -preset ultrafast -x265-params log-level=error"
@@ -19,4 +19,4 @@ f $(p 960x540 24 6) $H -pix_fmt yuv444p12le hevc444.mkv
 f $(p 1920x1080 60 6) $H -pix_fmt yuv420p10le hevc60.mkv
 f $(p 640x360 24 3) $H small.ts; f $(p 1280x720 24 3) $H large.ts; cat small.ts large.ts > hevcsize.ts   # changes its size in the middle
 [ -e phone.mp4 ] || { f $(p 720x1280 30 60) -f lavfi -i sine=440:r=48000:d=60 -vf scale=out_range=pc:out_color_matrix=bt709,format=yuv420p,transpose=cclock -color_range pc -colorspace bt709 $X -g 60 -c:a aac -ac 2 side.mp4
-f -display_rotation -90 -i side.mp4 -c copy phone.mp4; rm side.mp4; }
+f -i side.mp4 -c copy -metadata:s:v rotate=270 phone.mp4; rm side.mp4; }

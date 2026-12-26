@@ -1,5 +1,5 @@
 # make: the console program (nx2-stremio.nro) and the image (nx2-stremio.img), and of what they are made only what has changed since the last time
-# make release: the files of a release, in out/release/. All else that is made goes to out/, too
+# make test: all tests, on this PC. make release: the files of a release, in out/release/. All else that is made goes to out/, too
 SHELL := /bin/bash
 # one order of files on every machine
 export LC_ALL := C.UTF-8
@@ -28,8 +28,9 @@ LAYER := projects/android_translation_layer
 all: nx2-stremio.nro nx2-stremio.img
 nx2-stremio.nro: $L/console; cp out/gx/gx-nx2/$@ $@
 nx2-stremio.img: $L/image; cp out/$@ $@
+test: $L/test-gx $L/test-image $L/test-libc; bash build/in.sh tests 'bash test/all.sh $(only)'
 release: all; bash build/in.sh tools 'bash build/release.sh'
-.PHONY: all release
+.PHONY: all test release
 
 # the containers, fetched before the first step in each
 .SECONDARY:
@@ -45,6 +46,7 @@ $L/start: $L/wolfssl build/start.sh src/start.c $(GX)/gxhost.h $(GX)/guest/gxhos
 $L/dex2oat: $L/downloads build/dex2oat.sh $(call files,projects/art_standalone/art); $(call in,tools,bash build/dex2oat.sh dex2oat)
 $L/artcore: $L/dex2oat src/artcore.cc; $(call in,tools,bash build/dex2oat.sh hook)
 $L/ffmpeg-console: $L/container-console build/ffmpeg.sh patches/ffmpeg.patch $(call files,src/hevc10); $(call in,console,bash build/ffmpeg.sh console)
+$L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh patches/ffmpeg.patch $(call files,src/hevc10); $(call in,tests,bash build/ffmpeg.sh pc)
 
 # the Android layer: its Java, its C, and its compiled Java and that of the core library
 $L/layer-java: $L/downloads build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)
@@ -55,3 +57,10 @@ $L/compile-layer: $L/compile-core $L/layer-java; $(call in,tools,bash build/comp
 # what the console gets
 $L/console: $(wildcard $L/commit) $L/ffmpeg-console $L/downloads build/console.sh build/disk.sh $(call files,build/console $(GX) projects/chromium-nx/nro/source); $(call in,console,bash build/console.sh)
 $L/image: $L/fonts $L/icu $L/libc $L/start $L/artcore $L/layer-c $L/compile-layer $(GX)/version.h build/image.sh $(call files,image build/image); $(call in,tools,bash build/image.sh)
+
+# what the tests get, and the one that needs Alpine's C library
+$L/test-libc: $L/libc $(call files,test/libc); $(call in,tools,bash test/libc/run.sh)
+$L/test-gx: $L/ffmpeg-pc $L/downloads build/pc.sh $(call files,$(GX)); $(call in,tests,bash build/pc.sh)
+$L/compile-app: $L/compile-layer image/compiler; $(call in,tools,bash build/compile.sh app)
+$L/test-server: $L/container-tests $L/downloads build/pretend.sh test/testca.py test/chain.py; $(call in,tests,bash build/pretend.sh)
+$L/test-image: $L/image $L/compile-app $L/test-server build/image-test.sh; $(call in,tools,bash build/image-test.sh)

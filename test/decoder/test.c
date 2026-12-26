@@ -17,6 +17,7 @@
 #include <stdarg.h>
 #include <time.h>
 #include <pthread.h>
+#include <unistd.h>
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavcodec/bsf.h>

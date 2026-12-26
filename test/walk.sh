@@ -1,8 +1,18 @@
-# walk.sh WALK EACH [env...]: one scripted run on the built image, with a summary. Pictures: one-WALK.png. LANE=1..: runs side by side
-W=$1; E=$2; shift 2; cd "$(dirname "$0")/.."; export LANE
-T=$(awk '{x=$1} END{print int(x/1000)+15}' test/presses/$W.txt); K=$(dmesg | grep -c 'Out of memory: Killed')
-env "$@" GX_VIDEO=1 GX_AUDIO=/work/audio$LANE.raw GX_FRAMES_EACH=$E GX_INPUT=/presses/$W.txt timeout ${MAXT:-290} bash test/signed-in.sh $T 20 > ram$LANE.log 2>&1
-[ $(dmesg | grep -c 'Out of memory: Killed') = $K ] || echo "NOT VALID: the PC ran out of memory and ended a run (it looks like a freeze)"
-cp a$LANE.txt a-$W.txt; grep -a '^\S*\s*\(FATAL\|Fatal\)\|FATAL EXC\|Fatal signal\|gx: fault\|gx: .*ended by\|NoSuchMethod\|NoClassDef\|AbstractMethod\|IncompatibleClass\|System.exit called\|Exception: $' a$LANE.txt | cut -c1-180 | sort | uniq -c | head -8
-grep -a 'moving:' a$LANE.txt | tail -1; echo "$W: ran $T s, $(ls gxw/$LANE/frames | wc -l) pictures kept, last log time $(grep -a -o '^\[ *[0-9.]*\]' a$LANE.txt | tail -1)"
-python3 test/sheet.py one-$W.png $(ls gxw/$LANE/frames | sed 's/[^0-9]//g' | sort -n | tail -${LAST:-40} | head -1) ${STEP:-1} 8
+# walk.sh WALK[:EACH]...: Stremio used with the buttons in presses/WALK.txt, every EACHth picture kept (25). In out/test/WALK: the log, the pictures (frames/ and,
+# small and numbered, sheet.png) and faults, what the log complains of, by number. FILM: another film than long.mkv. Fails if a walk did not go to its end or had a fault
+bad=0
+for walk in "$@"; do W=${walk%:*} EACH=${walk#$W}; EACH=${EACH#:}; R=out/test/$W; F=test/presses/$W.txt; mkdir -p $R
+	S=$(awk '{x=$1} END {print int(x/1000)+15}' $F); [ "$(awk '{x=$2} END {print x}' $F)" = quit ] && ends=0 || ends=137   # killed when its time is over
+	killed=$(dmesg | grep -c 'Out of memory: Killed')
+	GX_VIDEO=1 GX_AUDIO=$PWD/$R/audio.raw GX_FRAMES_EACH=${EACH:-25} GX_SCREEN=${GX_SCREEN:-60} GX_INPUT=$PWD/$F RATE=${RATE:-20000} DIRECT=1 FIRST=${FILM:-long.mkv} bash test/run.sh $W $S; status=$?
+	python3 test/sheet.py $R ${LAST:-60}; n=$(ls $R/frames | wc -l) faults=$(grep -a -c -i 'gx: fault\|fatal\|abort' $R/log)
+	{ grep -a -i 'gx: fault\|fatal\|abort\|NoSuchMethod\|NoClassDef\|AbstractMethod\|IncompatibleClass' $R/log
+	  grep -a 'E/\|W/MissingApi\|CRITICAL\|WARNING' $R/log | sed -E 's/\([ 0-9]+\)//; s/^[.]//; s/[0-9]{2,}/N/g; s#https?(:|%3A)[^ ]*#URL#g' | sort | uniq -c | sort -rn; } | cut -c1-200 > $R/faults
+	if [ $(dmesg | grep -c 'Out of memory: Killed') != $killed ]; then result="not valid: the PC ran out of memory"
+	elif [ $status != $ends ]; then result="ended with $status in place of $ends"
+	elif [ $faults != 0 ]; then result="$faults faults"
+	elif [ $n = 0 ]; then result="no pictures"
+	else result=; fi
+	[ -z "$result" ] || bad=1
+	echo "${result:-ok}: $W, $S s, $n pictures; $(grep -a 'moving:' $R/log | tail -n 1)"
+done; exit $bad

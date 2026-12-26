@@ -1,7 +1,7 @@
 # Sandbox only: a proxy that answers Stremio's login and account calls with a made-up user, and passes the
 # rest on: to the proxy at upstream-port of this machine, or by itself with 0. usage: stremio.py port upstream-port login-after-seconds [1|addon: send an announcement]
 import asyncio,base64,os,re,ssl,json,struct,sys,time,zlib
-UP=int(sys.argv[2]); D='mock/'; T0=time.time()
+UP=int(sys.argv[2]); D='out/test/server/'; T0=time.time()
 ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(D+'s.pem',D+'s.key')
 video=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); video.load_cert_chain(D+'chain.pem',D+'chain.key')   # chain.py
 TLS=int(sys.argv[1])+1000   # VLC, MPV and the torrent server know no proxy: DIRECT=1, or PLAIN=1 for plain http
@@ -13,14 +13,14 @@ if os.environ.get('PROFILES'):   # a family with a paid account: the page of pro
     user.update(premium_expire='2036-01-01T00:00:00Z',premiumPrefs=dict(catalogWeights=None,streamPresets=None,userProfiles={'5f0000000000000000000002':person('Ann',False),'5f0000000000000000000003':person('Bob',True)}))
 cm=json.load(open(D+'cinemeta.json'))
 addons=[dict(transportUrl='https://v3-cinemeta.strem.io/manifest.json',transportName='',manifest=cm,flags=dict(official=True,protected=True))]
-# a made-up add-on, for the list of streams (their videos are in media)
+# a made-up add-on, for the list of streams (their videos are in out/test/films)
 addons.append(dict(transportUrl='https://api.strem.io/testaddon/manifest.json',transportName='',flags=dict(official=False,protected=False),manifest=dict(id='test.streams',version='1.0.0',behaviorHints=dict(configurable=True),name='Test streams',description='Made-up streams',resources=['stream','subtitles'],types=['movie','series'],idPrefixes=['tt'],catalogs=[])))
 if os.environ.get('SERIES'):   # its first row has this one series, tt...
     addons[1]['manifest'].update(resources=['catalog','stream','subtitles'],catalogs=[dict(type='series',id='one',name='One')]); addons.reverse()
 streams=[dict(name=f'Test\n{q}',title=f'Made.Up.Film.2026.{q}.WEB-DL.x264-TEST\n\U0001f464 {n} \U0001f4be {g} GB \u2699\ufe0f Test\n\U0001f1ec\U0001f1e7 / \U0001f1eb\U0001f1f7',url=BASE+'/testaddon/video/'+v) for q,n,g,v in (('2160p',12,18.4,'h264.mkv'),('1080p',245,4.21,'h264.mp4'),('720p',88,1.9,'hevc.mkv'),('480p',3,0.7,'none.mp4'),('360p',1,0.2,'short.mkv'),('HLS',9,1.0,'hls.m3u8'))]
 if os.environ.get('FIRST'): streams[0]['url']=BASE+'/testaddon/video/'+os.environ['FIRST']   # another file for the first stream
 # a torrent whose only seeder is torrent.py (h264.mp4, tracker on port 18090)
-if os.path.exists('media/torrent.txt'): streams.append(dict(name='Test\ntorrent',title='h264.mp4 by torrent',infoHash=open('media/torrent.txt').read().strip(),fileIdx=0,sources=['tracker:http://10.0.2.2:18090/announce']))
+if os.path.exists('out/test/films/torrent.txt'): streams.append(dict(name='Test\ntorrent',title='h264.mp4 by torrent',infoHash=open('out/test/films/torrent.txt').read().strip(),fileIdx=0,sources=['tracker:http://10.0.2.2:18090/announce']))
 if os.environ.get('WEB'): streams[:0]=[dict(name='Test\nweb',title=u,externalUrl=u) for u in ('https://www.example.com/film?id=1','intent://www.example.com/film?id=2#Intent;scheme=https;package=com.example.tv;end')]   # streams that are only a link
 def answer(host,path,body):
     m=path.split('?')[0].split('/')[-1]
@@ -57,8 +57,8 @@ async def serve(r,w,host):
             agent=next((x.split(':',1)[1].strip() for x in L if x.lower().startswith('user-agent:')),''); f=os.path.basename(path)
             print(f'{time.time()-T0:6.1f} {path} for {agent}',flush=True)
             if f=='none.mp4' and re.search(os.environ.get('NONE_FOR','$^'),agent): f=os.environ.get('H264','h264.mp4')   # missing, but not for these players
-            if not os.path.exists('media/'+f) or re.search(os.environ.get('MISSING_FOR','$^'),agent): w.write(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n'); await w.drain(); continue
-            data=open('media/'+f,'rb').read(); size=len(data)
+            if not os.path.exists('out/test/films/'+f) or re.search(os.environ.get('MISSING_FOR','$^'),agent): w.write(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n'); await w.drain(); continue
+            data=open('out/test/films/'+f,'rb').read(); size=len(data)
             first,last=next(((int(m[1]),int(m[2] or size-1)) for x in L if (m:=re.match(r'(?i)range: *bytes=(\d+)-(\d*)',x))),(0,size-1))
             print(f'{time.time()-T0:6.1f} {path} {first}-{last}',flush=True)
             w.write(b'HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Range: bytes %d-%d/%d\r\nContent-Length: %d\r\n\r\n'%(first,last,size,last+1-first))

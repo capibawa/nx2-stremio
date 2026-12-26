@@ -1,13 +1,13 @@
-# prof2.py FROM TO N OUT: samples the app's main thread N times between two times after now, or (start-up) every 1/N s between two texts in the log; what it was in, by share of the samples
+# build/in.sh tests 'bash test/walk.sh RUN & python3 tools/prof2.py RUN FROM TO N OUT; wait': samples the app's main thread N times between two times after now, or (start-up) every 1/N s between two texts in the log; what it was in, by share of the samples
 import collections,ctypes,os,re,sys,time
-from names import Names
-A,B,N=sys.argv[1],sys.argv[2],int(sys.argv[3]); L='app.log'; c=ctypes.CDLL(None); start=not A[0].isdigit()
+from names import Names,pid
+A,B,N=sys.argv[2],sys.argv[3],int(sys.argv[4]); L=f'out/test/{sys.argv[1]}/log'; c=ctypes.CDLL(None); start=not A[0].isdigit()
 seen=lambda t: t.encode() in open(L,'rb').read()
 if start:
     while not seen(A): time.sleep(.02)
     T0=time.time()
 else: A=float(A); B=float(B); time.sleep(A)
-pid=int(next(p for p in os.listdir('/proc') if p.isdigit() and b'gx-out/gx' in open(f'/proc/{p}/cmdline','rb').read() and b'qemu-aarch64-static' in open(f'/proc/{p}/cmdline','rb').read().split(b'\0')[0]))
+pid=pid()
 def cpu(t):
     try: f=open(f'/proc/{pid}/task/{t}/stat').read().rsplit(')',1)[1].split(); return int(f[11])+int(f[12])
     except FileNotFoundError: return 0   # the thread has ended meanwhile
@@ -32,7 +32,7 @@ for s,e in marks:
     n+=1; ns=[name(p) for p in pcs]; ns=[x for x in ns if x]
     if ns: self_[ns[0]]+=1; raws.append(ns)
     for x in set(ns): inc[x]+=1
-with open(sys.argv[4],'w') as f:
+with open(sys.argv[5],'w') as f:
     for r in raws: f.write('\n'.join(r)+'\n--\n')
 print(n,'samples'); print('ITSELF'); [print(f'{100*v/n:5.1f}% {k[:150]}') for k,v in self_.most_common(25)]
 print('WITHIN'); [print(f'{100*v/n:5.1f}% {k[:150]}') for k,v in inc.most_common(130)]

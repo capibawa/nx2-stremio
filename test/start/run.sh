@@ -1,3 +1,3 @@
-# run.sh FONT.ttf: draws the start screen (gx/overlay.c) with each line of texts.txt, "how much|buttons|text": s0.ppm, s1.ppm ...
-FONT=$(realpath "$1") && cd "$(dirname "$0")" && cp "$FONT" test.ttf &&
-gcc -O1 -g -Wall -fsanitize=address,undefined -I. -I../../gxsrc/gx -I/usr/include/freetype2 test.c -o test -l:libfreetype.a -lpng -lbrotlidec -lbz2 -lz -lm && ./test < texts.txt
+# run.sh: the start screen (gx/overlay.c) with each line of texts.txt, "how much|buttons|text", in Stremio's font: out/test/start/s0.ppm, s1.ppm ...
+O=out/test/start; mkdir -p $O; cp out/image/usr/share/fonts/Roboto-Regular.ttf $O/test.ttf
+gcc -O1 -g -Wall -fsanitize=address,undefined -Itest/start -Iprojects/chromium-nx/gx -I/usr/include/freetype2 test/start/test.c -o $O/test -l:libfreetype.a -lpng -lbrotlidec -lbz2 -lz -lm && (cd $O; ./test < /w/test/start/texts.txt)
