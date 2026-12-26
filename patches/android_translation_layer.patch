@@ -12497,6 +12497,19 @@ index 21dc89c..629080d 100644
  	}
  
  	public static Intent createChooser(Intent target, CharSequence title) {
+diff --git a/src/api-impl/android/content/pm/PackageManager.java b/src/api-impl/android/content/pm/PackageManager.java
+index 82e5453..6362d65 100644
+--- a/src/api-impl/android/content/pm/PackageManager.java
++++ b/src/api-impl/android/content/pm/PackageManager.java
+@@ -2195,6 +2195,8 @@ public class PackageManager {
+ 				return System.getenv("ATL_IS_TELEVISION") != null;
+ 			case FEATURE_WATCH:
+ 				return System.getenv("ATL_IS_WATCH") != null;
++			case "android.hardware.rotaryencoder.lowres":
++				return false;
+ 			default:
+ 				Slog.e(TAG, "!!!!!!! hasSystemFeature: case >" + name + "< is not implemented yet");
+ 				return false;
 diff --git a/src/api-impl/android/content/res/Configuration.java b/src/api-impl/android/content/res/Configuration.java
 index 257bef6..aee06b3 100644
 --- a/src/api-impl/android/content/res/Configuration.java
@@ -13318,6 +13331,20 @@ index 61f5e8a..6ec6275 100644
  	private static native void native_set_color_filter(long paint, int mode, int color);
  	private static native void native_get_text_bounds(long paint, String text, Rect bounds);
  	private static native void native_set_text_align(long paint, int align);
+diff --git a/src/api-impl/android/graphics/Path.java b/src/api-impl/android/graphics/Path.java
+index 9f9ed6d..c80d6f9 100644
+--- a/src/api-impl/android/graphics/Path.java
++++ b/src/api-impl/android/graphics/Path.java
+@@ -252,8 +252,7 @@ public class Path {
+ 	public void incReserve(int additionalPoints) {}
+ 
+ 	public boolean isConvex() {
+-		Log.w("Path", "STUB: isConvex");
+-		return false;
++		return false; // the caller then clips to the path itself
+ 	}
+ 
+ 	public void set(Path src) {
 diff --git a/src/api-impl/android/graphics/RadialGradient.java b/src/api-impl/android/graphics/RadialGradient.java
 index d5ff7f4..ecf698f 100644
 --- a/src/api-impl/android/graphics/RadialGradient.java
@@ -17912,6 +17939,18 @@ index 67b2793..927fc28 100644
  		javax.microedition.khronos.egl.EGLDisplay raw_display = new javax.microedition.khronos.egl.EGLDisplay(display.getNativeHandle());
  		return impl.eglTerminate(raw_display);
  	}
+diff --git a/src/api-impl/android/os/BaseBundle.java b/src/api-impl/android/os/BaseBundle.java
+index bb382df..5de9638 100644
+--- a/src/api-impl/android/os/BaseBundle.java
++++ b/src/api-impl/android/os/BaseBundle.java
+@@ -237,7 +237,6 @@ public class BaseBundle {
+ 	 */
+ 	public boolean getBoolean(String key, boolean defaultValue) {
+ 		Object o = mMap.get(key);
+-		System.out.println("bundle.getBoolean(" + key + ", " + defaultValue + ") called");
+ 		/* the default for this is very scummy */
+ 		if (key.equals("com.facebook.sdk.AutoLogAppEventsEnabled")) {
+ 			return false;
 diff --git a/src/api-impl/android/os/Looper.java b/src/api-impl/android/os/Looper.java
 index 7af7428..1c2389f 100644
 --- a/src/api-impl/android/os/Looper.java
