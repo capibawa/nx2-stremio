@@ -29,7 +29,7 @@ while read -r folder patch from version; do
 	fi
 	echo "$folder: fetched"; rm -rf $old $folder $git
 	case $from in
-	*.tar.xz) curl -sSfL -o $folder.tar.xz $from; echo "$version  $folder.tar.xz" | sha256sum -c --quiet; tar xf $folder.tar.xz -C $(dirname $folder)
+	*.tar.xz) curl --retry 5 -sSfL -o $folder.tar.xz $from; echo "$version  $folder.tar.xz" | sha256sum -c --quiet; tar xf $folder.tar.xz -C $(dirname $folder)
 		git init -q --bare $git; git --git-dir=$git config core.bare false; echo hevcdsp_inter_10_neon.c > $git/info/exclude   # ffmpeg-console.sh copies it there
 		repo add -A; repo -c user.name=- -c user.email=- commit -qm $version;;
 	*) git init -q $folder; repo fetch -q --depth 1 $from $version; repo checkout -q FETCH_HEAD;;
