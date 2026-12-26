@@ -1,0 +1,101 @@
+diff -u -r b/src/api-impl/android/view/View.java a/src/api-impl/android/view/View.java
+--- b/src/api-impl/android/view/View.java	2026-12-26 03:17:02.253606116 +0000
++++ a/src/api-impl/android/view/View.java	2026-12-26 03:13:11.024384450 +0000
+@@ -1771,6 +1771,11 @@
+ 	/** a key of the window: to the focused view, or else to move the focus */
+ 	@Export
+ 	public boolean dispatchWindowKeyEvent(KeyEvent event) {
++		if (event.getKeyCode() == KeyEvent.KEYCODE_F12) {
++			if (event.getAction() == KeyEvent.ACTION_DOWN)
++				logTree("");
++			return true;
++		}
+ 		if (dispatchKeyEvent(event))
+ 			return true;
+ 		int direction;
+@@ -1798,6 +1803,18 @@
+ 		return true; // or GTK would move its focus
+ 	}
+ 
++	/** for finding out why something is drawn where it is */
++	private void logTree(String indent) {
++		String name = id > 0 ? getResources().getResourceName(id) : "";
++		android.util.Log.i("tree", indent + getClass().getSimpleName() + " " + name.substring(name.indexOf('/') + 1) + " " + left + "," + top + " " + (right - left) + "x" + (bottom - top)
++		              + (getMeasuredWidth() != right - left || getMeasuredHeight() != bottom - top ? " measured " + getMeasuredWidth() + "x" + getMeasuredHeight() : "")
++		              + (visibility == GONE ? " gone" : visibility == INVISIBLE ? " invisible" : "") + (focused ? " focused" : "") + (layoutRequested ? " to lay out" : ""));
++		if (this instanceof ViewGroup && visibility != GONE) {
++			for (View child : ((ViewGroup)this).children)
++				child.logTree(indent + "  ");
++		}
++	}
++
+ 	private void moveFocus(int direction) {
+ 		View focus = findFocus();
+ 		if (focus == null) {
+diff -u -r b/src/api-impl-jni/widgets/WrapperWidget.c a/src/api-impl-jni/widgets/WrapperWidget.c
+--- b/src/api-impl-jni/widgets/WrapperWidget.c	2026-12-26 03:17:02.245919044 +0000
++++ a/src/api-impl-jni/widgets/WrapperWidget.c	2026-12-26 03:13:11.021489782 +0000
+@@ -554,6 +554,54 @@
+ 	}
+ }
+ 
++/* What is drawn, for finding out why a picture looks wrong (F12, with the tree of views). */
++static void log_node(GskRenderNode *node, int depth)
++{
++	GEnumClass *types = g_type_class_ref(GSK_TYPE_RENDER_NODE_TYPE);
++	GskRenderNodeType type = gsk_render_node_get_node_type(node);
++	GEnumValue *name = g_enum_get_value(types, type);
++	g_autoptr(GString) detail = g_string_new(NULL);
++	graphene_rect_t bounds;
++	gsize count;
++	GskRenderNode **children = gsk_render_node_get_children(node, &count);
++
++	gsk_render_node_get_bounds(node, &bounds);
++	if (type == GSK_OPACITY_NODE) {
++		g_string_printf(detail, "%.3f", gsk_opacity_node_get_opacity(node));
++	} else if (type == GSK_COLOR_NODE) {
++		g_autofree char *color = gdk_rgba_to_string(gsk_color_node_get_color(node));
++		g_string_assign(detail, color);
++	} else if (type == GSK_TEXT_NODE) {
++		g_autofree char *color = gdk_rgba_to_string(gsk_text_node_get_color(node));
++		g_string_printf(detail, "%u letters %s", gsk_text_node_get_num_glyphs(node), color);
++	} else if (type == GSK_TRANSFORM_NODE) {
++		g_autofree char *transform = gsk_transform_to_string(gsk_transform_node_get_transform(node));
++		g_string_assign(detail, transform);
++	}
++	printf("node %*s%s %.0f,%.0f %.0fx%.0f %s\n", depth, "", name ? name->value_nick : "?", bounds.origin.x, bounds.origin.y,
++	       bounds.size.width, bounds.size.height, detail->str);
++	for (gsize i = 0; i < count; i++)
++		log_node(children[i], depth + 1);
++	g_type_class_unref(types);
++}
++
++static void log_drawing(GtkWidget *window)
++{
++	GtkSnapshot *snapshot = gtk_snapshot_new();
++	GTK_WIDGET_GET_CLASS(window)->snapshot(window, snapshot);
++	GskRenderNode *node = gtk_snapshot_free_to_node(snapshot);
++	if (!node)
++		return;
++	log_node(node, 0);
++	fflush(stdout);
++	/* for drawbench.c */
++	static int count;
++	char path[64];
++	snprintf(path, sizeof(path), "/root/drawing-%d.node", count++);
++	gsk_render_node_write_to_file(node, path, NULL);
++	gsk_render_node_unref(node);
++}
++
+ /* Keys are handled at the window, whatever GTK's focus is: Android's views have their own. */
+ static gboolean dispatch_key(WrapperWidget *wrapper, int action, guint keyval, GdkModifierType state)
+ {
+@@ -565,6 +613,8 @@
+ 		timing_pressed(keyval);
+ 	else
+ 		timing_released();
++	if (action == ACTION_DOWN && keyval == GDK_KEY_F12)
++		log_drawing(GTK_WIDGET(gtk_widget_get_root(GTK_WIDGET(wrapper))));
+ 	JNIEnv *env = get_jni_env();
+ 	gint64 now = g_get_monotonic_time() / 1000;
+ 	if (action == ACTION_DOWN && keyval == pressed_key) {

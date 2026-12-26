@@ -1,0 +1,33 @@
+# Licences
+
+These are the components of a build and their licences. The full licence texts are in this folder. The release's `-source.tar` contains the source of our own code and of every component under the GPL, LGPL or MPL. Stremio's app is not part of a build: the console downloads it from Stremio.
+
+## Modified or bundled components
+
+| Part | Version | Licence |
+| --- | --- | --- |
+| Our own code | | GPL-2.0-or-later |
+| [chromium-nx](https://github.com/shodowlo/chromium-nx) | b76cc0a, changed | GPL-2.0 |
+| [Linux Kernel Library](https://github.com/lkl/linux) | 276e63de2, changed by chromium-nx | GPL-2.0 with syscall note |
+| [FFmpeg](https://ffmpeg.org) | 9.1, changed | LGPL-2.1-or-later |
+| [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer) | 2db8158, changed | GPL-3.0-or-later |
+| [art_standalone](https://gitlab.com/android_translation_layer/art_standalone) | a1edfc40, changed | Apache-2.0; core library GPL-2.0 with Classpath exception; wolfssljni GPL-2.0-or-later |
+| [wolfSSL](https://github.com/wolfSSL/wolfssl) | 5.9.6 | GPL-3.0-or-later |
+| [libounce, OunceVK](https://github.com/ouncebrew) | 2026-12-24 | ISC, MIT |
+| [dav1d](https://code.videolan.org/videolan/dav1d) | devkitPro's | BSD-2-Clause |
+| [VIXL](https://github.com/Linaro/vixl) | 8.0.0 | BSD-3-Clause |
+| [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) by Project Nayuki | | MIT |
+
+`nx2-stremio.nro` also contains devkitPro's builds of FreeType, bzip2, libpng, libjpeg-turbo, zlib, curl and Mbed TLS. Their licences are in `console-program/`.
+
+## Fonts
+
+- Roboto, Copyright 2011 Google Inc.: Apache-2.0
+- Noto, with smaller emoji, fewer symbols and no hinting: SIL Open Font License 1.1 (`fonts/noto.txt`)
+- DejaVu Sans: Bitstream Vera (`fonts/dejavu.txt`)
+
+## Alpine Linux packages
+
+These packages are unmodified, except for one function in musl, two in art_standalone's `libart.so`, and ICU, which includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports).
+
+@TABLE@

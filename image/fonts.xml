@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The fonts in this image, as Android lists its own: VLC reads this. A family without a name is for the characters the others lack. -->
+<familyset version="23">
+	<family name="sans-serif">
+		<font weight="300" style="normal">Roboto-Light.ttf</font>
+		<font weight="400" style="normal">Roboto-Regular.ttf</font>
+		<font weight="400" style="italic">Roboto-Italic.ttf</font>
+		<font weight="500" style="normal">Roboto-Medium.ttf</font>
+		<font weight="700" style="normal">Roboto-Bold.ttf</font>
+		<font weight="700" style="italic">Roboto-BoldItalic.ttf</font>
+	</family>
+	<alias name="arial" to="sans-serif" />
+	<alias name="helvetica" to="sans-serif" />
+	<alias name="tahoma" to="sans-serif" />
+	<alias name="verdana" to="sans-serif" />
+	<family lang="und-Arab"><font weight="400" style="normal">NotoNaskhArabic-Regular.ttf</font></family>
+	<family lang="und-Ethi"><font weight="400" style="normal">NotoSansEthiopic-Regular.ttf</font></family>
+	<family lang="und-Hebr"><font weight="400" style="normal">NotoSansHebrew-Regular.ttf</font></family>
+	<family lang="und-Thai"><font weight="400" style="normal">NotoSansThai-Regular.ttf</font></family>
+	<family lang="und-Deva"><font weight="400" style="normal">NotoSansDevanagari-Regular.ttf</font></family>
+	<family lang="und-Gujr"><font weight="400" style="normal">NotoSansGujarati-Regular.ttf</font></family>
+	<family lang="und-Guru"><font weight="400" style="normal">NotoSansGurmukhi-Regular.ttf</font></family>
+	<family lang="und-Taml"><font weight="400" style="normal">NotoSansTamil-Regular.ttf</font></family>
+	<family lang="und-Mlym"><font weight="400" style="normal">NotoSansMalayalam-Regular.ttf</font></family>
+	<family lang="und-Beng"><font weight="400" style="normal">NotoSansBengali-Regular.ttf</font></family>
+	<family lang="und-Telu"><font weight="400" style="normal">NotoSansTelugu-Regular.ttf</font></family>
+	<family lang="und-Knda"><font weight="400" style="normal">NotoSansKannada-Regular.ttf</font></family>
+	<family lang="und-Orya"><font weight="400" style="normal">NotoSansOriya-Regular.ttf</font></family>
+	<family lang="und-Sinh"><font weight="400" style="normal">NotoSansSinhala-Regular.ttf</font></family>
+	<family lang="und-Khmr"><font weight="400" style="normal">NotoSansKhmer-Regular.ttf</font></family>
+	<family lang="und-Laoo"><font weight="400" style="normal">NotoSansLao-Regular.ttf</font></family>
+	<family lang="und-Mymr"><font weight="400" style="normal">NotoSansMyanmar-Regular.ttf</font></family>
+	<family lang="und-Tibt"><font weight="400" style="normal">NotoSerifTibetan-Regular.ttf</font></family>
+	<family>
+		<font weight="400" style="normal">DejaVuSans.ttf</font>
+		<font weight="700" style="normal">DejaVuSans-Bold.ttf</font>
+	</family>
+	<family lang="und-Zsym"><font weight="400" style="normal">NotoSansSymbols2-Regular.ttf</font></family>
+	<family><font weight="400" style="normal">droid-sans-fallback.ttf</font></family>
+	<family lang="und-Zsye"><font weight="400" style="normal">NotoColorEmoji.ttf</font></family>
+</familyset>

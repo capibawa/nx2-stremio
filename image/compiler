@@ -1,0 +1,12 @@
+--runtime-arg
+-Xbootclasspath:/usr/lib/java/dex/art/core-oj-hostdex.jar:/usr/lib/java/dex/art/bouncycastle-hostdex.jar:/usr/lib/java/dex/art/core-libart-hostdex.jar:/usr/lib/java/dex/art/okhttp-hostdex.jar:/usr/lib/java/dex/art/wolfssljni-hostdex.jar
+--runtime-arg
+-Xmx256m
+--boot-image=/none/boot.art
+--dex-file=/root/stremio/stremio-tv.apk
+--class-loader-context=PCL[/usr/lib/art/../java/dex/android_translation_layer/ghax.jar];PCL[/usr/lib/art/../java/dex/android_translation_layer/api-impl.jar]
+--instruction-set=arm64
+--instruction-set-variant=generic
+--host
+--no-generate-debug-info
+--copy-dex-files=false

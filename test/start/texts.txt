@@ -1,0 +1,10 @@
+45||Downloading Stremio\n\n34 of 74 MB
+-1||Preparing Stremio for this console\n\nThis takes about a minute and is only done once.
+-2|A Update\nB Not now|Version 1.0.1 is available\n\nYou have 1.0.0. The update takes a minute or two, and you stay signed in.
+38|B Stop|Downloading the update\n\n34 of 89 MB
+-2|+ Close|The update is installed\n\nClose Stremio and start it again.
+-2|A Try again\nB Go back|Stremio closed soon after the update\n\nTry version 1.0.1 again, or go back to the version you had before.
+-2|A Try again\n+ Close|No connection to Stremio's server\n\nCheck the console's internet connection, then try again.
+-2|+ Close|This version of Stremio is no longer on its server\n\nInstall a newer release of this port. If you have the app's APK file, save it on the SD card as\n/switch/nx2-stremio/stremio.apk
+-2|+ Close|Stremio cannot run from here\n\nHold R while you open a Switch 2 game, then start Stremio from the homebrew menu.
+-2|+ Close|The SD card is too full\n\nStremio needs 400 MB. Make some room, then start it again.

@@ -1,0 +1,15 @@
+# compile ahead of time for the console: compile.sh core|layer|app  (layer and app again whenever api-impl.jar changes)
+# The app is compiled here only for runs on the PC; the console does it itself, with the same options (compiler).
+# The layer and the app are stored, not compressed (store.py): their compiled files then need no copy of the dex code.
+# The runtime allows that only for files of one jar, so the core library's has one (and its jars none, image.sh).
+A=/tmp/w/a64/aot; D=$A/usr/lib/java/dex/android_translation_layer; L=/usr/lib/art/../java/dex/android_translation_layer
+for j in api-impl ghax; do rm -f $D/$j.jar; python3 -I /tmp/w/build/image/store.py /tmp/w/atlb/b/$j.jar $D/$j.jar .depend/ || exit 1; done
+Y="--no-generate-debug-info --copy-dex-files=false"
+mkdir -p $A/tmp/o; cp /tmp/w/build/compile/* $A/tmp/
+for w in "$@"; do case $w in
+ core) X="--no-generate-debug-info" bash /tmp/w/build/inroot.sh $A /bin/sh /tmp/core.sh;;
+ layer) X="$Y" bash /tmp/w/build/inroot.sh $A /bin/sh /tmp/app.sh $L/api-impl.jar /tmp/o/api-impl.odex 'PCL[]';;
+ app) mkdir -p $A/root/stremio; python3 -I /tmp/w/build/image/store.py /tmp/w/apk/tv.apk $A/root/stremio/stremio-tv.apk lib/
+  mapfile -t O < /tmp/w/image/compiler
+  bash /tmp/w/build/inroot.sh $A /usr/bin/env LD_LIBRARY_PATH=/usr/lib/art /tmp/d2o "${O[@]}" -j4 --oat-file=/tmp/o/stremio-tv.odex; echo done $?; ls -la $A/tmp/o/stremio-tv.*;;
+esac; done
