@@ -9,11 +9,8 @@
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
-#include <openssl/evp.h>
 typedef uint64_t u64; typedef uint8_t u8; typedef int Result;
 typedef pthread_mutex_t Mutex; typedef pthread_t Thread;
-typedef EVP_MD_CTX *Sha256Context;
-#define SHA256_HASH_SIZE 32
 #define R_SUCCEEDED(r) ((r) == 0)
 #define R_FAILED(r) ((r) != 0)
 #define mutexLock pthread_mutex_lock
@@ -30,9 +27,6 @@ static inline void appletSetAutoSleepDisabled(int on) { (void)on; }
 static inline void svcSleepThread(u64 ns) { usleep(ns / 1000); }
 static inline u64 armGetSystemTick(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
 static inline u64 armTicksToNs(u64 t) { return t; }
-static inline void sha256ContextCreate(Sha256Context *c) { *c = EVP_MD_CTX_new(); EVP_DigestInit(*c, EVP_sha256()); }
-static inline void sha256ContextUpdate(Sha256Context *c, const void *p, size_t n) { EVP_DigestUpdate(*c, p, n); }
-static inline void sha256ContextGetHash(Sha256Context *c, u8 *out) { EVP_DigestFinal(*c, out, NULL); EVP_MD_CTX_free(*c); }
 static inline void change(void) { static int n; if (getenv("CUT") && ++n == atoi(getenv("CUT"))) _exit(9); }
 static inline int card_rename(const char *a, const char *b) { change(); if (!access(b, F_OK)) { errno = EEXIST; return -1; } return rename(a, b); }
 static inline int card_remove(const char *a) { if (access(a, F_OK)) return -1; change(); return remove(a); }

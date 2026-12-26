@@ -50,7 +50,7 @@ Run these commands in `/tmp/w`.
 
 **To commit your changes,** run `build/source.sh FOLDER`, which copies them to your clone of the repository in FOLDER. New files have to be added with `git -C /tmp/w add FILE` first.
 
-**To make a release,** set the version in `gxsrc/gx/version.h`, then run `build/console.sh`, `build/image.sh` and `build/release.sh`. Create a GitHub release tagged with the version, such as `v1.0.0`, and attach the zip, the source archive, `manifest.txt`, `nx2-stremio.nro` and `nx2-stremio.img`.
+**To make a release,** set the version in `gxsrc/gx/version.h`, then run `build/console.sh`, `build/image.sh` and `build/release.sh`. Create a GitHub release tagged with the version, such as `v1.0.0`, and attach the zip and the source archive as they are. Stremio updates itself from the zip, so don't rename it or pack it again.
 
 ## Test
 
