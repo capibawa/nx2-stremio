@@ -1,5 +1,5 @@
 diff --git a/meson.build b/meson.build
-index c68eead..6116f29 100644
+index c68eead..aa1da3f 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -61,7 +61,7 @@ subdir('src/api-impl')
@@ -31,7 +31,12 @@ index c68eead..6116f29 100644
                                            ],
                                            include_directories: shared_includes_dir,
                                            install: true,
-@@ -154,7 +158,6 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
+@@ -149,12 +153,10 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
+                                                                   	'src/api-impl-jni/android_os_MessageQueue.c',
+                                                                   	'src/api-impl-jni/android_os_SystemClock.c',
+                                                                   	'src/api-impl-jni/android_os_Vibrator.c',
+-                                                                  	'src/api-impl-jni/android_speech_tts_TextToSpeech.c',
+                                                                   	'src/api-impl-jni/android_util_Log.c',
                                                                    	'src/api-impl-jni/android_view_Window.c',
                                                                    	'src/api-impl-jni/accounts/android_accounts_AccountManager.c',
                                                                    	'src/api-impl-jni/app/android_app_Activity.c',
@@ -39,7 +44,7 @@ index c68eead..6116f29 100644
                                                                    	'src/api-impl-jni/app/android_app_Dialog.c',
                                                                    	'src/api-impl-jni/app/android_app_NotificationManager.c',
                                                                    	'src/api-impl-jni/app/android_app_WallpaperManager.c',
-@@ -182,11 +185,13 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
+@@ -182,11 +184,13 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                    	'src/api-impl-jni/graphics/android_graphics_BitmapFactory.c',
                                                                    	'src/api-impl-jni/graphics/android_graphics_Matrix.c',
                                                                    	'src/api-impl-jni/graphics/android_graphics_Paint.c',
@@ -54,7 +59,7 @@ index c68eead..6116f29 100644
                                                                    	'src/api-impl-jni/graphics/android_graphics_drawable_NinePatchDrawable.c',
                                                                    	'src/api-impl-jni/location/android_location_LocationManager.c',
                                                                    	'src/api-impl-jni/media/android_media_MediaCodec.c',
-@@ -203,6 +208,7 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
+@@ -203,6 +207,7 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                    	'src/api-impl-jni/handle_cache.c',
                                                                    	'src/api-impl-jni/views/AndroidLayout.c',
                                                                    	'src/api-impl-jni/views/android_view_inputmethod_InputMethodManager.c',
@@ -62,7 +67,7 @@ index c68eead..6116f29 100644
                                                                    	'src/api-impl-jni/views/android_view_View.c',
                                                                    	'src/api-impl-jni/views/android_view_ViewGroup.c',
                                                                    	'src/api-impl-jni/views/android_view_ViewTreeObserver.c',
-@@ -210,16 +216,12 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
+@@ -210,16 +215,12 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                    	'src/api-impl-jni/widgets/WrapperWidget.c',
                                                                    	'src/api-impl-jni/widgets/android_view_SurfaceView.c',
                                                                    	'src/api-impl-jni/widgets/android_webkit_WebView.c',
@@ -80,12 +85,12 @@ index c68eead..6116f29 100644
                                                                    	'src/api-impl-jni/widgets/android_widget_RadioButton.c',
                                                                    	'src/api-impl-jni/widgets/android_widget_ScrollView.c',
                                                                    	'src/api-impl-jni/widgets/android_widget_Spinner.c',
-@@ -243,7 +245,7 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
+@@ -243,7 +244,7 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                          extra_deps,
                                                                    	dependency('gtk4', version: '>=4.14'), dependency('gl'), dependency('egl'), dependency('wayland-client'), dependency('jni'),
                                                                    	dependency('libportal'), dependency('sqlite3'), dependency('libavcodec', version: '>=59'), dependency('libdrm'),
 -                                                                  	dependency('gudev-1.0'), dependency('libswscale'), dependency('webkitgtk-6.0'), dependency('libsecret-1'), dependency('speech-dispatcher'),
-+                                                                  	dependency('gudev-1.0'), dependency('libswscale'), dependency('webkitgtk-6.0'), dependency('libsecret-1'), dependency('fontconfig'), dependency('pangoft2'), dependency('libwebp'), dependency('speech-dispatcher'),
++                                                                  	dependency('gudev-1.0'), dependency('libswscale'), dependency('webkitgtk-6.0'), dependency('libsecret-1'), dependency('fontconfig'), dependency('pangoft2'), dependency('libwebp'),
                                                                          libart_dep, wayland_protos_dep, upcalls_header
                                                                    ],
                                                                    link_with: [ libandroid_so ],

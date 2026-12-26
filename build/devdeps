@@ -1,1 +1,1 @@
-gtk4.0-dev mesa-dev mesa-gl ffmpeg-dev gtk4-layer-shell-dev libgudev-dev libportal-dev libsecret-dev openxr-dev speech-dispatcher-dev sqlite-dev vulkan-loader-dev webkit2gtk-6.0-dev alsa-lib-dev libandroidfw-dev openjdk17-jdk lz4-dev xz-dev icu-static
+gtk4.0-dev mesa-dev mesa-gl ffmpeg-dev gtk4-layer-shell-dev libgudev-dev libportal-dev libsecret-dev openxr-dev sqlite-dev vulkan-loader-dev webkit2gtk-6.0-dev alsa-lib-dev libandroidfw-dev openjdk17-jdk lz4-dev xz-dev icu-static

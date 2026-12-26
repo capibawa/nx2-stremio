@@ -52,7 +52,7 @@ These packages are unmodified, except for one function in musl, two in art_stand
 | icu-libs | 78.3-r0 | ICU | 272562d96b1c |
 | libandroidfw | 0_git20261018-r0 | Apache-2.0 | f35539597b0e |
 | libatomic | 16.2.0-r2 | GPL-2.0-or-later AND LGPL-2.1-or-later | 7d42a70b0b61 |
-| libblkid | 2.42.4-r4 | LGPL-2.1-or-later | 4ef340e38d3a |
+| libblkid | 2.42.4-r6 | LGPL-2.1-or-later | 386e11548a08 |
 | libbsd | 0.12.2-r0 | BSD-3-Clause | 02365e78d654 |
 | libeconf | 0.8.8-r0 | MIT | 5eca3b0c3aff |
 | libepoxy | 1.5.10-r1 | MIT | 84a227baf001 |
@@ -62,7 +62,7 @@ These packages are unmodified, except for one function in musl, two in art_stand
 | libintl | 1.0-r1 | LGPL-2.1-or-later | 62a943aefa7e |
 | libjpeg-turbo | 3.1.3-r0 | BSD-3-Clause AND IJG AND Zlib | 5fe6bebf850f |
 | libmd | 1.3.0-r1 | BSD-3-Clause AND BSD-2-Clause AND ISC AND Beerware AND LicenseRef-Public-Domain | 9b11603581de |
-| libmount | 2.42.4-r4 | LGPL-2.1-or-later | 4ef340e38d3a |
+| libmount | 2.42.4-r6 | LGPL-2.1-or-later | 386e11548a08 |
 | libpng | 1.6.59-r0 | Libpng | a25817f50800 |
 | libsharpyuv | 1.6.0-r0 | BSD-3-Clause | af8b48fabd19 |
 | libstdc++ | 16.2.0-r2 | GPL-2.0-or-later AND LGPL-2.1-or-later | 7d42a70b0b61 |
