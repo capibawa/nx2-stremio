@@ -56,7 +56,7 @@ Trailers and web links show a QR code that you can open on your phone.
 
 ## Updates
 
-When a new version is available, Stremio offers it at startup. Press A to install it, then close Stremio and open it again. If the new version doesn't start, open it once more and you can go back to the old one.
+When a new version is available, Stremio offers it at startup. Press A to install it. If the new version doesn't start, open it once more and you can go back to the old one.
 
 You can also update by hand: copy the `switch` folder from the new download over the old one. This also repairs an update that was interrupted. Either way, you stay signed in.
 

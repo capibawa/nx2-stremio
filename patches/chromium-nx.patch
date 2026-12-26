@@ -1717,7 +1717,7 @@ index 0000000..6d6a2ef
 +
 +#endif
 diff --git a/gx/host_nx.c b/gx/host_nx.c
-index f4c6472..929b268 100644
+index f4c6472..84535d9 100644
 --- a/gx/host_nx.c
 +++ b/gx/host_nx.c
 @@ -1,3 +1,4 @@
@@ -3056,8 +3056,8 @@ index f4c6472..929b268 100644
 +	svcSetThreadCoreMask(CUR_THREAD_HANDLE, preferred, allowed);
 +	svcSetThreadPriority(CUR_THREAD_HANDLE, GUEST_PRIO);
 +	host_log("gx: processor: %u MHz, cores busy:%s\n", processor_mhz(), busy);
- }
- 
++}
++
 +/*
 + * While sound is heard or a video moves, the system is told media is playing:
 + * it then neither dims the screen nor goes to sleep for want of buttons
@@ -3079,8 +3079,8 @@ index f4c6472..929b268 100644
 +		appletSetMediaPlaybackState(playing);
 +		host_log("gx: %s\n", playing ? "media playing, no sleep" : "no media playing, sleep allowed");
 +	}
-+}
-+
+ }
+ 
 +/* No sleep either until the program has a window and host_tick() decides: the
 + * first start downloads and compiles for minutes without a button pressed. */
  static void booster_start(void)
@@ -3241,14 +3241,14 @@ index f4c6472..929b268 100644
 +			rc = audoutInitialize();
 +			channels = 2;
 +		}
-+	}
+ 	}
 +	if (R_SUCCEEDED(rc))
 +		rc = audoutStartAudioOut();
 +	if (R_FAILED(rc)) {
 +		host_log("gx: sound: the output does not open again (%#x)\n", rc);
 +		audoutExit();
 +		return 0;
- 	}
++	}
 +	host_log("gx: sound: playing on %d channels\n", channels);
 +	return channels;
 +}
@@ -4411,7 +4411,7 @@ index f4c6472..929b268 100644
  		/* GLES 2 takes rows that follow each other. */
  		if (width * height * 4 > room) {
  			free(packed);
-@@ -3655,13 +4816,169 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
+@@ -3655,14 +4816,170 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
  			packed = malloc(room);
  		}
  		if (!packed)
@@ -4423,8 +4423,8 @@ index f4c6472..929b268 100644
  	}
 -	screen_show(pixels, width, height, 1, 1);
 +	return screen_show(pixels, width, height, top, bottom, 1, now ? 1 : 0, video);
-+}
-+
+ }
+ 
 +#ifdef __SWITCH2__
 +/*
 + * When the pictures of a video really come on the screen, for pace.c. The
@@ -4578,11 +4578,12 @@ index f4c6472..929b268 100644
 +	}
 +	before = mine;
 +	return rc;
- }
++}
 +#endif
- 
++
  /*
   * The user: a finger on the screen is a finger on the page; the sticks
+  * scroll; R is the Enter key and L the Backspace key. With the Chromium that
 @@ -3688,10 +5005,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
  	return R_SUCCEEDED(rc) && out[0];
  }
@@ -5209,7 +5210,7 @@ index f4c6472..929b268 100644
  	}
  }
  
-@@ -5553,10 +6969,311 @@ static void NX_NORETURN leave(void)
+@@ -5553,10 +6969,326 @@ static void NX_NORETURN leave(void)
  	__builtin_unreachable();
  }
  
@@ -5446,6 +5447,22 @@ index f4c6472..929b268 100644
 +	leave();   /* not a return: see __libnx_initheap() */
 +}
 +
++/* Another version of the program is on the card now: the homebrew menu's
++ * loader starts it once this one has ended. */
++static NX_NORETURN void start_again(PadState *pad, const char *done)
++{
++	static const char program[] = GX_DIR "/" UPDATE_PROGRAM;
++	char text[128];
++	Result rc = envSetNextLoad(program, program);
++
++	if (R_FAILED(rc)) {
++		host_log("gx: update: the loader cannot start %s (%#x)\n", program, rc);
++		snprintf(text, sizeof(text), "%s\n\nClose Stremio and start it again.", done);
++		say_and_wait(pad, text);
++	}
++	close_program();
++}
++
 +/* Shows how far the update is. Returns whether it is installed; if not and
 + * why is not NULL afterwards, it failed, or else B was pressed. */
 +static int install_update(PadState *pad, const char **why)
@@ -5495,9 +5512,9 @@ index f4c6472..929b268 100644
 +				     " again, or go back to the version you had before.",
 +				     START_NO_BAR, "A Try again\nB Go back") != 'B')
 +			break;
-+		say_and_wait(pad, update_go_back() ?
-+			     "The version before is back\n\nClose Stremio and start it again." :
-+			     "The version before cannot be put back\n\nThe file log.txt in /switch/nx2-stremio says why.");
++		if (update_go_back())
++			start_again(pad, "The version before is back");
++		say_and_wait(pad, "The version before cannot be put back\n\nThe file log.txt in /switch/nx2-stremio says why.");
 +		close_program();
 +	case UPDATE_OFFERED:
 +		snprintf(text, sizeof(text), "Version %s is available\n\nYou have " GX_VERSION
@@ -5511,8 +5528,7 @@ index f4c6472..929b268 100644
 +			;
 +		if (!installed)
 +			break;
-+		say_and_wait(pad, "The update is installed\n\nClose Stremio and start it again.");
-+		close_program();
++		start_again(pad, "The update is installed");
 +	}
 +	start_screen_set("Starting", START_BAR_MOVES, NULL);
 +}
@@ -5525,7 +5541,7 @@ index f4c6472..929b268 100644
  static int enough_addresses(PadState *pad)
  {
  	u64 size = 0;
-@@ -5564,63 +7281,130 @@ static int enough_addresses(PadState *pad)
+@@ -5564,63 +7296,130 @@ static int enough_addresses(PadState *pad)
  	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
  	if (size >= (256ULL << 30))
  		return 1;
@@ -5687,7 +5703,7 @@ index f4c6472..929b268 100644
  	host_log("gx: %d cores (mask %#lx)\n", core_count, (unsigned long)cores);
  #ifdef __SWITCH2__
  	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
-@@ -5706,12 +7490,16 @@ int main(int argc, char **argv)
+@@ -5706,12 +7505,16 @@ int main(int argc, char **argv)
  		else
  			guest_argv[guest_argc++] = word;
  	}
@@ -5705,7 +5721,7 @@ index f4c6472..929b268 100644
  		ColorSetId theme = ColorSetId_Light;
  
  		if (R_SUCCEEDED(setsysInitialize())) {
-@@ -5730,7 +7518,7 @@ int main(int argc, char **argv)
+@@ -5730,7 +7533,7 @@ int main(int argc, char **argv)
  		tv_screen();
  	if (start_full_screen && !tv_mode && guest_argc < MAX_ARGS)
  		guest_argv[guest_argc++] = "--start-fullscreen";
@@ -5714,7 +5730,7 @@ index f4c6472..929b268 100644
  		static char features[1024];
  
  		/* Nor does it say what Chromium it is in other headers (client
-@@ -5753,11 +7541,6 @@ int main(int argc, char **argv)
+@@ -5753,11 +7556,6 @@ int main(int argc, char **argv)
  	 * threadGetSelf() is not what LKL needs it to be (see nro/source/main.c). */
  	free_cores(CUR_THREAD_HANDLE);
  	know_thread(envGetMainThreadHandle(), "main");
@@ -5726,7 +5742,7 @@ index f4c6472..929b268 100644
  	/* These two at the guest's priority, the lowest: what they do every ten
  	 * seconds (asking the kernel about every block of memory, writing the
  	 * log to the card) took the processor from the guest's threads for as
-@@ -5796,13 +7579,16 @@ int main(int argc, char **argv)
+@@ -5796,13 +7594,16 @@ int main(int argc, char **argv)
  			threadStart(&profiler_thread);
  		}
  	}
@@ -5745,7 +5761,7 @@ index f4c6472..929b268 100644
  		/* With a window, + opens the overlay and Quit is in it. */
  		if (!wayland && (padGetButtonsDown(&pad) & HidNpadButton_Plus))
  			break;
-@@ -5818,8 +7604,10 @@ int main(int argc, char **argv)
+@@ -5818,8 +7619,10 @@ int main(int argc, char **argv)
  		}
  		svcSleepThread(16666666ULL);
  	}
@@ -5758,7 +5774,7 @@ index f4c6472..929b268 100644
  	/* A browser first: asked to close, it writes what it was keeping in
  	 * memory (cookies among it) and ends by itself. */
  	if (wayland) {
-@@ -5831,18 +7619,26 @@ int main(int argc, char **argv)
+@@ -5831,18 +7634,26 @@ int main(int argc, char **argv)
  	leaving = 1;
  	for (int i = 0; i < 500 && profile_mounted && !left; i++)
  		svcSleepThread(10000000ULL);   /* five seconds at most: the kernel may be stuck */
