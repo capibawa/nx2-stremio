@@ -1,25 +1,18 @@
 # Building Stremio for Switch 2
 
-This repository contains the patches, the port's own code and the scripts that build everything. `setup.sh` downloads the projects that the patches apply to, and Stremio's app for testing on a PC.
+This repository contains the patches, the port's own code and the scripts that build everything. The build downloads the projects that the patches apply to and Stremio's app.
 
 ## Build
 
-You need Ubuntu 24.04 (x86-64) with root access, Docker, 25 GB of free disk space and these packages:
+You need Ubuntu 24.04 (x86-64) with root access, Docker, 20 GB of free disk space and these packages:
 
-`apt install clang lld llvm autoconf automake libtool make git curl zip unzip zstd patch squashfs-tools e2fsprogs binutils default-jdk-headless python3-cryptography python3-fonttools python3-numpy python3-pil libglib2.0-bin`
+`apt install clang lld llvm autoconf automake libtool make git curl zip unzip xz-utils zstd patch squashfs-tools e2fsprogs binutils default-jdk-headless python3-cryptography python3-fonttools python3-numpy python3-pil libglib2.0-bin`
 
-**Use a virtual machine or a spare computer.** The scripts start Docker, register QEMU as the system-wide handler for ARM64 programs and mount system folders inside the work folder.
+**Use a virtual machine or a spare computer.** The scripts start Docker and register QEMU as the system-wide handler for ARM64 programs.
 
-```
-bash setup.sh
-bash /tmp/w/build/all.sh
-```
+Run `make` in the repository's folder. It makes the console program, `nro1080.nro`, and the image, `gxw/app.sqfs`. After a change, run it again: it only builds what the change affects. If a step fails, `make` shows the end of its log and continues from there the next time. All logs are in `log/`.
 
-`setup.sh` creates the work folder `/tmp/w`, where the whole build takes place. If `all.sh` fails, run it again and it resumes at the step that failed. The logs are in `/tmp/w/first/`.
-
-- **`/tmp` is cleared when the machine restarts.** Save your changes with `build/source.sh FOLDER` before then.
-- Before you delete `/tmp/w`, unmount everything that `grep /tmp/w /proc/mounts` lists.
-- Alpine only keeps the latest version of each package. If `artpatch.py` or `muslpatch.py` fails because a package has changed, build the old version from Alpine's `aports`, using the commit listed in `licences/README.md`.
+The same commit always gives the same files, as long as Alpine and devkitPro have the same packages. They only keep the latest version of each, so `make` stops when one is not the version that was tested. To use the new versions, run `NEW_PACKAGES=1 make`, then the tests. If `artpatch.py` or `muslpatch.py` fails with them, build the old version from Alpine's `aports`, using the commit listed in `licences/README.md`.
 
 ## Folders
 
@@ -32,29 +25,24 @@ bash /tmp/w/build/all.sh
 | `test/`, `tools/` | Tests and debugging tools |
 | `licences/` | Licences of every component in a build |
 
-## Rebuild after a change
+## Change something
 
-Run these commands in `/tmp/w`.
+`make` puts the projects in these folders, with the patches applied. Edit them there, and the next `make` writes your changes to `patches/`.
 
-| What you changed | What to run |
+| Folder | Project |
 | --- | --- |
-| Java in `atlsrc` | `build/java.sh`, `build/compile.sh layer app`, `build/image.sh` |
-| C in `atlsrc` | `python3 build/layer.py`, `build/image.sh` |
-| `gxsrc` | `build/pc.sh` for the PC, `build/console.sh` for the console |
-| `src/start.c` | `build/start.sh`, `build/image.sh` |
-| `src/artcore.cc`, C++ in `art/rel` | `build/dex2oat.sh dex2oat hook`, `cp art/out/dex2oat a64/aot/tmp/d2o`, `build/compile.sh core layer app`, `build/image.sh` |
-| `external/wolfssljni` in `art/rel` | `build/wolfssl-java.sh`, `build/image.sh` |
-| Alpine's packages | `build/icu.sh`, `python3 build/release/texts.py a64/atldev/lib/apk/db/installed a64/astage licences/alpine` |
+| `gxsrc/` | chromium-nx |
+| `atlsrc/` | Android Translation Layer |
+| `art/rel/` | art_standalone |
+| `ff/ffmpeg-9.1/` | FFmpeg |
 
-**To move to a new version of Stremio,** put its URL, size and SHA-256 in `image/app` and save the APK as `apk/tv.apk`. If it adds languages, run `build/icu.sh`. Then delete `pretend.done`, `java.done` and `image.done` from `first/` and run `build/all.sh`.
+**To move to a new version of Stremio,** put its URL, size and SHA-256 in `image/app` and its URL in `README.md`, then run `make`.
 
-**To commit your changes,** run `build/source.sh FOLDER`, which copies them to your clone of the repository in FOLDER. New files have to be added with `git -C /tmp/w add FILE` first.
-
-**To make a release,** set the version in `gxsrc/gx/version.h`, then run `build/console.sh`, `build/image.sh` and `build/release.sh`. Create a GitHub release tagged with the version, such as `v1.0.0`, and attach the zip and `source-code-for-developers.tar` as they are. Link the zip at the top of the notes. Stremio updates itself from the zip, so don't rename it or pack it again.
+**To make a release,** set the version in `gxsrc/gx/version.h`, run `make`, commit, and run `make release`. Create a GitHub release tagged with the version, such as `v1.0.0`, and attach the zip and `source-code-for-developers.tar` as they are. Link the zip at the top of the notes. Stremio updates itself from the zip, so don't rename it or pack it again.
 
 ## Test
 
-The tests run on a PC. Before the first one, run `apt install ffmpeg pkg-config libavformat-dev libfreetype-dev` and `test/films.sh`.
+The tests run on a PC. Before the first one, run `apt install ffmpeg gcc pkg-config libavformat-dev libfreetype-dev` and `test/films.sh`. Run `make pc` before each test.
 
 | Command | What it tests |
 | --- | --- |
