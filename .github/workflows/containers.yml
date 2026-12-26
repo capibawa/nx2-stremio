@@ -1,0 +1,22 @@
+# Publishes the containers that the build runs in (build/containers/), when it is started by hand after a change to one of them. The address that each job
+# shows in its summary goes into the file build/containers/NAME/image
+name: Containers
+on: workflow_dispatch
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [tools, console, tests]
+    permissions:
+      packages: write
+    env:
+      image: ghcr.io/${{ github.repository }}-build:${{ matrix.name }}   # one package, with a tag for each
+      from: https://github.com/${{ github.repository }}.git#${{ github.sha }}:build/containers/${{ matrix.name }}
+    steps:
+      - run: docker build --label org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY -t $image "$from"
+      - run: echo $token | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin && docker push $image
+        env:
+          token: ${{ github.token }}
+      - run: docker inspect --format '{{index .RepoDigests 0}}' $image | tee -a $GITHUB_STEP_SUMMARY
