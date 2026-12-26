@@ -52,7 +52,7 @@ index 79c71d5..d3bb765 100644
 +	{ tail -n 40 /tmp/lkl-build.log; exit 1; }
  ls -la tools/lkl/liblkl.a
 diff --git a/gx/build-nx.sh b/gx/build-nx.sh
-index e9f045f..de3c1d5 100644
+index e9f045f..3ba42c0 100644
 --- a/gx/build-nx.sh
 +++ b/gx/build-nx.sh
 @@ -1,6 +1,7 @@
@@ -197,8 +197,8 @@ index e9f045f..de3c1d5 100644
 +		viddecDecoderRegisterImage gsvSyncCreateEvent gsvSyncFreeSlot viddecDecoderStart; do
 +		NX_LINK="$NX_LINK -Wl,--wrap=$f"
 +	done
-+	# When the screen shows each picture (host_nx.c).
-+	NX_LINK="$NX_LINK -Wl,--wrap=vi2PresentLayer"
++	# When the screen shows each picture, and pictures with HDR (host_nx.c).
++	NX_LINK="$NX_LINK -Wl,--wrap=vi2PresentLayer -Wl,--wrap=gsvCreateImage"
  	# The arena spans the stack and alias regions, wherever they are in
  	# the 512 GB of addresses (host_nx.c, host_reserve()).
  	ARENA="(512UL<<30)"
@@ -1760,7 +1760,7 @@ index 0000000..6d6a2ef
 +
 +#endif
 diff --git a/gx/host_nx.c b/gx/host_nx.c
-index f4c6472..72b203f 100644
+index f4c6472..0193742 100644
 --- a/gx/host_nx.c
 +++ b/gx/host_nx.c
 @@ -1,3 +1,4 @@
@@ -3052,8 +3052,8 @@ index f4c6472..72b203f 100644
 -	host_log("gx: processor %s\n", want ? "boosted" : "at its usual speed");
 +	host_log("gx: processor %s (it took %lu us)\n", want ? "boosted" : "at its usual speed",
 +		 (unsigned long)((host_now_ns() - now) / 1000));
- }
- 
++}
++
 +/* How fast the processor goes, which the system does not say: additions that
 + * each need the one before take a cycle each. The best of a few, for a thread
 + * may be made to wait. */
@@ -3101,8 +3101,8 @@ index f4c6472..72b203f 100644
 +	svcSetThreadCoreMask(CUR_THREAD_HANDLE, preferred, allowed);
 +	svcSetThreadPriority(CUR_THREAD_HANDLE, GUEST_PRIO);
 +	host_log("gx: processor: %u MHz, cores busy:%s\n", processor_mhz(), busy);
-+}
-+
+ }
+ 
 +/*
 + * While sound is heard or a video moves, the system is told media is playing:
 + * it then neither dims the screen nor goes to sleep for want of buttons
@@ -3286,14 +3286,14 @@ index f4c6472..72b203f 100644
 +			rc = audoutInitialize();
 +			channels = 2;
 +		}
-+	}
+ 	}
 +	if (R_SUCCEEDED(rc))
 +		rc = audoutStartAudioOut();
 +	if (R_FAILED(rc)) {
 +		host_log("gx: sound: the output does not open again (%#x)\n", rc);
 +		audoutExit();
 +		return 0;
- 	}
++	}
 +	host_log("gx: sound: playing on %d channels\n", channels);
 +	return channels;
 +}
@@ -3905,7 +3905,7 @@ index f4c6472..72b203f 100644
  }
  
  /* ---------- files out of the guest ---------- */
-@@ -3464,31 +4213,291 @@ static void populate_root(void)
+@@ -3464,31 +4213,451 @@ static void populate_root(void)
   */
  static EGLDisplay screen_display;
  static EGLSurface screen_surface;
@@ -3916,9 +3916,9 @@ index f4c6472..72b203f 100644
 +static EGLint window_width = 1280, window_height = 720;
  static int screen_ready;
  
-+static GLuint screen_link(const char *vertex_source, const char *fragment_head, const char *fragment_source)
++static GLuint screen_link(const char *head, const char *vertex_source, const char *fragment_source)
 +{
-+	const char *sources[2][2] = { { "", vertex_source }, { fragment_head, fragment_source } };
++	const char *sources[2][2] = { { head, vertex_source }, { head, fragment_source } };
 +	GLuint program = glCreateProgram();
 +	GLint linked = 0;
 +
@@ -3959,22 +3959,37 @@ index f4c6472..72b203f 100644
 +	"	return clamp(row(s, x, t0.y, wx) * w0.y + row(s, x, t1.y, wx) * w.y + row(s, x, t3.y, wx) * w3.y, 0.0, 1.0);\n" \
 +	"}\n"
 +/* The video, at a place given by its left, bottom, right and top edge, turned
-+ * back by w to where its picture is. */
++ * back by w to where its picture is. With HDR the whole screen, and t is
++ * outside of 0 to 1 where the video is not. */
 +static const char video_vertex_source[] =
 +	"attribute vec2 p; uniform vec4 r; uniform mat2 w; varying highp vec2 t;\n"
-+	"void main() { t = w * vec2(p.x, -p.y) * 0.5 + 0.5; gl_Position = vec4(mix(r.xy, r.zw, p * 0.5 + 0.5), 0.0, 1.0); }\n";
++	"#ifdef HDR\n"
++	"varying highp vec2 ts;\n"
++	"void main() {\n"
++	"	vec2 v = (2.0 * p - r.xy - r.zw) / (r.zw - r.xy);\n"
++	"	t = w * vec2(v.x, -v.y) * 0.5 + 0.5;\n"
++	"	ts = vec2(p.x, -p.y) * 0.5 + 0.5;\n"
++	"	gl_Position = vec4(p, 0.0, 1.0);\n"
++	"}\n"
++	"#else\n"
++	"void main() { t = w * vec2(p.x, -p.y) * 0.5 + 0.5; gl_Position = vec4(mix(r.xy, r.zw, p * 0.5 + 0.5), 0.0, 1.0); }\n"
++	"#endif\n";
 +/* k says how the colours are coded: 0 as the screen shows them, 1 as PQ
 + * (HDR10), 2 as HLG, 3 with a TV's gamma. All but 0 are made light first,
 + * of which 1 is the white of an ordinary picture (203 nits, ITU-R
 + * BT.2408), brought into the screen's colours with g, and what is
-+ * brighter than the screen can be is pressed together: it stays as it is
-+ * up to 0.6, and 1000 nits (h, of 0.6 to 1) become the screen's white.
++ * brighter than the screen can be (peak) is pressed together: it stays as it
++ * is up to 0.6 of that, and 1000 nits (h, of 0.6 to 1) become the peak, if
++ * they are more than that.
 + * With DOVI, for Dolby Vision's profile 5, struct dovi says how Y, U and V are
-+ * bent before m; its numbers count the ends of 10 bits, a picture's those of 8. */
++ * bent before m; its numbers count the ends of 10 bits, a picture's those of 8.
++ * With HDR the whole screen is made at once, the window s over the video: what
++ * it writes is not colours but the bits of RGB10A2, which the GPU cannot blend.
++ * They are blended as on a screen without HDR, with a gamma of 2.2, and then
++ * coded as PQ, where 1 becomes the screen's white. */
 +static const char video_fragment_source[] =
-+	"precision highp float; uniform sampler2D y, c; uniform mat3 m, g; uniform vec3 o; uniform float k; uniform vec2 z; varying vec2 t;\n"
++	"precision highp float; uniform sampler2D y, c; uniform mat3 m, g; uniform vec3 o; uniform float k, peak; uniform vec2 z; varying vec2 t;\n"
 +	ENLARGE
-+	"const float h = (1000.0 / 203.0 - 0.6) / 0.4;\n"
 +	"vec3 light(vec3 e) {\n"
 +	"	if (k == 1.0) {\n"
 +	"		vec3 p = pow(e, vec3(1.0 / 78.84375));\n"
@@ -4004,44 +4019,67 @@ index f4c6472..72b203f 100644
 +	"#else\n"
 +	"#define bend(v) v\n"
 +	"#endif\n"
-+	"void main() {\n"
++	"vec3 film() {\n"
 +	"	vec3 e = m * (bend(vec3(look(y, t, z).r, texture2D(c, t).ra)) - o);\n"
-+	"	if (k != 0.0) {\n"
-+	"		vec3 l = max(g * light(clamp(e, 0.0, 1.0)), 0.0);\n"
-+	"		float x = max(max(l.r, l.g), l.b), s = (x - 0.6) / 0.4;\n"
-+	"		if (k != 3.0 && s > 0.0)\n"
-+	"			l *= (0.6 + 0.4 * s * (1.0 + s / (h * h)) / (1.0 + s)) / x;\n"
-+	"		e = pow(min(l, 1.0), vec3(1.0 / 2.2));\n"
-+	"	}\n"
-+	"	gl_FragColor = vec4(e, 1.0);\n"
-+	"}\n";
++	"	if (k == 0.0)\n"
++	"		return e;\n"
++	"	vec3 l = max(g * light(clamp(e, 0.0, 1.0)), 0.0);\n"
++	"	float x = max(max(l.r, l.g), l.b) / peak, s = (x - 0.6) / 0.4, h = max((1000.0 / 203.0 / peak - 0.6) / 0.4, 1.0);\n"
++	"	if (k != 3.0 && s > 0.0)\n"
++	"		l *= (0.6 + 0.4 * s * (1.0 + s / (h * h)) / (1.0 + s)) / x;\n"
++	"	return pow(min(l, peak), vec3(1.0 / 2.2));\n"
++	"}\n"
++	"#ifdef HDR\n"
++	"uniform sampler2D s; uniform vec2 zs; uniform float white; varying vec2 ts;\n"
++	"const mat3 to_bt2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);\n"
++	"void main() {\n"
++	"	vec4 over = look(s, ts, zs).bgra;\n"
++	"	vec2 away = abs(t - 0.5);\n"
++	"	vec3 e = max(away.x, away.y) > 0.5 ? vec3(0.0) : max(film(), 0.0);\n"
++	"	if (over.a > 0.0)\n"
++	"		e = mix(e, pow(to_bt2020 * pow(min(over.rgb / over.a, 1.0), vec3(2.2)), vec3(1.0 / 2.2)), over.a);\n"
++	"	vec3 p = pow(pow(e, vec3(2.2)) * white / 10000.0, vec3(0.1593017578125));\n"
++	"	vec3 n = floor(1023.0 * pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375)) + 0.5);\n"
++	"	gl_FragColor = vec4(mod(n.r, 256.0), floor(n.r / 256.0) + 4.0 * mod(n.g, 64.0),\n"
++	"			    floor(n.g / 64.0) + 16.0 * mod(n.b, 16.0), floor(n.b / 16.0) + 192.0) / 255.0;\n"
++	"}\n"
++	"#else\n"
++	"void main() { gl_FragColor = vec4(film(), 1.0); }\n"
++	"#endif\n";
 +
 +static struct video_shader {
 +	GLuint program;
-+	GLint place, turn, matrix, offset, kind, gamut, enlarged, bends, mixes, mixed;
-+} video_shaders[2];   /* the second for Dolby Vision, made when there is some */
++	GLint place, turn, matrix, offset, kind, gamut, peak, enlarged, bends, mixes, mixed;
++	GLint window_enlarged, white;
++} video_shaders[2][2];   /* for Dolby Vision, for a screen with HDR: made when there is some */
 +
-+static const struct video_shader *video_shader(int dovi)
++static const struct video_shader *video_shader(int dovi, int hdr)
 +{
-+	struct video_shader *s = &video_shaders[dovi];
++	struct video_shader *s = &video_shaders[dovi][hdr];
++	char head[32];
 +	GLuint p = s->program;
 +
 +	if (p)
 +		return s;
-+	s->program = p = screen_link(video_vertex_source, dovi ? "#define DOVI\n" : "", video_fragment_source);
++	snprintf(head, sizeof(head), "%s%s", dovi ? "#define DOVI\n" : "", hdr ? "#define HDR\n" : "");
++	s->program = p = screen_link(head, video_vertex_source, video_fragment_source);
 +	s->place = glGetUniformLocation(p, "r");
 +	s->turn = glGetUniformLocation(p, "w");
 +	s->matrix = glGetUniformLocation(p, "m");
 +	s->offset = glGetUniformLocation(p, "o");
 +	s->kind = glGetUniformLocation(p, "k");
 +	s->gamut = glGetUniformLocation(p, "g");
++	s->peak = glGetUniformLocation(p, "peak");
 +	s->enlarged = glGetUniformLocation(p, "z");
 +	s->bends = glGetUniformLocation(p, "bends");
 +	s->mixes = glGetUniformLocation(p, "mixes");
 +	s->mixed = glGetUniformLocation(p, "mixed");
++	s->window_enlarged = glGetUniformLocation(p, "zs");
++	s->white = glGetUniformLocation(p, "white");
 +	glUseProgram(p);
 +	glUniform1i(glGetUniformLocation(p, "y"), 0);
 +	glUniform1i(glGetUniformLocation(p, "c"), 1);
++	glUniform1i(glGetUniformLocation(p, "s"), 2);
 +	return s;
 +}
 +
@@ -4144,6 +4182,128 @@ index f4c6472..72b203f 100644
 +static int picture_fits(void) { return 1; }
 +#endif
 +
++/*
++ * HDR (HDR10's PQ in BT.2020) while a film has it and the screen too. The
++ * graphics library only makes RGBA8 images for the window. RGB10A2 has four
++ * bytes as well, so the images are made as those (__wrap_gsvCreateImage()) and
++ * the shader writes its bits. That takes new images, and nothing of ours has
++ * done it before: should it end the program, the next start does without.
++ */
++static int screen_hdr;                 /* the window's images are for HDR */
++static float hdr_peak, hdr_white;      /* the screen's, in nits; no HDR if hdr_peak is 0 */
++
++#ifdef __SWITCH2__
++#define HDR_SCREEN "hdr-screen"
++#define HDR_PICTURES 30                /* when so many were shown, all is well */
++
++static enum { NO_HDR_YET, HDR_ON_TRIAL, HDR_IS_FINE, NO_HDR } hdr_state;
++static int hdr_wanted;                 /* of the images made from now on */
++
++Result __real_gsvCreateImage(const GsvImageLayout *layout, u32 memory, u32 *image);
++Result __wrap_gsvCreateImage(const GsvImageLayout *layout, u32 memory, u32 *image)
++{
++	enum { RGB10A2_PQ = 4 };
++	int hdr = __atomic_load_n(&hdr_wanted, __ATOMIC_RELAXED);
++	GsvImageLayout mine = *layout;
++	Result rc = 0;
++
++	if (hdr) {
++		mine.pixel_format = RGB10A2_PQ;
++		rc = __real_gsvCreateImage(&mine, memory, image);
++		if (R_FAILED(rc))
++			host_log("gx: screen: no image for HDR (%#x)\n", rc);
++	}
++	/* Without an image the library would give up the window for good. */
++	if (!hdr || R_FAILED(rc)) {
++		hdr = 0;
++		rc = __real_gsvCreateImage(layout, memory, image);
++	}
++	__atomic_store_n(&screen_hdr, hdr, __ATOMIC_RELAXED);
++	return rc;
++}
++
++/* Which light the screen gives: that can change at any time (the dock). libounce
++ * has no calls for these two commands of the display service. */
++static void ask_light(void)
++{
++	enum { HDR_STATUS = 104, HDR_PAPER_WHITE = 105, IS_HDR = 2 };
++	struct { u64 format; u16 peak, unknown[3]; } status = { 0 };
++	static u64 asked;
++	u16 white = 0;
++	Vi2Display *display;
++	float peak = 0;
++
++	if (asked && host_now_ns() - asked < 1000000000ULL)
++		return;
++	asked = host_now_ns();
++	if (R_SUCCEEDED(nwindowGetVi2Display(nwindowGetDefault(), &display)) &&
++	    R_SUCCEEDED(tipcDispatchInOut(vi2GetServiceSession(), HDR_STATUS, display->name, status)) &&
++	    R_SUCCEEDED(tipcDispatchInOut(vi2GetServiceSession(), HDR_PAPER_WHITE, display->name, white)) &&
++	    status.format == IS_HDR && white && status.peak > white)
++		peak = status.peak;
++	if (peak != hdr_peak || (peak && white != hdr_white))
++		host_log("gx: screen: HDR %s (format %lu), %u nits at most, white %u\n", peak ? "yes" : "no", status.format, status.peak, white);
++	hdr_peak = peak;
++	hdr_white = white;
++}
++
++/* The library makes new images when the swap interval changes, and the old ones
++ * stay on the screen until the first of them is shown. A new EGL surface would
++ * get the old ones: they stay with the window while its context holds any. */
++static void new_images(int hdr)
++{
++	__atomic_store_n(&hdr_wanted, hdr, __ATOMIC_RELAXED);
++	glFinish();   /* images that the GPU still uses would never be freed */
++	eglSwapInterval(screen_display, 0);
++	eglSwapInterval(screen_display, 1);
++}
++
++/* Before each picture that is shown: the images that it needs. */
++static void choose_light(const struct picture *video)
++{
++	static int pictures;
++	int film = video && (video->has_dovi || video->colours.transfer == GX_PQ || video->colours.transfer == GX_HLG);
++	Result refused = __atomic_load_n(&present_refused, __ATOMIC_RELAXED);
++	int hdr;
++
++	if (!screen_hdr && (hdr_state == NO_HDR || !film))
++		return;
++	ask_light();
++	if (screen_hdr && R_FAILED(refused)) {
++		host_log("gx: screen: pictures with HDR are refused (%#x)\n", refused);
++		hdr_state = NO_HDR;   /* the trial's file stays, for the next start */
++	} else if (hdr_state == HDR_ON_TRIAL && ++pictures == HDR_PICTURES) {
++		host_trial_end(HDR_SCREEN);
++		hdr_state = HDR_IS_FINE;
++	}
++	hdr = hdr_state != NO_HDR && hdr_peak && film;
++	if (hdr == screen_hdr)
++		return;
++	if (hdr && hdr_state == NO_HDR_YET) {
++		if (!host_trial_begin(HDR_SCREEN)) {
++			hdr_state = NO_HDR;
++			return;
++		}
++		hdr_state = HDR_ON_TRIAL;
++		pictures = 0;
++	}
++	if (hdr)
++		__atomic_store_n(&present_refused, 0, __ATOMIC_RELAXED);
++	if (!hdr && hdr_state == HDR_ON_TRIAL) {   /* a film that ended at once */
++		host_trial_end(HDR_SCREEN);
++		hdr_state = NO_HDR_YET;
++	}
++	new_images(hdr);
++	if (hdr && !screen_hdr) {
++		hdr_state = NO_HDR;
++		new_images(0);
++	}
++	host_log("gx: screen: %s HDR\n", screen_hdr ? "with" : "without");
++}
++#else
++static void choose_light(const struct picture *video) { (void)video; }
++#endif
++
 +/* The first picture after the start screen comes out of the dark that this
 + * one went into, while the GPU was opened. */
 +#define APPEARS_NS 250000000ULL
@@ -4204,7 +4364,7 @@ index f4c6472..72b203f 100644
  
  	screen_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
  	if (!eglInitialize(screen_display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API) ||
-@@ -3496,6 +4505,12 @@ static int screen_open(void)
+@@ -3496,6 +4665,12 @@ static int screen_open(void)
  		host_log("gx: no EGL for the screen (%#x)\n", eglGetError());
  		return -1;
  	}
@@ -4217,7 +4377,7 @@ index f4c6472..72b203f 100644
  	screen_surface = eglCreateWindowSurface(screen_display, config, nwindowGetDefault(), NULL);
  	context = eglCreateContext(screen_display, config, EGL_NO_CONTEXT, context_attribs);
  	if (screen_surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT ||
-@@ -3504,54 +4519,187 @@ static int screen_open(void)
+@@ -3504,54 +4679,209 @@ static int screen_open(void)
  		return -1;
  	}
  
@@ -4228,8 +4388,8 @@ index f4c6472..72b203f 100644
 -		glShaderSource(shader, 1, &sources[i], NULL);
 -		glCompileShader(shader);
 -		glAttachShader(program, shader);
-+	video_shader(0);
-+	screen_program = screen_link(vertex_source, "", fragment_source);
++	video_shader(0, 0);
++	screen_program = screen_link("", vertex_source, fragment_source);
 +	glUseProgram(screen_program);
 +	screen_blue_first = glGetUniformLocation(screen_program, "b");
 +	screen_see_through = glGetUniformLocation(screen_program, "o");
@@ -4296,14 +4456,15 @@ index f4c6472..72b203f 100644
 +	glUniform2f(uniform, enlarged ? width : 0, enlarged ? height : 0);
 +}
 +
-+/* Draws a picture of a video where it belongs. */
-+static void draw_video(const struct picture *v)
++/* Draws a picture of a video where it belongs; with HDR all of the screen, the
++ * window too, whose texture has this size. */
++static void draw_video(const struct picture *v, int window_texture_width, int window_texture_height)
 +{
 +	static unsigned drawn;
 +	int fresh = v->serial != drawn;
 +	const struct gx_colours *c = &v->colours;
 +	const struct dovi *dovi = v->has_dovi ? &v->dovi : NULL;
-+	const struct video_shader *to = video_shader(v->has_dovi);
++	const struct video_shader *to = video_shader(v->has_dovi, screen_hdr);
 +	int bt2020 = c->space == GX_BT2020 || c->space == GX_BT2020_CL;
 +	int wide = c->primaries == GX_BT2020;
 +	float kr = bt2020 ? 0.2627f : c->space == GX_BT709 ? 0.2126f : 0.299f;
@@ -4316,11 +4477,16 @@ index f4c6472..72b203f 100644
 +		0, -2 * kb * (1 - kb) / kg * cs, 2 * (1 - kb) * cs,
 +		2 * (1 - kr) * cs, -2 * kr * (1 - kr) / kg * cs, 0,
 +	};
-+	/* BT.2020's red, green and blue in the screen's, BT.709's. */
++	/* BT.2020's red, green and blue in BT.709's, and the other way. The
++	 * screen's are BT.2020's with HDR, else BT.709's. */
 +	static const GLfloat same[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-+	static const GLfloat from_bt2020[9] = {
++	static const GLfloat to_bt709[9] = {
 +		1.6605f, -0.1246f, -0.0182f, -0.5876f, 1.1329f, -0.1006f, -0.0728f, -0.0083f, 1.1187f,
 +	};
++	static const GLfloat to_bt2020[9] = {
++		0.6274f, 0.0691f, 0.0164f, 0.3293f, 0.9195f, 0.0880f, 0.0433f, 0.0114f, 0.8956f,
++	};
++	const GLfloat *from_bt2020 = screen_hdr ? same : to_bt709, *from_bt709 = screen_hdr ? to_bt2020 : same;
 +
 +	/* Of the angle that it is turned by, and how much of the window its rows take. */
 +	GLfloat cosine = (1 - v->turned) % 2, sine = (2 - v->turned) % 2;
@@ -4360,9 +4526,17 @@ index f4c6472..72b203f 100644
 +		glUniformMatrix3fv(to->matrix, 1, GL_FALSE, matrix);
 +		glUniform3f(to->offset, c->full_range ? 0 : 16 / 255.0f, 128 / 255.0f, 128 / 255.0f);
 +		glUniform1f(to->kind, c->transfer == GX_PQ ? 1 : c->transfer == GX_HLG ? 2 : wide ? 3 : 0);
-+		glUniformMatrix3fv(to->gamut, 1, GL_FALSE, wide ? from_bt2020 : same);
++		glUniformMatrix3fv(to->gamut, 1, GL_FALSE, wide ? from_bt2020 : from_bt709);
 +	}
++	glUniform1f(to->peak, screen_hdr ? hdr_peak / hdr_white : 1);
 +	set_enlarged(to->enlarged, v->width, v->height, across);
++	if (screen_hdr) {
++		glUniform1f(to->white, hdr_white);
++		set_enlarged(to->window_enlarged, window_texture_width, window_texture_height, window_width);
++		glActiveTexture(GL_TEXTURE2);
++		glBindTexture(GL_TEXTURE_2D, screen_textures[0]);
++		glActiveTexture(GL_TEXTURE0);
++	}
 +	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 +	glUseProgram(screen_program);
 +	glBindTexture(GL_TEXTURE_2D, screen_textures[0]);
@@ -4391,11 +4565,14 @@ index f4c6472..72b203f 100644
 +		screen_ready = 1;
 +		update_watch();
 +	}
++	if (passes > 0)   /* else the film comes with the next picture */
++		choose_light(video);
 +	glUseProgram(screen_program);
 +	glBindTexture(GL_TEXTURE_2D, screen_textures[0]);
  	glUniform1f(screen_blue_first, blue_first ? 1.0f : 0.0f);
 -	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 -	for (int pass = 0; pass < passes; pass++) {
+-		glClearColor(0, 0, 0, 1);
 +	glUniform1f(screen_see_through, video ? 1.0f : 0.0f);
 +	if (pixels) {
 +		u64 start = host_now_ns();
@@ -4412,15 +4589,21 @@ index f4c6472..72b203f 100644
 +	while (passes > 0) {
 +		float light;
 +
- 		glClearColor(0, 0, 0, 1);
++		glClearColor(0, 0, 0, screen_hdr ? 192 / 255.0f : 1);   /* with HDR blue has the other bits */
  		glClear(GL_COLOR_BUFFER_BIT);
 +		fill_window();
 +		if (!picture_fits()) {
 +			eglSwapBuffers(screen_display, screen_surface);
 +			continue;
 +		}
++		if (video)
++			draw_video(video, texture_width, texture_height);
++		if (screen_hdr) {
++			eglSwapBuffers(screen_display, screen_surface);
++			passes--;
++			continue;
++		}
 +		if (video) {
-+			draw_video(video);
 +			glEnable(GL_BLEND);
 +			glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 +		} else if ((light = light_now()) < 1) {
@@ -4438,7 +4621,7 @@ index f4c6472..72b203f 100644
  }
  
  /* Puts a PNG on the screen in place of the console: the page a headless
-@@ -3573,7 +4721,7 @@ static void show_picture(const char *path)
+@@ -3573,7 +4903,7 @@ static void show_picture(const char *path)
  	}
  	host_log("gx: showing %s (%ux%u); the rest is in the log\n", path, image.width, image.height);
  	sync_log();
@@ -4447,7 +4630,7 @@ index f4c6472..72b203f 100644
  	host_log("gx: shown (GL error %#x)\n", glGetError());
  	free(pixels);
  }
-@@ -3629,39 +4777,208 @@ void host_frame(const uint8_t *jpeg, size_t len)
+@@ -3629,39 +4959,208 @@ void host_frame(const uint8_t *jpeg, size_t len)
  		room = width * height * 4;
  		pixels = malloc(room);
  	}
@@ -4682,7 +4865,7 @@ index f4c6472..72b203f 100644
  
  /*
   * The user: a finger on the screen is a finger on the page; the sticks
-@@ -3688,10 +5005,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
+@@ -3688,10 +5187,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
  	return R_SUCCEEDED(rc) && out[0];
  }
  
@@ -4695,7 +4878,7 @@ index f4c6472..72b203f 100644
  static int tv_mode;
  static int start_full_screen;   /* -F */
  static int stay_720p;           /* -l */
-@@ -3739,7 +5055,6 @@ int host_ask_text(char *text, size_t room)
+@@ -3739,7 +5237,6 @@ int host_ask_text(char *text, size_t room)
  #define QUEUED 64
  static struct cdp_input queued[QUEUED];
  static int queue_head, queue_count;
@@ -4703,7 +4886,7 @@ index f4c6472..72b203f 100644
  static int to_launcher;   /* and the launcher after (the overlay's Launcher) */
  
  static void push(int type, int x, int y)
-@@ -4426,11 +5741,81 @@ static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
+@@ -4426,11 +5923,81 @@ static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
  	return overlay_cursor(width, height);
  }
  
@@ -4787,7 +4970,7 @@ index f4c6472..72b203f 100644
  	HidTouchScreenState touch = { 0 };
  	HidAnalogStickState left, right;
  	u64 down, now = armGetSystemTick();
-@@ -4438,11 +5823,19 @@ static int poll_input(struct cdp_input *in)
+@@ -4438,11 +6005,19 @@ static int poll_input(struct cdp_input *in)
  
  	if (!ready) {
  		padInitializeAny(&pad);
@@ -4808,7 +4991,7 @@ index f4c6472..72b203f 100644
  		/* A page wants a file: the picker (overlay.c), over anything. */
  		if (cdp_file_wanted()) {
  			overlay_close();
-@@ -4470,22 +5863,19 @@ static int poll_input(struct cdp_input *in)
+@@ -4470,22 +6045,19 @@ static int poll_input(struct cdp_input *in)
  			xs[i] = touch.touches[i].x;
  			ys[i] = touch.touches[i].y;
  #ifdef __SWITCH2__
@@ -4842,7 +5025,7 @@ index f4c6472..72b203f 100644
  			}
  #endif
  			/* Portrait: the picture's top is on the screen's left (gl_screen()). */
-@@ -4555,9 +5945,11 @@ static int poll_input(struct cdp_input *in)
+@@ -4555,9 +6127,11 @@ static int poll_input(struct cdp_input *in)
  		keyboard_poll();
  	padUpdate(&pad);
  	down = padGetButtonsDown(&pad);
@@ -4855,7 +5038,7 @@ index f4c6472..72b203f 100644
  	    (overlay_mode() == OVERLAY_CONTROLLER ? gamepad_plus(&pad, down) :!!(down & HidNpadButton_Plus))) {
  		game_release();
  		gamepad_input(&pad, 1);
-@@ -4573,6 +5965,10 @@ static int poll_input(struct cdp_input *in)
+@@ -4573,6 +6147,10 @@ static int poll_input(struct cdp_input *in)
  	if (wayland && overlay_mode() != OVERLAY_CONTROLLER && joycon_mouse(&pad, now))
  		down &= ~(HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR);
  #endif
@@ -4866,7 +5049,7 @@ index f4c6472..72b203f 100644
  	if (wayland && overlay_mode() == OVERLAY_KEYBOARD_MOUSE) {
  		game_input(&pad);
  		return 0;
-@@ -4605,6 +6001,10 @@ static int poll_input(struct cdp_input *in)
+@@ -4605,6 +6183,10 @@ static int poll_input(struct cdp_input *in)
  			zr_is_click = 1;
  			cursor_moved = now;
  		}
@@ -4877,7 +5060,7 @@ index f4c6472..72b203f 100644
  		if (zr_is_click && (up & HidNpadButton_ZR)) {
  			push(CDP_BUTTON, 0x111, 0);
  			zr_is_click = 0;
-@@ -4612,10 +6012,7 @@ static int poll_input(struct cdp_input *in)
+@@ -4612,10 +6194,7 @@ static int poll_input(struct cdp_input *in)
  		if (down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right))
  			cursor_hide(now);
  	}
@@ -4889,7 +5072,7 @@ index f4c6472..72b203f 100644
  		in->type = CDP_BACK;
  	} else if (down & HidNpadButton_X) {
  		in->type = CDP_RELOAD;
-@@ -4628,20 +6025,24 @@ static int poll_input(struct cdp_input *in)
+@@ -4628,20 +6207,24 @@ static int poll_input(struct cdp_input *in)
  		 * pressed, and text gets the keyboard. */
  		in->type = CDP_ACTIVATE;
  	} else if (wayland && (down & HidNpadButton_Y)) {
@@ -4921,7 +5104,7 @@ index f4c6472..72b203f 100644
  	} else if (wayland && (down & (HidNpadButton_B | HidNpadButton_X))) {
  		/* Nothing: the window has buttons of its own for those. */
  	} else if (down & HidNpadButton_Y) {
-@@ -4734,7 +6135,7 @@ void diagAbortWithResult(Result res)
+@@ -4734,7 +6317,7 @@ void diagAbortWithResult(Result res)
  	/* Not on the screen if it is the console that fails: this very thread
  	 * is the one that would have shown it. */
  	if (res == MAKERESULT(Module_Libnx, LibnxError_BadGfxDequeueBuffer))
@@ -4930,7 +5113,7 @@ index f4c6472..72b203f 100644
  	host_log("\ngx: the host aborted with result %#x (module %u, description %u), called from %p"
  		 " (gx is at %p)\n",
  		 res, R_MODULE(res), R_DESCRIPTION(res), __builtin_return_address(0), _start);
-@@ -4803,9 +6204,7 @@ static int import_tree(const char *host, const char *guest)
+@@ -4803,9 +6386,7 @@ static int import_tree(const char *host, const char *guest)
  static char commands[MAX_COMMANDS][4096];
  static const char *root_image_name;   /* @<image>: an ext4 image next to the program as the root */
  static const char *profile_name;      /* =<image>: one that is the guest's /root, and written */
@@ -4940,7 +5123,7 @@ index f4c6472..72b203f 100644
  static const char *experiment = "";   /* -x<letters>: b no kernel priority, h the kernel tickless */
  static int command_count;
  static char *guest_argv[MAX_ARGS + 1];
-@@ -4849,13 +6248,15 @@ static void read_commands(void)
+@@ -4849,13 +6430,15 @@ static void read_commands(void)
  static void say_crashed(void)
  {
  	ErrorApplicationConfig c;
@@ -4961,7 +5144,7 @@ index f4c6472..72b203f 100644
  		return;
  	errorApplicationShow(&c);
  }
-@@ -4870,7 +6271,7 @@ static int menu(PadState *pad)
+@@ -4870,7 +6453,7 @@ static int menu(PadState *pad)
  
  		if (drawn != choice) {
  			consoleClear();
@@ -4970,7 +5153,7 @@ index f4c6472..72b203f 100644
  			for (int i = 0; i < command_count; i++) {
  				/* "[label] command" shows as its label. */
  				char *end = commands[i][0] == '[' ? strchr(commands[i], ']') : NULL;
-@@ -4984,18 +6385,9 @@ static void bench_pingpong(void)
+@@ -4984,18 +6567,9 @@ static void bench_pingpong(void)
  		 (unsigned long)((host_now_ns() - t0) / n / 2));
  }
  
@@ -4990,7 +5173,7 @@ index f4c6472..72b203f 100644
  }
  
  static void bench_syscalls(void)
-@@ -5043,20 +6435,62 @@ static void bench_syscalls(void)
+@@ -5043,20 +6617,62 @@ static void bench_syscalls(void)
  	host_in_kernel(0);
  }
  
@@ -5060,7 +5243,7 @@ index f4c6472..72b203f 100644
  	host_log("gx: starting the kernel (%s)\n", strchr(experiment, 'h') ? KERNEL_ARGS_NOHZ : KERNEL_ARGS);
  	/* Where LKL's virtio devices tell the kernel they exist. */
  	lkl_host_ops.virtio_devices = lkl_virtio_devs;
-@@ -5074,35 +6508,29 @@ static void run(void *arg)
+@@ -5074,35 +6690,29 @@ static void run(void *arg)
  		char path[512];
  
  		snprintf(path, sizeof(path), GX_DIR "/%s", root_image_name);
@@ -5109,7 +5292,7 @@ index f4c6472..72b203f 100644
  			profile_id = lkl_disk_add(&profile_disk);
  		}
  		if (profile_id < 0)
-@@ -5135,7 +6563,7 @@ static void run(void *arg)
+@@ -5135,7 +6745,7 @@ static void run(void *arg)
  		if (!ret)
  			ret = lkl_sys_mkdir(mnt, 0755);
  		if (!ret)
@@ -5118,7 +5301,7 @@ index f4c6472..72b203f 100644
  		/* Before the root is the root: its /root is where the profile
  		 * goes, and nothing can be made on a root that is read-only. */
  		if (!ret)
-@@ -5155,25 +6583,26 @@ static void run(void *arg)
+@@ -5155,25 +6765,26 @@ static void run(void *arg)
  			host_exit(1);
  	}
  	populate_root();
@@ -5152,7 +5335,7 @@ index f4c6472..72b203f 100644
  	if (cpu_count)
  		gx_set_cpus(cpu_count);
  	if (profiling)
-@@ -5183,7 +6612,7 @@ static void run(void *arg)
+@@ -5183,7 +6794,7 @@ static void run(void *arg)
  	for (int i = 0; i < 3; i++)
  		lkl_sys_open("/tmp/.stdio", LKL_O_RDWR | LKL_O_CREAT, 0644);
  
@@ -5161,7 +5344,7 @@ index f4c6472..72b203f 100644
  		host_log("gx: cannot set up the guest address space\n");
  		host_exit(1);
  	}
-@@ -5192,9 +6621,6 @@ static void run(void *arg)
+@@ -5192,9 +6803,6 @@ static void run(void *arg)
  		host_log("gx: cannot set up the pipe to Chromium\n");
  	if (wayland && wl_start())
  		host_log("gx: cannot open the Wayland display\n");
@@ -5171,7 +5354,7 @@ index f4c6472..72b203f 100644
  	host_log("gx: running %s\n\n", guest_argv[0]);
  	gx_exec(guest_argv[0], guest_argc, guest_argv, guest_env);
  	host_exit(1);
-@@ -5205,44 +6631,18 @@ static void run(void *arg)
+@@ -5205,44 +6813,18 @@ static void run(void *arg)
   * and things start failing (IPC first) when the store runs dry. */
  static void report_kernel_use(void)
  {
@@ -5220,7 +5403,7 @@ index f4c6472..72b203f 100644
  	{
  		/* What the host itself uses of the heap it kept (HEAP_KEPT):
  		 * all in use but the pool and the kernel's memory. */
-@@ -5306,7 +6706,7 @@ static void report_stuck(void)
+@@ -5306,7 +6888,7 @@ static void report_stuck(void)
  	Handle self = threadGetCurHandle();
  
  	host_log("gx: where the threads are (gx is loaded at %p):\n", _start);
@@ -5229,7 +5412,7 @@ index f4c6472..72b203f 100644
  		if (known[i].handle && known[i].handle != self)
  			report_where(known[i].handle, known[i].what);
  	host_log("gx: that was all of them\n");
-@@ -5323,7 +6723,7 @@ static void kernel_probe(void *arg)
+@@ -5323,7 +6905,7 @@ static void kernel_probe(void *arg)
  	for (;;) {
  		if (kernel_asked) {
  			if (kernel_running)
@@ -5238,7 +5421,7 @@ index f4c6472..72b203f 100644
  			kernel_asked = 0;
  		}
  		if (leaving && !left) {
-@@ -5465,17 +6865,29 @@ static void watchdog(void *arg)
+@@ -5465,17 +7047,29 @@ static void watchdog(void *arg)
  			int stage = print_stage;
  
  			mutexInit(&print_lock);
@@ -5273,7 +5456,7 @@ index f4c6472..72b203f 100644
  		if (gl_swaps != swaps) {
  			host_log("gx: gl: %u pictures in 10 s; %u gaps over 50 ms, %u over 100, "
  				 "the longest %lu ms\n", gl_swaps - swaps, gl_gaps50, gl_gaps100,
-@@ -5484,11 +6896,6 @@ static void watchdog(void *arg)
+@@ -5484,11 +7078,6 @@ static void watchdog(void *arg)
  			gl_gaps50 = gl_gaps100 = 0;
  			gl_gap_max = 0;
  		}
@@ -5285,7 +5468,7 @@ index f4c6472..72b203f 100644
  		hostfs_nx_flush();   /* what the profile gathered: on the card within 10 s */
  		if (kernel_asked) {
  			host_log("gx: the kernel has not answered for 10 s\n");
-@@ -5526,11 +6933,20 @@ static void beacon(void *arg)
+@@ -5526,11 +7115,20 @@ static void beacon(void *arg)
  static void display(void *arg)
  {
  	for (;;) {
@@ -5308,7 +5491,7 @@ index f4c6472..72b203f 100644
  	}
  }
  
-@@ -5553,10 +6969,329 @@ static void NX_NORETURN leave(void)
+@@ -5553,10 +7151,329 @@ static void NX_NORETURN leave(void)
  	__builtin_unreachable();
  }
  
@@ -5642,7 +5825,7 @@ index f4c6472..72b203f 100644
  static int enough_addresses(PadState *pad)
  {
  	u64 size = 0;
-@@ -5564,63 +7299,130 @@ static int enough_addresses(PadState *pad)
+@@ -5564,63 +7481,130 @@ static int enough_addresses(PadState *pad)
  	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
  	if (size >= (256ULL << 30))
  		return 1;
@@ -5804,7 +5987,7 @@ index f4c6472..72b203f 100644
  	host_log("gx: %d cores (mask %#lx)\n", core_count, (unsigned long)cores);
  #ifdef __SWITCH2__
  	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
-@@ -5706,12 +7508,16 @@ int main(int argc, char **argv)
+@@ -5706,12 +7690,16 @@ int main(int argc, char **argv)
  		else
  			guest_argv[guest_argc++] = word;
  	}
@@ -5822,7 +6005,7 @@ index f4c6472..72b203f 100644
  		ColorSetId theme = ColorSetId_Light;
  
  		if (R_SUCCEEDED(setsysInitialize())) {
-@@ -5730,7 +7536,7 @@ int main(int argc, char **argv)
+@@ -5730,7 +7718,7 @@ int main(int argc, char **argv)
  		tv_screen();
  	if (start_full_screen && !tv_mode && guest_argc < MAX_ARGS)
  		guest_argv[guest_argc++] = "--start-fullscreen";
@@ -5831,7 +6014,7 @@ index f4c6472..72b203f 100644
  		static char features[1024];
  
  		/* Nor does it say what Chromium it is in other headers (client
-@@ -5753,11 +7559,6 @@ int main(int argc, char **argv)
+@@ -5753,11 +7741,6 @@ int main(int argc, char **argv)
  	 * threadGetSelf() is not what LKL needs it to be (see nro/source/main.c). */
  	free_cores(CUR_THREAD_HANDLE);
  	know_thread(envGetMainThreadHandle(), "main");
@@ -5843,7 +6026,7 @@ index f4c6472..72b203f 100644
  	/* These two at the guest's priority, the lowest: what they do every ten
  	 * seconds (asking the kernel about every block of memory, writing the
  	 * log to the card) took the processor from the guest's threads for as
-@@ -5796,13 +7597,16 @@ int main(int argc, char **argv)
+@@ -5796,13 +7779,16 @@ int main(int argc, char **argv)
  			threadStart(&profiler_thread);
  		}
  	}
@@ -5862,7 +6045,7 @@ index f4c6472..72b203f 100644
  		/* With a window, + opens the overlay and Quit is in it. */
  		if (!wayland && (padGetButtonsDown(&pad) & HidNpadButton_Plus))
  			break;
-@@ -5818,8 +7622,10 @@ int main(int argc, char **argv)
+@@ -5818,8 +7804,10 @@ int main(int argc, char **argv)
  		}
  		svcSleepThread(16666666ULL);
  	}
@@ -5875,7 +6058,7 @@ index f4c6472..72b203f 100644
  	/* A browser first: asked to close, it writes what it was keeping in
  	 * memory (cookies among it) and ends by itself. */
  	if (wayland) {
-@@ -5831,18 +7637,26 @@ int main(int argc, char **argv)
+@@ -5831,18 +7819,26 @@ int main(int argc, char **argv)
  	leaving = 1;
  	for (int i = 0; i < 500 && profile_mounted && !left; i++)
  		svcSleepThread(10000000ULL);   /* five seconds at most: the kernel may be stuck */
