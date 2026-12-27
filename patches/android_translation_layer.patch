@@ -9622,7 +9622,7 @@ index 3e03f28..6adf547 100644
 +	void onTrimMemory(int level);
 +}
 diff --git a/src/api-impl/android/content/Context.java b/src/api-impl/android/content/Context.java
-index 88fed48..9e15ad5 100644
+index 88fed48..7b5bca9 100644
 --- a/src/api-impl/android/content/Context.java
 +++ b/src/api-impl/android/content/Context.java
 @@ -58,11 +58,14 @@ import android.util.DisplayMetrics;
@@ -9666,7 +9666,7 @@ index 88fed48..9e15ad5 100644
  		sys_config = new Configuration();
  		native_updateConfig(sys_config);
  		ATLLoadedApp primary_application = ATLLoadedApp.getPrimaryApplication();
-@@ -147,11 +153,29 @@ public abstract class Context {
+@@ -147,11 +153,30 @@ public abstract class Context {
  	private static native void nativeRegisterUnifiedPush(String token, String application);
  	protected static native void nativeStartExternalService(Intent service);
  
@@ -9688,6 +9688,7 @@ index 88fed48..9e15ad5 100644
  		Application application = ATLLoadedApp.getPrimaryApplication().getApplication();
  		application.native_window = native_window;
  		this_application = application;
++		application.getResources().loadFonts();
 +		File cache = application.getCacheDir();
 +		if (cache != null) {
 +			System.setProperty("java.io.tmpdir", cache.getPath()); // as Android does
@@ -9696,7 +9697,7 @@ index 88fed48..9e15ad5 100644
  		return application;
  	}
  
-@@ -289,7 +313,7 @@ public abstract class Context {
+@@ -289,7 +314,7 @@ public abstract class Context {
  
  	public File getCacheDir() {
  		if (cache_dir == null) {
@@ -9863,7 +9864,7 @@ index 257bef6..aee06b3 100644
  
  	/**
 diff --git a/src/api-impl/android/content/res/Resources.java b/src/api-impl/android/content/res/Resources.java
-index 0f7091f..2723b94 100644
+index 0f7091f..b40c054 100644
 --- a/src/api-impl/android/content/res/Resources.java
 +++ b/src/api-impl/android/content/res/Resources.java
 @@ -1,3 +1,4 @@
@@ -9881,7 +9882,7 @@ index 0f7091f..2723b94 100644
  import android.annotation.NonNull;
  import android.annotation.Nullable;
  import android.content.Context;
-@@ -1029,6 +1033,50 @@ public class Resources {
+@@ -1029,6 +1033,70 @@ public class Resources {
  		return loadXmlResourceParser(id, "xml");
  	}
  
@@ -9900,6 +9901,26 @@ index 0f7091f..2723b94 100644
 +				fonts.put(id, font);
 +			}
 +			return font;
++		}
++	}
++
++	/**
++	 * Loads all fonts of the app, to be done before a text is measured. Android's typefaces are files, here they are a family
++	 * and a weight: Pango takes the nearest file it has, and a text got wider than its view once the right one was loaded.
++	 */
++	public void loadFonts() {
++		boolean found = false;
++		// the app's types and their resources, both with gaps where its build left something out
++		for (int type = 0x7f010000; type > 0 && !found; type += 0x10000) {
++			for (int id = type; id < type + 0x100; id++) {
++				String name = mAssets.getResourceTypeName(id);
++				if (name == null)
++					continue;
++				if (!name.equals("font"))
++					break;
++				getFont(id);
++				found = true;
++			}
 +		}
 +	}
 +
@@ -9932,7 +9953,7 @@ index 0f7091f..2723b94 100644
  	/**
  	 * Open a data stream for reading a raw resource.  This can only be used
  	 * with resources whose value is the name of an asset files -- that is, it can be
-@@ -1704,13 +1752,6 @@ public class Resources {
+@@ -1704,13 +1772,6 @@ public class Resources {
  			}
  			mMetrics.scaledDensity = mMetrics.density * mConfiguration.fontScale;
  
@@ -9946,7 +9967,7 @@ index 0f7091f..2723b94 100644
  			int width, height;
  			if (mMetrics.widthPixels >= mMetrics.heightPixels) {
  				width = mMetrics.widthPixels;
-@@ -1726,7 +1767,7 @@ public class Resources {
+@@ -1726,7 +1787,7 @@ public class Resources {
  				keyboardHidden = Configuration.KEYBOARDHIDDEN_SOFT;
  			}
  			mAssets.setConfiguration(mConfiguration.mcc, mConfiguration.mnc,

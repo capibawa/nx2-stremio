@@ -15,6 +15,8 @@ cm=json.load(open(D+'cinemeta.json'))
 addons=[dict(transportUrl='https://v3-cinemeta.strem.io/manifest.json',transportName='',manifest=cm,flags=dict(official=True,protected=True))]
 # a made-up add-on, for the list of streams (their videos are in out/test/films)
 addons.append(dict(transportUrl='https://api.strem.io/testaddon/manifest.json',transportName='',flags=dict(official=False,protected=False),manifest=dict(id='test.streams',version='1.0.0',behaviorHints=dict(configurable=True),name='Test streams',description='Made-up streams',resources=['stream','subtitles'],types=['movie','series'],idPrefixes=['tt'],catalogs=[])))
+if os.environ.get('ROWS'):   # its two rows come first, with films that are new in cinemas
+    addons[1]['manifest'].update(resources=['catalog','stream','subtitles'],types=['Movies','Series'],catalogs=[dict(type=t,id='new',name='TMDB Popular') for t in('Movies','Series')]); addons.reverse()
 if os.environ.get('SERIES'):   # its first row has this one series, tt...
     addons[1]['manifest'].update(resources=['catalog','stream','subtitles'],catalogs=[dict(type='series',id='one',name='One')]); addons.reverse()
 streams=[dict(name=f'Test\n{q}',title=f'Made.Up.Film.2026.{q}.WEB-DL.x264-TEST\n\U0001f464 {n} \U0001f4be {g} GB \u2699\ufe0f Test\n\U0001f1ec\U0001f1e7 / \U0001f1eb\U0001f1f7',url=BASE+'/testaddon/video/'+v) for q,n,g,v in (('2160p',12,18.4,'h264.mkv'),('1080p',245,4.21,'h264.mp4'),('720p',88,1.9,'hevc.mkv'),('480p',3,0.7,'none.mp4'),('360p',1,0.2,'short.mkv'),('HLS',9,1.0,'hls.m3u8'))]
@@ -25,6 +27,7 @@ if os.environ.get('WEB'): streams[:0]=[dict(name='Test\nweb',title=u,externalUrl
 def answer(host,path,body):
     m=path.split('?')[0].split('/')[-1]
     if '/testaddon/stream/' in path: return dict(streams=streams)
+    if '/testaddon/catalog/' in path and os.environ.get('ROWS'): return dict(metas=[dict(id=i,type='movie',name=i,poster=f'https://images.metahub.space/poster/medium/{i}/img',released=time.strftime('%Y-%m-%dT00:00:00.000Z',time.gmtime(time.time()-10*86400))) for i in('tt0111161','tt0068646','tt0468569','tt0050083','tt0108052','tt0167260')])
     if '/testaddon/catalog/' in path: i=os.environ['SERIES']; return dict(metas=[dict(id=i,type='series',name=os.environ.get('TITLE','Test series'),poster=f'https://images.metahub.space/poster/medium/{i}/img',background=f'https://images.metahub.space/background/medium/{i}/img')])
     if '/testaddon/subtitles/' in path: return dict(subtitles=[dict(id=f'test{i}',lang=('eng','fre')[i%2],url=f'{BASE}/testaddon/video/{i}/'+os.environ.get('SRT','addon.srt')) for i in range(int(os.environ.get('SUBS',2)))])   # a popular film has about 300
     if host.startswith('link'):

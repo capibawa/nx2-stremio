@@ -15,7 +15,7 @@ start() { bash test/start/run.sh; }
 hevc() { bash test/hevc.sh; }
 decoder() { bash test/films.sh && bash test/decoder/run.sh; }
 walks() { # two at once if there is memory for it, the longest first
-	bash test/films.sh && printf '%s\n' pages14 set9 osd43 leave scroll search14 | xargs -P$(awk '/MemAvailable/ {print 1+($2>9e6)}' /proc/meminfo) -n1 bash test/walk.sh; }
+	bash test/films.sh && printf '%s\n' walk.sh\ {pages14,set9,osd43,leave} home.sh walk.sh\ {scroll,search14} | xargs -P$(awk '/MemAvailable/ {print 1+($2>9e6)}' /proc/meminfo) -I{} bash -c 'bash test/{}'; }
 first() { bash test/first.sh; }
 
 bad=0; for n in ${@:-${names[@]}}; do
