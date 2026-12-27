@@ -4740,7 +4740,7 @@ index 0000000..29a176b
 +	return frame_wanted;
 +}
 diff --git a/src/api-impl-jni/views/android_view_View.c b/src/api-impl-jni/views/android_view_View.c
-index 9275010..1349025 100644
+index 9275010..d66d669 100644
 --- a/src/api-impl-jni/views/android_view_View.c
 +++ b/src/api-impl-jni/views/android_view_View.c
 @@ -34,6 +34,8 @@ enum {
@@ -5146,12 +5146,13 @@ index 9275010..1349025 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1keep_1screen_1on(JNIEnv *env, jobject this, jlong widget_ptr, jboolean enable)
-@@ -989,7 +1028,8 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsAttachedToWindow(JNIEn
+@@ -989,7 +1028,9 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsAttachedToWindow(JNIEn
  JNIEXPORT jobject JNICALL Java_android_view_View_native_1get_1window(JNIEnv *env, jobject this, jlong widget_ptr)
  {
  	GtkWidget *widget = GTK_WIDGET(_PTR(widget_ptr));
 -	return g_object_get_data(G_OBJECT(gtk_widget_get_root(widget)), "jobject");
-+	GtkRoot *root = gtk_widget_get_root(widget);
++	/* a view that is leaving still has its window, as on Android: apps remove their listeners from its ViewTreeObserver then */
++	GtkRoot *root = currently_unmapping == widget ? WRAPPER_WIDGET(gtk_widget_get_parent(widget))->root : gtk_widget_get_root(widget);
 +	return root ? g_object_get_data(G_OBJECT(root), "jobject") : NULL; // NULL: not attached to a window
  }
  
@@ -5482,7 +5483,7 @@ index 236158c..f113a09 100644
 +	return result > 0 ? _JSTRING(text) : NULL;
  }
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.c b/src/api-impl-jni/widgets/WrapperWidget.c
-index baa8d00..c4418f1 100644
+index baa8d00..6b0f15f 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.c
 +++ b/src/api-impl-jni/widgets/WrapperWidget.c
 @@ -1,10 +1,12 @@
@@ -5871,7 +5872,14 @@ index baa8d00..c4418f1 100644
  }
  
  GtkWidget *currently_unmapping = NULL;
-@@ -448,8 +670,7 @@ static void root_changed_cb(WrapperWidget *wrapper, GParamSpec *pspec, gpointer
+@@ -442,14 +664,14 @@ static void root_changed_cb(WrapperWidget *wrapper, GParamSpec *pspec, gpointer
+ 	JNIEnv *env = get_jni_env();
+ 
+ 	if (root) {
++		wrapper->root = root;
+ 		J__View__onAttachedToWindow(env, wrapper->jobj);
+ 	} else {
+ 		currently_unmapping = wrapper->child;
  		J__View__onDetachedFromWindow(env, wrapper->jobj);
  	}
  
@@ -5881,7 +5889,7 @@ index baa8d00..c4418f1 100644
  	if (!root)
  		currently_unmapping = NULL;
  }
-@@ -489,15 +710,6 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
+@@ -489,15 +711,6 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
  		wrapper->have_custom_computeScroll = true;
  	}
  
@@ -5897,7 +5905,7 @@ index baa8d00..c4418f1 100644
  	g_signal_connect(wrapper, "notify::root", G_CALLBACK(root_changed_cb), NULL);
  }
  
-@@ -509,18 +721,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
+@@ -509,18 +722,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
  
  void wrapper_widget_set_background(WrapperWidget *wrapper, GdkPaintable *paintable)
  {
@@ -5934,7 +5942,7 @@ index baa8d00..c4418f1 100644
  
  static gboolean on_touch_event_consume(GtkEventControllerLegacy *controller, GdkEvent *event)
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.h b/src/api-impl-jni/widgets/WrapperWidget.h
-index 0599b5d..b73d3b1 100644
+index 0599b5d..b73597a 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.h
 +++ b/src/api-impl-jni/widgets/WrapperWidget.h
 @@ -9,7 +9,10 @@ G_DECLARE_FINAL_TYPE(WrapperWidget, wrapper_widget, WRAPPER, WIDGET, GtkWidget)
@@ -5949,7 +5957,7 @@ index 0599b5d..b73d3b1 100644
  	JavaVM *jvm;
  	jobject jobj;
  	jobject canvas;
-@@ -25,6 +28,15 @@ struct _WrapperWidget {
+@@ -25,6 +28,16 @@ struct _WrapperWidget {
  	int hover_y;
  	bool have_custom_draw_method;
  	bool have_custom_computeScroll;
@@ -5960,12 +5968,13 @@ index 0599b5d..b73d3b1 100644
 +	int x, y; /* where the parent's layout put it, without the translation */
 +	float translation_x, translation_y, scale_x, scale_y, rotation;
 +	float pivot_x, pivot_y; /* NAN: the middle */
++	GtkRoot *root; /* the window it was put in last: GTK has already forgotten it when Java is told that the view leaves */
 +	bool outline_clips;
 +	GskRoundedRect outline;
  };
  
  struct _WrapperWidgetClass {
-@@ -34,14 +46,19 @@ struct _WrapperWidgetClass {
+@@ -34,14 +47,19 @@ struct _WrapperWidgetClass {
  extern GtkWidget *currently_unmapping;
  
  GtkWidget *wrapper_widget_new(void);
