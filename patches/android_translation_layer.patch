@@ -2718,10 +2718,10 @@ index 915bb93..2fc8d75 100644
  	return _INTPTR(stub_node);
 diff --git a/src/api-impl-jni/graphics/painting.c b/src/api-impl-jni/graphics/painting.c
 new file mode 100644
-index 0000000..26f3639
+index 0000000..88d99c7
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.c
-@@ -0,0 +1,1043 @@
+@@ -0,0 +1,1054 @@
 +/*
 + * GTK's cairo renderer copies every picture out of its texture each time it is
 + * drawn. Here a texture keeps a cairo surface over its own pixels. GTK has no
@@ -3316,6 +3316,7 @@ index 0000000..26f3639
 +}
 +
 +static void draw_masked(GskRenderNode *node, cairo_t *cr, struct cairo_data *data);
++static void draw_behind(GskRenderNode *node, cairo_t *cr, cairo_pattern_t *masks, struct cairo_data *data);
 +static void keep_masks(GskRenderNode *node, cairo_surface_t *left, const cairo_matrix_t *to_pixels, struct cairo_data *data);
 +
 +/* the node, or its masks, as painted once before; NULL if it was never seen */
@@ -3349,7 +3350,13 @@ index 0000000..26f3639
 +	} else if (fresh) {
 +		cairo_t *cr = cairo_create(surface);
 +		cairo_set_matrix(cr, to_pixels);
-+		draw_masked(node, cr, data);
++		cairo_pattern_t *masks = painted_mask_node(node, place, to_pixels, TRUE, data);
++		if (masks) {
++			draw_behind(node, cr, masks, data);
++			cairo_pattern_destroy(masks);
++		} else {
++			draw_masked(node, cr, data);
++		}
 +		cairo_destroy(cr);
 +	}
 +	cairo_pattern_t *pattern = cairo_pattern_create_for_surface(surface);
@@ -3466,12 +3473,12 @@ index 0000000..26f3639
 +	return layer->pixels + (gsize)(y + layer->y) * layer->stride + (x + layer->x) * bytes;
 +}
 +
-+/* n pixels from the target's (x, y) on; the pictures, two or more, are opaque, and their weights together at most 255 */
++/* n pixels from the target's (x, y) on; the pictures are opaque, and their weights together at most 255 */
 +static void fade_row(guint8 *restrict to, const struct layer *mask, const struct layer *pictures, int count, int x, int y, int n)
 +{
 +	enum { PART = 256 }; /* small loops over single bytes are what compilers turn into vector instructions */
-+	const guint8 *restrict masks = pixels_at(mask, x, y, 1), *restrict first = pixels_at(&pictures[0], x, y, 4), *restrict second = pixels_at(&pictures[1], x, y, 4);
-+	guint8 weight_first = pictures[0].weight, weight_second = pictures[1].weight, weight = 0;
++	const guint8 *restrict masks = pixels_at(mask, x, y, 1), *first = pixels_at(&pictures[0], x, y, 4), *second = pixels_at(&pictures[count > 1], x, y, 4);
++	guint8 weight_first = pictures[0].weight, weight_second = count > 1 ? pictures[1].weight : 0, weight = 0;
 +
 +	for (int i = 0; i < count; i++)
 +		weight += pictures[i].weight;
@@ -3500,7 +3507,7 @@ index 0000000..26f3639
 +	}
 +}
 +
-+/* Pictures that fade into each other behind masks, in one go over the pixels: the home page's background, while the rows move too.
++/* Pictures that fade into each other behind masks, or one alone, in one go over the pixels: the home page's background, while the rows move too.
 + * There are more than two when the next one comes before the last fade is over. FALSE for anything else. */
 +static gboolean draw_fade(GskRenderNode *node, cairo_t *cr, cairo_pattern_t *masks, struct cairo_data *data)
 +{
@@ -3508,7 +3515,7 @@ index 0000000..26f3639
 +	struct layer mask, layers[8];
 +	graphene_rect_t bounds, other_bounds;
 +	guint n = 0, count;
-+	gboolean fits = TRUE;
++	gboolean fits = TRUE, among;
 +
 +	while (is_alpha_mask(node)) {
 +		node = gsk_mask_node_get_source(node);
@@ -3520,14 +3527,16 @@ index 0000000..26f3639
 +			return FALSE;
 +		node = gsk_clip_node_get_child(node);
 +	}
++	among = gsk_render_node_get_node_type(node) == GSK_CONTAINER_NODE;
++	count = among ? gsk_container_node_get_n_children(node) : 1;
 +	if (cairo_surface_get_type(target) != CAIRO_SURFACE_TYPE_IMAGE || cairo_image_surface_get_format(target) != CAIRO_FORMAT_ARGB32
-+	    || gsk_render_node_get_node_type(node) != GSK_CONTAINER_NODE || (count = gsk_container_node_get_n_children(node)) < 2 || count > G_N_ELEMENTS(layers) || !find_layer(cr, masks, &mask))
++	    || !count || count > G_N_ELEMENTS(layers) || !find_layer(cr, masks, &mask))
 +		return FALSE;
-+	gsk_render_node_get_bounds(gsk_container_node_get_child(node, 0), &bounds);
++	gsk_render_node_get_bounds(among ? gsk_container_node_get_child(node, 0) : node, &bounds);
 +	cairo_rectangle(cr, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
 +	cairo_clip(cr); /* not to whole pixels: then it is no list of rectangles any more */
 +	while (fits && n < count) {
-+		GskRenderNode *child = gsk_container_node_get_child(node, n);
++		GskRenderNode *child = among ? gsk_container_node_get_child(node, n) : node;
 +		double opacity = 1;
 +		if (gsk_render_node_get_node_type(child) == GSK_OPACITY_NODE) {
 +			opacity = gsk_opacity_node_get_opacity(child);
@@ -3577,6 +3586,20 @@ index 0000000..26f3639
 +	return fits;
 +}
 +
++/* what the node's masks, which are painted already, are around */
++static void draw_behind(GskRenderNode *node, cairo_t *cr, cairo_pattern_t *masks, struct cairo_data *data)
++{
++	cairo_save(cr);
++	gboolean drawn = draw_fade(node, cr, masks, data);
++	cairo_restore(cr);
++	if (drawn)
++		return;
++	cairo_push_group(cr);
++	draw_unmasked(node, cr, data);
++	cairo_pop_group_to_source(cr);
++	cairo_mask(cr, masks);
++}
++
 +/* GTK inverts a mask with several calls for each pixel, and gives each of two
 + * masks around one picture a group of its own. */
 +static void draw_mask(GskRenderNode *node, cairo_t *cr, struct cairo_data *data)
@@ -3614,26 +3637,14 @@ index 0000000..26f3639
 +		return;
 +	}
 +	if (masks) {
-+		cairo_save(cr);
-+		gboolean drawn = draw_fade(node, cr, masks, data);
-+		cairo_restore(cr);
-+		if (drawn) {
-+			cairo_pattern_destroy(masks);
-+			return;
-+		}
++		draw_behind(node, cr, masks, data);
++		cairo_pattern_destroy(masks);
++		return;
 +	}
 +	cairo_push_group(cr);
-+	if (masks)
-+		draw_unmasked(node, cr, data);
-+	else
-+		draw_masked(node, cr, data);
++	draw_masked(node, cr, data);
 +	cairo_pop_group_to_source(cr);
-+	if (masks) {
-+		cairo_mask(cr, masks);
-+		cairo_pattern_destroy(masks);
-+	} else {
-+		cairo_paint(cr);
-+	}
++	cairo_paint(cr);
 +}
 +
 +/* a lone picture or colour needs no group to be drawn half transparent */
