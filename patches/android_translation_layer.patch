@@ -2718,10 +2718,10 @@ index 915bb93..2fc8d75 100644
  	return _INTPTR(stub_node);
 diff --git a/src/api-impl-jni/graphics/painting.c b/src/api-impl-jni/graphics/painting.c
 new file mode 100644
-index 0000000..45025d6
+index 0000000..6423d51
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.c
-@@ -0,0 +1,1181 @@
+@@ -0,0 +1,1209 @@
 +/*
 + * GTK's cairo renderer copies every picture out of its texture each time it is
 + * drawn. Here a texture keeps a cairo surface over its own pixels. GTK has no
@@ -3500,6 +3500,32 @@ index 0000000..45025d6
 +	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 +}
 +
++/* a product of two channels, as pixman rounds it */
++static inline guint8 by_255(guint16 product)
++{
++	product += 0x80;
++	return (product + (product >> 8)) >> 8;
++}
++
++/* A gradient that runs straight down is the same all along a row, one that runs across all along a column: one pixel of it is enough. */
++static void needed_size(GskRenderNode *mask, const cairo_matrix_t *to_pixels, int *width, int *height)
++{
++	graphene_rect_t bounds;
++	if (gsk_render_node_get_node_type(mask) != GSK_LINEAR_GRADIENT_NODE)
++		return;
++	gsk_render_node_get_bounds(mask, &bounds);
++	double left = bounds.origin.x, top = bounds.origin.y, right = left + bounds.size.width, bottom = top + bounds.size.height;
++	cairo_matrix_transform_point(to_pixels, &left, &top);
++	cairo_matrix_transform_point(to_pixels, &right, &bottom);
++	if (left > 0 || top > 0 || right < *width || bottom < *height)
++		return; /* it ends inside */
++	const graphene_point_t *start = gsk_linear_gradient_node_get_start(mask), *end = gsk_linear_gradient_node_get_end(mask);
++	if (start->x == end->x)
++		*width = 1;
++	else if (start->y == end->y)
++		*height = 1;
++}
++
 +/* What the masks leave over of anything. Pixman has no fast way from one surface of opacities to another. */
 +static void keep_masks(GskRenderNode *node, cairo_surface_t *left, const cairo_matrix_t *to_pixels, struct cairo_data *data)
 +{
@@ -3507,25 +3533,34 @@ index 0000000..45025d6
 +	int stride = cairo_image_surface_get_stride(left);
 +	guint8 *pixels = cairo_image_surface_get_data(left);
 +
++	guint8 *restrict row = g_malloc(width); /* of a mask */
++
 +	memset(pixels, 0xFF, (gsize)stride * height);
 +	for (; is_alpha_mask(node); node = gsk_mask_node_get_source(node)) {
-+		guint32 flip = gsk_mask_node_get_mask_mode(node) == GSK_MASK_MODE_ALPHA ? 0 : 0xFF;
-+		cairo_surface_t *mask = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
++		guint8 flip = gsk_mask_node_get_mask_mode(node) == GSK_MASK_MODE_ALPHA ? 0 : 0xFF;
++		int across = width, down = height;
++		needed_size(gsk_mask_node_get_mask(node), to_pixels, &across, &down);
++		cairo_surface_t *mask = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, across, down);
 +		cairo_t *cr = cairo_create(mask);
 +		cairo_set_matrix(cr, to_pixels);
 +		draw_node(gsk_mask_node_get_mask(node), cr, data);
 +		cairo_destroy(cr);
 +		cairo_surface_flush(mask);
 +		for (int y = 0; y < height; y++) {
-+			const guint32 *from = (const guint32 *)(cairo_image_surface_get_data(mask) + (gsize)y * cairo_image_surface_get_stride(mask));
-+			guint8 *to = pixels + (gsize)y * stride;
-+			for (int x = 0; x < width; x++) {
-+				guint16 product = to[x] * (guint8)((from[x] >> 24) ^ flip) + 0x80;
-+				to[x] = (product + (product >> 8)) >> 8; /* as pixman rounds */
++			guint8 *restrict to = pixels + (gsize)y * stride;
++			if (y < down) {
++				const guint32 *from = (const guint32 *)(cairo_image_surface_get_data(mask) + (gsize)y * cairo_image_surface_get_stride(mask));
++				for (int x = 0; x < across; x++)
++					row[x] = (from[x] >> 24) ^ flip;
++				if (across < width)
++					memset(row, row[0], width);
 +			}
++			for (int x = 0; x < width; x++)
++				to[x] = by_255(to[x] * row[x]);
 +		}
 +		cairo_surface_destroy(mask);
 +	}
++	g_free(row);
 +	cairo_surface_mark_dirty(left);
 +}
 +
@@ -3572,13 +3607,6 @@ index 0000000..45025d6
 +	*layer = (struct layer){ pattern, cairo_image_surface_get_data(surface), cairo_image_surface_get_stride(surface), round(x), round(y),
 +	                         cairo_image_surface_get_width(surface), cairo_image_surface_get_height(surface) };
 +	return TRUE;
-+}
-+
-+/* a product of two channels, as pixman rounds it */
-+static inline guint8 by_255(guint16 product)
-+{
-+	product += 0x80;
-+	return (product + (product >> 8)) >> 8;
 +}
 +
 +static const guint8 *pixels_at(const struct layer *layer, int x, int y, int bytes)
