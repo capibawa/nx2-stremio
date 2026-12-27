@@ -2718,10 +2718,10 @@ index 915bb93..2fc8d75 100644
  	return _INTPTR(stub_node);
 diff --git a/src/api-impl-jni/graphics/painting.c b/src/api-impl-jni/graphics/painting.c
 new file mode 100644
-index 0000000..b1a8471
+index 0000000..26f3639
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.c
-@@ -0,0 +1,1026 @@
+@@ -0,0 +1,1043 @@
 +/*
 + * GTK's cairo renderer copies every picture out of its texture each time it is
 + * drawn. Here a texture keeps a cairo surface over its own pixels. GTK has no
@@ -3429,6 +3429,7 @@ index 0000000..b1a8471
 +	cairo_pattern_t *pattern;
 +	const guint8 *pixels;
 +	int stride, x, y, width, height;
++	guint8 weight;
 +};
 +
 +/* FALSE if its pixels are not the target's */
@@ -3460,38 +3461,54 @@ index 0000000..b1a8471
 +	return (product + (product >> 8)) >> 8;
 +}
 +
-+/* both pictures are opaque, and the weights together at most 255 */
-+static void fade_row(guint8 *restrict to, const guint8 *restrict masks, const guint8 *restrict below, const guint8 *restrict above, guint8 weight_below, guint8 weight_above, int n)
++static const guint8 *pixels_at(const struct layer *layer, int x, int y, int bytes)
++{
++	return layer->pixels + (gsize)(y + layer->y) * layer->stride + (x + layer->x) * bytes;
++}
++
++/* n pixels from the target's (x, y) on; the pictures, two or more, are opaque, and their weights together at most 255 */
++static void fade_row(guint8 *restrict to, const struct layer *mask, const struct layer *pictures, int count, int x, int y, int n)
 +{
 +	enum { PART = 256 }; /* small loops over single bytes are what compilers turn into vector instructions */
-+	guint8 weight = weight_below + weight_above;
++	const guint8 *restrict masks = pixels_at(mask, x, y, 1), *restrict first = pixels_at(&pictures[0], x, y, 4), *restrict second = pixels_at(&pictures[1], x, y, 4);
++	guint8 weight_first = pictures[0].weight, weight_second = pictures[1].weight, weight = 0;
++
++	for (int i = 0; i < count; i++)
++		weight += pictures[i].weight;
 +
 +	for (int done = 0; done < n; done += PART) {
 +		int pixels = MIN(PART, n - done);
 +		guint32 shown[PART], covered[PART];
 +		guint8 *shown_bytes = (guint8 *)shown, *covered_bytes = (guint8 *)covered;
++		guint16 sums[PART * 4];
++		for (int i = 0; i < pixels * 4; i++)
++			sums[i] = first[done * 4 + i] * weight_first + second[done * 4 + i] * weight_second;
++		for (int j = 2; j < count; j++) {
++			const guint8 *restrict from = pixels_at(&pictures[j], x + done, y, 4);
++			guint8 share = pictures[j].weight;
++			for (int i = 0; i < pixels * 4; i++)
++				sums[i] += from[i] * share;
++		}
 +		for (int i = 0; i < pixels; i++) {
 +			shown[i] = masks[done + i] * 0x01010101u;
 +			covered[i] = by_255(masks[done + i] * weight) * 0x01010101u;
 +		}
 +		for (int i = 0; i < pixels * 4; i++) {
 +			int at = done * 4 + i;
-+			guint8 color = by_255(below[at] * weight_below + above[at] * weight_above);
-+			to[at] = by_255(color * shown_bytes[i]) + by_255(to[at] * (guint8)~covered_bytes[i]);
++			to[at] = by_255(by_255(sums[i]) * shown_bytes[i]) + by_255(to[at] * (guint8)~covered_bytes[i]);
 +		}
 +	}
 +}
 +
-+/* One picture that fades into another behind masks, in one go over the pixels: the home page's background, while the rows move too.
-+ * FALSE for anything else. */
++/* Pictures that fade into each other behind masks, in one go over the pixels: the home page's background, while the rows move too.
++ * There are more than two when the next one comes before the last fade is over. FALSE for anything else. */
 +static gboolean draw_fade(GskRenderNode *node, cairo_t *cr, cairo_pattern_t *masks, struct cairo_data *data)
 +{
 +	cairo_surface_t *target = cairo_get_group_target(cr);
-+	struct layer mask, layers[2];
-+	guint32 weights[2] = { 0, 0 };
++	struct layer mask, layers[8];
 +	graphene_rect_t bounds, other_bounds;
-+	guint n = 0;
-+	gboolean fits;
++	guint n = 0, count;
++	gboolean fits = TRUE;
 +
 +	while (is_alpha_mask(node)) {
 +		node = gsk_mask_node_get_source(node);
@@ -3504,29 +3521,30 @@ index 0000000..b1a8471
 +		node = gsk_clip_node_get_child(node);
 +	}
 +	if (cairo_surface_get_type(target) != CAIRO_SURFACE_TYPE_IMAGE || cairo_image_surface_get_format(target) != CAIRO_FORMAT_ARGB32
-+	    || gsk_render_node_get_node_type(node) != GSK_CONTAINER_NODE || gsk_container_node_get_n_children(node) != 2 || !find_layer(cr, masks, &mask))
++	    || gsk_render_node_get_node_type(node) != GSK_CONTAINER_NODE || (count = gsk_container_node_get_n_children(node)) < 2 || count > G_N_ELEMENTS(layers) || !find_layer(cr, masks, &mask))
 +		return FALSE;
 +	gsk_render_node_get_bounds(gsk_container_node_get_child(node, 0), &bounds);
-+	gsk_render_node_get_bounds(gsk_container_node_get_child(node, 1), &other_bounds);
-+	if (!graphene_rect_equal(&bounds, &other_bounds))
-+		return FALSE;
 +	cairo_rectangle(cr, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
 +	cairo_clip(cr); /* not to whole pixels: then it is no list of rectangles any more */
-+	for (fits = TRUE; fits && n < 2;) {
++	while (fits && n < count) {
 +		GskRenderNode *child = gsk_container_node_get_child(node, n);
 +		double opacity = 1;
 +		if (gsk_render_node_get_node_type(child) == GSK_OPACITY_NODE) {
 +			opacity = gsk_opacity_node_get_opacity(child);
 +			child = gsk_opacity_node_get_child(child);
 +		}
-+		if (gsk_render_node_get_node_type(child) != GSK_TEXTURE_NODE || !texture_known(child, data))
++		gsk_render_node_get_bounds(child, &other_bounds);
++		if (gsk_render_node_get_node_type(child) != GSK_TEXTURE_NODE || !texture_known(child, data) || !graphene_rect_equal(&bounds, &other_bounds))
 +			break;
 +		fits = set_texture_source(child, cr, TRUE)->opaque && find_layer(cr, cairo_get_source(cr), &layers[n]);
 +		cairo_pattern_reference(cairo_get_source(cr));
 +		layers[n].pattern = cairo_get_source(cr);
-+		weights[n++] = round(opacity * 0xFF);
++		layers[n++].weight = round(opacity * 0xFF);
 +	}
-+	weights[0] = by_255(weights[0] * (0xFF - weights[1])); /* what is above covers it */
++	for (int i = n - 1, left = 0xFF; i >= 0; i--) { /* what is above covers it */
++		layers[i].weight = by_255(layers[i].weight * left);
++		left -= layers[i].weight;
++	}
 +
 +	double left, top;
 +	cairo_surface_get_device_offset(target, &left, &top);
@@ -3534,23 +3552,22 @@ index 0000000..b1a8471
 +	cairo_identity_matrix(cr);
 +	cairo_rectangle_list_t *parts = cairo_copy_clip_rectangle_list(cr);
 +	cairo_restore(cr);
-+	fits = fits && n == 2 && parts->status == CAIRO_STATUS_SUCCESS;
++	fits = fits && n == count && parts->status == CAIRO_STATUS_SUCCESS;
 +	for (int i = 0; fits && i < parts->num_rectangles; i++) {
 +		cairo_rectangle_t *part = &parts->rectangles[i];
 +		part->x += left, part->y += top;
-+		struct layer *all[] = { &mask, &layers[0], &layers[1] };
 +		fits = part->x == floor(part->x) && part->y == floor(part->y) && part->width == floor(part->width) && part->height == floor(part->height);
-+		for (int j = 0; j < G_N_ELEMENTS(all); j++)
-+			fits = fits && part->x + all[j]->x >= 0 && part->y + all[j]->y >= 0 && part->x + part->width + all[j]->x <= all[j]->width && part->y + part->height + all[j]->y <= all[j]->height;
++		for (int j = 0; j <= n; j++) {
++			const struct layer *layer = j < n ? &layers[j] : &mask;
++			fits = fits && part->x + layer->x >= 0 && part->y + layer->y >= 0 && part->x + part->width + layer->x <= layer->width && part->y + part->height + layer->y <= layer->height;
++		}
 +	}
 +	if (fits) {
 +		cairo_surface_flush(target);
 +		for (int i = 0; i < parts->num_rectangles; i++) {
 +			int x = parts->rectangles[i].x, y = parts->rectangles[i].y;
 +			for (int end = y + parts->rectangles[i].height; y < end; y++)
-+				fade_row(cairo_image_surface_get_data(target) + (gsize)y * cairo_image_surface_get_stride(target) + x * 4, mask.pixels + (gsize)(y + mask.y) * mask.stride + x + mask.x,
-+				         layers[0].pixels + (gsize)(y + layers[0].y) * layers[0].stride + (x + layers[0].x) * 4,
-+				         layers[1].pixels + (gsize)(y + layers[1].y) * layers[1].stride + (x + layers[1].x) * 4, weights[0], weights[1], parts->rectangles[i].width);
++				fade_row(cairo_image_surface_get_data(target) + (gsize)y * cairo_image_surface_get_stride(target) + x * 4, &mask, layers, n, x, y, parts->rectangles[i].width);
 +		}
 +		cairo_surface_mark_dirty(target);
 +	}
