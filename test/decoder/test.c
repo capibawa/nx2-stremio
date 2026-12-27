@@ -5,8 +5,9 @@
  * as the layer's MediaCodec does and counts the pictures.
  * As the console's, it passes over all H.264 before an IDR picture (tests 23
  * and 31: 54 and 57 packets of a video resumed in the middle).
- *   test FILE [seek|stall|refuse|middle|player MS [BEHIND]]
+ *   test FILE [seek|stall|refuse|middle|again MS|player MS [BEHIND]]
  * middle: from the second whole picture on, and from it again after 100.
+ * again: closed after 20 pictures, while each packet takes FFmpeg MS ms, and opened again.
  * player: a picture every MS ms, all of FFmpeg's threads together, a sixth less
  * without smoothing. They are shown when they are due and thrown away 30 ms
  * later, but for one every 100 ms, as ExoPlayer does. It pauses for a second in
@@ -64,7 +65,7 @@ int slow_send_packet(AVCodecContext *ctx, const AVPacket *p)
 	int ret;
 
 	unsmoothed += ctx->skip_loop_filter == AVDISCARD_ALL;
-	if (!strcmp(mode, "player") && p) {
+	if (slow_ms && p) {
 		enum { THREADS = 8 };
 		static uint64_t done[THREADS];
 		uint64_t now = host_now_ns(), first;
@@ -292,6 +293,16 @@ int main(int argc, char **argv)
 				if ((!strcmp(mode, "seek") || !strcmp(mode, "middle")) && got == 100 && !seeks++) {
 					printf("seek at %.2f s\n", f.pts / 1e6); av_packet_unref(p); have = false; ahead = more = draining = 0; last = INT64_MIN;
 					gx_video_flush(h); av_seek_frame(file, v, from, AVSEEK_FLAG_BACKWARD); last_shown = INT64_MIN;
+				}
+				if (!strcmp(mode, "again") && got == 20) {
+					int64_t closes = host_now_ns(), closed;
+
+					gx_video_close(h); closed = host_now_ns();
+					if (gx_video_receive(h, &f) != -1) wrong++;
+					h = gx_video_open(codec, par->width, par->height, par->extradata, par->extradata_size);
+					slow_ms = 0;
+					printf("closed after %lld ms, opened %lld ms later\n", (long long)(closed - closes) / 1000000, (long long)(host_now_ns() - closed) / 1000000);
+					av_packet_unref(p); have = false; ahead = more = draining = 0; last = last_shown = INT64_MIN; av_seek_frame(file, v, 0, AVSEEK_FLAG_BACKWARD);
 				}
 			} else if (!ret && draining) ended = 1;
 			else spins++;

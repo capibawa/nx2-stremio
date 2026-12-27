@@ -9486,7 +9486,7 @@ index 63d02b3..0fafb0b 100644
 +#define GX_VERSION "1.1.0"
  #endif
 diff --git a/gx/video.c b/gx/video.c
-index 1b49e35..f34bde2 100644
+index 1b49e35..2c2c99f 100644
 --- a/gx/video.c
 +++ b/gx/video.c
 @@ -1,12 +1,14 @@
@@ -9506,7 +9506,7 @@ index 1b49e35..f34bde2 100644
   *
   * These are functions of the host for the guest (host_symbol()), called on
   * the host's side of things: nothing here calls back into the guest.
-@@ -15,24 +17,67 @@
+@@ -15,32 +17,85 @@
  #include <stdlib.h>
  #include <string.h>
  #include <libavcodec/avcodec.h>
@@ -9560,7 +9560,7 @@ index 1b49e35..f34bde2 100644
 +	/* Without any hardware FFmpeg works ahead on a thread of its own: some
 +	 * pictures take it long, and those before them are to be shown on time
 +	 * meanwhile. */
-+	enum { NO_THREAD, WORKING, LEAVING, LEFT } thread;
++	enum { NO_THREAD, WORKING, LEAVING } thread;
 +	struct host_lock *lock;                /* all below, and `waiting` */
 +	struct host_cond *wanted, *done;       /* the thread's work, and some of it done */
 +	AVPacket *packets[MAX_PACKETS];        /* an empty one: the end of the video */
@@ -9575,7 +9575,10 @@ index 1b49e35..f34bde2 100644
  };
  
  static struct decoder decoders[MAX_DECODERS];
-@@ -41,6 +86,15 @@ static struct host_lock *lock;
+-static struct host_lock *lock;
++static struct host_lock *lock;                 /* which slots are free, and `live_decoders` */
++static struct host_cond *freed;                /* one of them, by a decoder's own thread */
+ /* Where the time goes, for video_report(): pictures handed to the guest, and
   * the time spent decoding them (waiting for the hardware included) and
   * copying them out. */
  static uint64_t copied, decode_ns, copy_ns, slowest_decode_ns, slowest_copy_ns;
@@ -9591,7 +9594,7 @@ index 1b49e35..f34bde2 100644
  
  /* Decoders open, and what the host's heap had when one opened or closed: a
   * browser's heap was seen to grow with every video it opened. */
-@@ -78,9 +132,13 @@ void video_report(void)
+@@ -78,9 +133,13 @@ void video_report(void)
  		 (unsigned long)(slowest_decode_ns / 1000), (unsigned long)(copy_ns / count / 1000),
  		 (unsigned long)(slowest_copy_ns / 1000));
  	decode_ns = copy_ns = slowest_decode_ns = slowest_copy_ns = 0;
@@ -9606,7 +9609,18 @@ index 1b49e35..f34bde2 100644
  static enum AVPixelFormat pick_format(AVCodecContext *ctx, const enum AVPixelFormat *formats)
  {
  	/* The hardware's own kind of picture if it is offered. */
-@@ -108,37 +166,11 @@ long gx_video_available(void)
+@@ -93,7 +152,9 @@ static enum AVPixelFormat pick_format(AVCodecContext *ctx, const enum AVPixelFor
+ 
+ static struct decoder *decoder_of(long handle)
+ {
+-	return handle >= 0 && handle < MAX_DECODERS && decoders[handle].ctx ? &decoders[handle] : NULL;
++	struct decoder *d = handle >= 0 && handle < MAX_DECODERS ? &decoders[handle] : NULL;
++
++	return d && d->ctx && d->thread != LEAVING ? d : NULL;
+ }
+ 
+ /* Whether there is anything to gain: a host that would decode on the
+@@ -108,37 +169,11 @@ long gx_video_available(void)
  #endif
  }
  
@@ -9648,7 +9662,7 @@ index 1b49e35..f34bde2 100644
  	{
  		AVBufferRef *device = NULL;
  
-@@ -158,92 +190,458 @@ long gx_video_open(const uint8_t *extradata, long size)
+@@ -158,92 +193,490 @@ long gx_video_open(const uint8_t *extradata, long size)
  	 * hardware (the Switch 1's): it needs none, they are four threads of
  	 * the 96 the process has, and its pictures went wrong with them (a
  	 * crash in av_buffer_ref()). */
@@ -9830,6 +9844,32 @@ index 1b49e35..f34bde2 100644
 +	return 1;
 +}
 +
++static void forget_pictures(struct decoder *d)
++{
++	while (d->count) {
++		av_frame_free(&d->waiting[d->head]);
++		d->head = (d->head + 1) % MAX_WAITING;
++		d->count--;
++	}
++	av_frame_free(&d->current);
++}
++
++static void free_decoder(struct decoder *d)
++{
++	AVCodecContext *ctx = d->ctx;
++
++	forget_pictures(d);
++	av_frame_free(&d->plain);
++	avcodec_free_context(&ctx);
++	host_lock_acquire(lock);
++	d->ctx = NULL;
++	d->thread = NO_THREAD;
++	live_decoders--;
++	say_decoders("closed", d - decoders);
++	host_cond_signal(freed);
++	host_lock_release(lock);
++}
++
 +static void work(void *arg)
 +{
 +	struct decoder *d = arg;
@@ -9860,9 +9900,8 @@ index 1b49e35..f34bde2 100644
 +		d->busy = 0;
 +		host_cond_signal(d->done);
 +	}
-+	d->thread = LEFT;
-+	host_cond_signal(d->done);
 +	host_lock_release(d->lock);
++	free_decoder(d);
 +	host_thread_exit();
 +}
 +
@@ -9922,29 +9961,31 @@ index 1b49e35..f34bde2 100644
 +	return frame;
 +}
 +
-+/* The thread is idle when this returns, and stays so until the next packet. */
-+static void stop_work(struct decoder *d)
++static void forget_packets(struct decoder *d)
 +{
-+	host_lock_acquire(d->lock);
 +	for (; d->packet_count; d->packet_count--) {
 +		av_packet_free(&d->packets[d->first_packet]);
 +		d->first_packet = (d->first_packet + 1) % MAX_PACKETS;
 +	}
++}
++
++/* The thread is idle when this returns, and stays so until the next packet. */
++static void stop_work(struct decoder *d)
++{
++	host_lock_acquire(d->lock);
++	forget_packets(d);
 +	while (d->busy)
 +		host_cond_wait(d->done, d->lock, -1);
 +	d->waited = d->shown = d->late = 0;
 +	host_lock_release(d->lock);
 +}
 +
-+static void end_work(struct decoder *d)
++static int one_leaves(void)
 +{
-+	stop_work(d);
-+	host_lock_acquire(d->lock);
-+	d->thread = LEAVING;
-+	host_cond_signal(d->wanted);
-+	while (d->thread != LEFT)
-+		host_cond_wait(d->done, d->lock, -1);
-+	host_lock_release(d->lock);
++	for (int i = 0; i < MAX_DECODERS; i++)
++		if (decoders[i].thread == LEAVING)
++			return 1;
++	return 0;
 +}
 +
 +long gx_video_open(long codec, long width, long height, const uint8_t *extradata, long size)
@@ -9959,6 +10000,11 @@ index 1b49e35..f34bde2 100644
 +	long handle = -1;
 +
 +	host_lock_acquire(host_lock_once(&lock));
++	if (!freed)
++		freed = host_cond_new();
++	while (one_leaves())                   /* the memory for a 4K film is not there twice */
++		host_cond_wait(freed, lock, -1);
++	host_cond_signal(freed);               /* it wakes one, and another may wait */
 +	for (int i = 0; i < MAX_DECODERS && !d; i++)
 +		if (!decoders[i].ctx) {
 +			d = &decoders[i];
@@ -9971,11 +10017,11 @@ index 1b49e35..f34bde2 100644
 +			.wanted = d->wanted ? d->wanted : host_cond_new(),
 +			.done = d->done ? d->done : host_cond_new(),
 +		};
++		live_decoders += d->ctx != NULL;   /* until gx_video_close(), even if it fails below */
 +	}
 +	host_lock_release(lock);
 +	if (!d || !found || !d->ctx)
 +		return -1;
-+	live_decoders++;   /* until gx_video_close(), even if it fails below */
 +	if (size > 0) {
 +		d->ctx->extradata = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE);
 +		if (d->ctx->extradata) {
@@ -10144,7 +10190,7 @@ index 1b49e35..f34bde2 100644
  #if LIBAVUTIL_VERSION_MAJOR >= 58
  	out->key = !!(frame->flags & AV_FRAME_FLAG_KEY);
  #else
-@@ -253,65 +651,184 @@ long gx_video_receive(long handle, struct gx_video_frame *out)
+@@ -253,76 +686,185 @@ long gx_video_receive(long handle, struct gx_video_frame *out)
  	out->primaries = frame->color_primaries;
  	out->transfer = frame->color_trc;
  	out->space = frame->colorspace;
@@ -10273,19 +10319,9 @@ index 1b49e35..f34bde2 100644
 +			bend[0] = i < curve->num_pivots - 1 ? curve->pivots[i] / top : 2;
 +			for (int k = 0; k <= curve->poly_order[i] && k < 3; k++)
 +				bend[1 + k] = curve->poly_coef[i][k] * one;
-+		}
-+		if (curve->mapping_idc[0] != AV_DOVI_MAPPING_MMR)
-+			continue;
-+		if (curve->num_pivots > 2)
-+			complain("a Dolby Vision picture mixes its colours in several ways, the first is taken for all", AVERROR(ENOSYS));
-+		out->mixed[c] = 1;
-+		out->mixes[c][0][0] = curve->mmr_constant[0] * one;
-+		for (int order = 0; order < curve->mmr_order[0]; order++) {
-+			for (int k = 0; k < 7; k++)
-+				out->mixes[c][2 * order + (k > 2)][k > 2 ? k - 3 : k + 1] = curve->mmr_coef[0][order][k] * one;
  		}
 -		frame = d->plain;
- 	}
+-	}
 -	width = frame->width;
 -	height = frame->height;
 -	for (int row = 0; row < height; row++)
@@ -10300,6 +10336,21 @@ index 1b49e35..f34bde2 100644
 -				up[x] = uv[2 * x];
 -				vp[x] = uv[2 * x + 1];
 -			}
++		if (curve->mapping_idc[0] != AV_DOVI_MAPPING_MMR)
++			continue;
++		if (curve->num_pivots > 2)
++			complain("a Dolby Vision picture mixes its colours in several ways, the first is taken for all", AVERROR(ENOSYS));
++		out->mixed[c] = 1;
++		out->mixes[c][0][0] = curve->mmr_constant[0] * one;
++		for (int order = 0; order < curve->mmr_order[0]; order++) {
++			for (int k = 0; k < 7; k++)
++				out->mixes[c][2 * order + (k > 2)][k > 2 ? k - 3 : k + 1] = curve->mmr_coef[0][order][k] * one;
+ 		}
+-	} else if (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) {
+-		for (int row = 0; row < (height + 1) / 2; row++) {
+-			memcpy(u + row * u_stride, frame->data[1] + row * frame->linesize[1], (width + 1) / 2);
+-			memcpy(v + row * v_stride, frame->data[2] + row * frame->linesize[2], (width + 1) / 2);
++	}
 +	for (int row = 0; row < 3; row++) {
 +		out->offset[row] = av_q2d(colours->ycc_to_rgb_offset[row]);
 +		for (int column = 0; column < 3; column++) {
@@ -10307,10 +10358,8 @@ index 1b49e35..f34bde2 100644
 +			for (int k = 0; k < 3; k++)
 +				out->to_bt2020[3 * column + row] += from_eye[row][k] * av_q2d(colours->rgb_to_lms_matrix[3 * k + column]);
  		}
--	} else if (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) {
--		for (int row = 0; row < (height + 1) / 2; row++) {
--			memcpy(u + row * u_stride, frame->data[1] + row * frame->linesize[1], (width + 1) / 2);
--			memcpy(v + row * v_stride, frame->data[2] + row * frame->linesize[2], (width + 1) / 2);
+-	} else {
+-		complain("a picture is of a kind that is not handled", AVERROR(ENOSYS));
 +	}
 +	return 1;
 +}
@@ -10325,7 +10374,7 @@ index 1b49e35..f34bde2 100644
 +	long ret;
 +
 +	if (decoded_picture(d, &picture, &bits))
-+		return -1;
+ 		return -1;
 +	if (on_time && d->thread == WORKING) {
 +		host_lock_acquire(d->lock);
 +		if (on_time > 0) {
@@ -10334,27 +10383,36 @@ index 1b49e35..f34bde2 100644
 +			d->shown_pts = d->current->pts;
 +		} else {
 +			d->late++;
- 		}
--	} else {
--		complain("a picture is of a kind that is not handled", AVERROR(ENOSYS));
++		}
 +		host_lock_release(d->lock);
-+	}
+ 	}
+-	took = host_now_ns() - start;
+-	copy_ns += took;
+-	if (took > slowest_copy_ns)
+-		slowest_copy_ns = took;
+-	copied++;
+-	return 0;
 +	ret = picture_show(&picture, bits, dolby_vision(d->current, &dovi) ? &dovi : NULL, d->turned);
 +	count_copy(start);
 +	return ret;
-+}
-+
+ }
+ 
+-static void forget_pictures(struct decoder *d)
 +/* The picture last received, into three planes of the guest's: Y, U and V,
 + * the last two at half the size each way. */
 +long gx_video_copy(long handle, uint8_t *y, long y_stride, uint8_t *u, long u_stride,
 +		   uint8_t *v, long v_stride)
-+{
+ {
+-	while (d->count) {
+-		av_frame_free(&d->waiting[d->head]);
+-		d->head = (d->head + 1) % MAX_WAITING;
+-		d->count--;
 +	uint64_t start = host_now_ns();
 +	struct gx_picture picture;
 +	int bits;
 +
 +	if (decoded_picture(decoder_of(handle), &picture, &bits))
- 		return -1;
++		return -1;
 +	for (int row = 0; row < picture.height; row++)
 +		picture_row(y + row * y_stride, picture.y + (size_t)row * picture.y_stride, picture.width, 1, bits, row);
 +	for (int row = 0; row < (picture.height + 1) / 2; row++) {
@@ -10363,16 +10421,13 @@ index 1b49e35..f34bde2 100644
 +		picture_row(u + row * u_stride, picture.u + at, (picture.width + 1) / 2, picture.uv_step, bits, row);
 +		picture_row(v + row * v_stride, picture.v + at, (picture.width + 1) / 2, picture.uv_step, bits, row);
  	}
--	took = host_now_ns() - start;
--	copy_ns += took;
--	if (took > slowest_copy_ns)
--		slowest_copy_ns = took;
--	copied++;
+-	av_frame_free(&d->current);
 +	count_copy(start);
- 	return 0;
++	return 0;
  }
  
-@@ -331,6 +848,16 @@ void gx_video_flush(long handle)
+ void gx_video_flush(long handle)
+@@ -331,6 +873,16 @@ void gx_video_flush(long handle)
  
  	if (!d)
  		return;
@@ -10389,23 +10444,44 @@ index 1b49e35..f34bde2 100644
  	avcodec_flush_buffers(d->ctx);
  	forget_pictures(d);
  	d->drained = 0;
-@@ -342,9 +869,14 @@ void gx_video_close(long handle)
+@@ -338,16 +890,28 @@ void gx_video_flush(long handle)
  
- 	if (!d || !d->ctx)
+ void gx_video_close(long handle)
+ {
+-	struct decoder *d = handle >= 0 && handle < MAX_DECODERS ? &decoders[handle] : NULL;
++	struct decoder *d = decoder_of(handle);
+ 
+-	if (!d || !d->ctx)
++	if (!d)
  		return;
-+	if (d->thread)
-+		end_work(d);
+-	forget_pictures(d);
+-	av_frame_free(&d->plain);
+-	av_packet_free(&d->packet);
+-	avcodec_free_context(&d->ctx);
+-	live_decoders--;
+-	say_decoders("closed", handle);
 +#ifdef __SWITCH2__
 +	if (d->nx2)
 +		nx2_video_close(d->nx2);
 +#endif
- 	forget_pictures(d);
- 	av_frame_free(&d->plain);
--	av_packet_free(&d->packet);
- 	avcodec_free_context(&d->ctx);
- 	live_decoders--;
- 	say_decoders("closed", handle);
-@@ -357,8 +889,10 @@ void *video_symbol(const char *name)
++	if (!d->thread) {
++		free_decoder(d);
++		return;
++	}
++	/* FFmpeg first ends the pictures it has begun, in 4K a quarter of a
++	 * second. The app's main thread waits for this function, so the
++	 * decoder's own thread does that. */
++	host_lock_acquire(lock);
++	host_lock_acquire(d->lock);
++	forget_packets(d);
++	d->thread = LEAVING;
++	host_cond_signal(d->wanted);
++	host_lock_release(d->lock);
++	host_lock_release(lock);
+ }
+ 
+ void *video_symbol(const char *name)
+@@ -357,8 +921,10 @@ void *video_symbol(const char *name)
  		void *fn;
  	} ours[] = {
  		{ "gx_video_available", gx_video_available }, { "gx_video_open", gx_video_open },
