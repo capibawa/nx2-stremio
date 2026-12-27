@@ -42,13 +42,14 @@ The steps run in three containers, which have all tools and packages in the vers
 
 ## Test
 
-Run `make test` after any change. It takes about 12 minutes and needs 8 GB of free memory. To run some of the tests only, name them: `make test only="walks first"`.
+Run `make test` after any change. It takes about 15 minutes and needs 8 GB of free memory. To run some of the tests only, name them: `make test only="walks first"`.
 
 | Test | What it tests |
 | --- | --- |
 | `walks` | The whole app, using the button presses in `test/presses/` |
 | `first` | The first start, and how it handles errors |
 | `decoder` | The video decoders |
+| `hevc` | HEVC pictures against FFmpeg's checksums, with the official test streams (81 MB, downloaded once) |
 | `pace` | When each picture of a film is shown |
 | `update` | Updates, including a power cut at every step |
 | `start` | The start screen |
