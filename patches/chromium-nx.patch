@@ -6105,7 +6105,7 @@ index f4c6472..f98a7df 100644
  	if (to_launcher && (appletGetAppletType() == AppletType_Application ||
  			    appletGetAppletType() == AppletType_SystemApplication) &&
 diff --git a/gx/host_posix.c b/gx/host_posix.c
-index dc33c00..027acd3 100644
+index dc33c00..0af783d 100644
 --- a/gx/host_posix.c
 +++ b/gx/host_posix.c
 @@ -1,3 +1,4 @@
@@ -6460,9 +6460,7 @@ index dc33c00..027acd3 100644
 +static sem_t in_flight;
 +
 +static void *pretend_screen(void *arg)
- {
--	static int count;
--	const char *dir = getenv("GX_FRAMES");
++{
 +	for (unsigned i = 0;; i = (i + 1) % 16) {
 +		while (sem_wait(&in_flight)) {}
 +		struct timespec at = { flights[i].at / 1000000000, flights[i].at % 1000000000 };
@@ -6474,7 +6472,9 @@ index dc33c00..027acd3 100644
 +}
 +
 +static void pretend_present(void)
-+{
+ {
+-	static int count;
+-	const char *dir = getenv("GX_FRAMES");
 +	const double SLOWEST = 1e9 / 36;
 +	static double beat;
 +	static uint64_t last;
@@ -6549,7 +6549,7 @@ index dc33c00..027acd3 100644
 +			last = realloc(last, (size_t)width * height * 4);
 +			top = 0;
 +			bottom = height;
- 		}
++		}
 +		if (!last)
 +			return 0;
 +		for (int y = 0; y < height; y++) {
@@ -6558,7 +6558,7 @@ index dc33c00..027acd3 100644
 +			else if (memcmp(last + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4))
 +				host_log("gx: fault: row %d of picture %d changed, but only %d to %d were said to\n",
 +					 y, count, top, bottom);
-+		}
+ 		}
 +		last_width = width;
 +		last_height = height;
  	}
@@ -6721,7 +6721,7 @@ index dc33c00..027acd3 100644
  }
  
  /* GX_RAMFS_WATCH=1: every 5 s, the files of the kernel's memory filesystem
-@@ -1255,12 +1500,44 @@ static void *ramfs_watch(void *arg)
+@@ -1255,12 +1500,95 @@ static void *ramfs_watch(void *arg)
  	return NULL;
  }
  
@@ -6756,6 +6756,57 @@ index dc33c00..027acd3 100644
 +	gx_trace = !gx_trace;
 +}
 +
++/* The kernel's timers, on one thread as on the console (nro/source/nx_host.c). LKL's own start a
++ * thread each time one is due, and qemu keeps some memory for each: too much for a long run. */
++static struct {
++	pthread_mutex_t lock;
++	pthread_cond_t changed;
++	void (*due)(void);
++	uint64_t at;   /* ns, or 0 */
++} timer = { .lock = PTHREAD_MUTEX_INITIALIZER };
++
++static void *timer_thread(void *arg)
++{
++	pthread_mutex_lock(&timer.lock);
++	for (;;) {
++		struct timespec at = { timer.at / 1000000000, timer.at % 1000000000 };
++
++		if (!timer.at) {
++			pthread_cond_wait(&timer.changed, &timer.lock);
++		} else if (host_now_ns() < timer.at) {
++			pthread_cond_timedwait(&timer.changed, &timer.lock, &at);
++		} else {
++			timer.at = 0;
++			pthread_mutex_unlock(&timer.lock);
++			timer.due();
++			pthread_mutex_lock(&timer.lock);
++		}
++	}
++	return arg;
++}
++
++static void *timer_new(void (*due)(void))
++{
++	pthread_condattr_t clock;
++	pthread_t thread;
++
++	pthread_condattr_init(&clock);
++	pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
++	pthread_cond_init(&timer.changed, &clock);
++	timer.due = due;
++	return pthread_create(&thread, NULL, timer_thread, NULL) ? NULL : &timer;
++}
++
++static int timer_set(void *t, unsigned long ns)
++{
++	(void)t;
++	pthread_mutex_lock(&timer.lock);
++	timer.at = host_now_ns() + ns;
++	pthread_cond_signal(&timer.changed);
++	pthread_mutex_unlock(&timer.lock);
++	return 0;
++}
++
  int main(int argc, char **argv)
  {
  	static char *guest_env[32] = {
@@ -6767,7 +6818,7 @@ index dc33c00..027acd3 100644
  	struct sigaction sa = { 0 };
  	struct stat root;
  	int disk_id = -1, profile_id = -1;
-@@ -1283,8 +1560,16 @@ int main(int argc, char **argv)
+@@ -1283,8 +1611,16 @@ int main(int argc, char **argv)
  			if (sscanf(argv[++arg], "%d,%d,%d,%d", &l, &t, &r, &b) == 4)
  				wl_address_bar(l, t, r, b);
  		}
@@ -6786,7 +6837,16 @@ index dc33c00..027acd3 100644
  		else if (!strcmp(argv[arg], "-c") && arg + 1 < argc)
  			cpu_count = atoi(argv[++arg]);
  		else if (!strcmp(argv[arg], "-o") && arg + 1 < argc)
-@@ -1350,7 +1635,7 @@ int main(int argc, char **argv)
+@@ -1318,6 +1654,8 @@ int main(int argc, char **argv)
+ 		if (profile_id < 0)
+ 			fprintf(stderr, "gx: cannot use %s as a disk: nothing will be kept\n", profile_path);
+ 	}
++	lkl_host_ops.timer_alloc = timer_new;
++	lkl_host_ops.timer_set_oneshot = timer_set;
+ 	if (!ret)
+ 		ret = lkl_start_kernel(getenv("GX_KERNEL_ARGS") ? getenv("GX_KERNEL_ARGS") : "mem=512M loglevel=0");
+ 	if (ret) {
+@@ -1350,7 +1688,7 @@ int main(int argc, char **argv)
  	if (disk_id >= 0) {
  		char mnt[64];
  
@@ -6795,7 +6855,7 @@ index dc33c00..027acd3 100644
  		if (!ret && profile_id >= 0) {
  			/* Before the root is the root: its /root is where the
  			 * profile goes, and the device's name cannot be made on a
-@@ -1364,11 +1649,13 @@ int main(int argc, char **argv)
+@@ -1364,11 +1702,13 @@ int main(int argc, char **argv)
  			if (!err)
  				err = lkl_sys_mknod(node, LKL_S_IFBLK | 0600, dev);
  			if (!err)
@@ -6810,7 +6870,7 @@ index dc33c00..027acd3 100644
  		}
  		if (!ret)
  			ret = lkl_sys_chroot(mnt);
-@@ -1391,7 +1678,7 @@ int main(int argc, char **argv)
+@@ -1391,7 +1731,7 @@ int main(int argc, char **argv)
  	for (int i = 0; i < 3; i++)
  		lkl_sys_open("/tmp/.stdio", LKL_O_RDWR | LKL_O_CREAT, 0644);
  
@@ -6819,7 +6879,7 @@ index dc33c00..027acd3 100644
  		fprintf(stderr, "gx: cannot reserve the guest address space\n");
  		return 1;
  	}
-@@ -1415,6 +1702,13 @@ int main(int argc, char **argv)
+@@ -1415,6 +1755,13 @@ int main(int argc, char **argv)
  	sigaction(SIGILL, &sa, NULL);
  	sigaction(SIGTRAP, &sa, NULL);
  
