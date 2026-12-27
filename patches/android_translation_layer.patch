@@ -2718,10 +2718,10 @@ index 915bb93..2fc8d75 100644
  	return _INTPTR(stub_node);
 diff --git a/src/api-impl-jni/graphics/painting.c b/src/api-impl-jni/graphics/painting.c
 new file mode 100644
-index 0000000..f2b84cb
+index 0000000..b1a8471
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.c
-@@ -0,0 +1,832 @@
+@@ -0,0 +1,1026 @@
 +/*
 + * GTK's cairo renderer copies every picture out of its texture each time it is
 + * drawn. Here a texture keeps a cairo surface over its own pixels. GTK has no
@@ -2905,8 +2905,8 @@ index 0000000..f2b84cb
 +	entry->used = ++painted_clock;
 +}
 +
-+/* the picture in the size of the screen, if it is drawn there for the second time */
-+static gboolean set_fitted_source(cairo_t *cr, struct kept_surface *kept, cairo_pattern_t *pattern, const graphene_rect_t *bounds)
++/* the picture in the size of the screen, if it is drawn there for the second time, or at once */
++static gboolean set_fitted_source(cairo_t *cr, struct kept_surface *kept, cairo_pattern_t *pattern, const graphene_rect_t *bounds, gboolean at_once)
 +{
 +	struct place place;
 +	cairo_matrix_t to_pixels;
@@ -2921,7 +2921,7 @@ index 0000000..f2b84cb
 +	for (int i = 0; i < G_N_ELEMENTS(painted) && !found; i++)
 +		if (painted[i].picture == kept && !memcmp(&painted[i].place, &place, sizeof(place)))
 +			found = &painted[i];
-+	if (!found && !memcmp(&kept->last, &place, sizeof(place))
++	if (!found && (at_once || !memcmp(&kept->last, &place, sizeof(place)))
 +	    && (found = new_painted(CAIRO_FORMAT_ARGB32, ceil(place.x + place.width * place.scale_x), ceil(place.y + place.height * place.scale_y)))) {
 +		found->picture = kept;
 +		found->place = place;
@@ -2946,7 +2946,7 @@ index 0000000..f2b84cb
 +	return gdk_texture_get_width(texture) <= CAIRO_MAX_SIZE && gdk_texture_get_height(texture) <= CAIRO_MAX_SIZE && gsk_texture_node_get_snap(node) == GSK_RECT_SNAP_NONE && data->color_state == gdk_color_state_get_srgb();
 +}
 +
-+static struct kept_surface *set_texture_source(GskRenderNode *node, cairo_t *cr)
++static struct kept_surface *set_texture_source(GskRenderNode *node, cairo_t *cr, gboolean at_once)
 +{
 +	GdkTexture *texture = gsk_texture_node_get_texture(node);
 +	int width = gdk_texture_get_width(texture), height = gdk_texture_get_height(texture);
@@ -2969,7 +2969,7 @@ index 0000000..f2b84cb
 +	cairo_device_to_user_distance(cr, &zero, &sy);
 +	if (fabs(sx) <= 2 && fabs(sy) <= 2)
 +		cairo_pattern_set_filter(pattern, CAIRO_FILTER_BILINEAR);
-+	if (!set_fitted_source(cr, kept, pattern, &bounds))
++	if (!set_fitted_source(cr, kept, pattern, &bounds, at_once))
 +		cairo_set_source(cr, pattern);
 +	cairo_pattern_destroy(pattern);
 +	return kept;
@@ -2984,7 +2984,7 @@ index 0000000..f2b84cb
 +		return;
 +	}
 +	gsk_render_node_get_bounds(node, &bounds);
-+	if (set_texture_source(node, cr)->opaque)
++	if (set_texture_source(node, cr, FALSE)->opaque)
 +		cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE); /* a copy: a third of the work of blending */
 +	cairo_rectangle(cr, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
 +	cairo_fill(cr);
@@ -3127,7 +3127,7 @@ index 0000000..f2b84cb
 +		gdk_cairo_set_source_rgba(cr, gsk_color_node_get_color(node));
 +		cairo_fill(cr);
 +	} else if (type == GSK_TEXTURE_NODE && graphene_rect_equal(&bounds, &clip->bounds) && texture_known(node, data)) {
-+		if (set_texture_source(node, cr)->opaque)
++		if (set_texture_source(node, cr, FALSE)->opaque)
 +			cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
 +		cairo_fill(cr);
 +	} else {
@@ -3138,24 +3138,30 @@ index 0000000..f2b84cb
 +}
 +
 +/* to whole pixels, as Android does it */
-+static void draw_clip(GskRenderNode *node, cairo_t *cr, struct cairo_data *data)
++static gboolean clip_as_node(GskRenderNode *node, cairo_t *cr)
 +{
 +	const graphene_rect_t *clip = gsk_clip_node_get_clip(node);
 +	double x1 = clip->origin.x, y1 = clip->origin.y, x2 = x1 + clip->size.width, y2 = y1 + clip->size.height;
 +	cairo_matrix_t matrix;
 +
 +	cairo_get_matrix(cr, &matrix);
-+	if (gsk_clip_node_get_snap(node) != GSK_RECT_SNAP_NONE || matrix.xy != 0 || matrix.yx != 0) {
-+		gtk_draw_clip(node, cr, data);
-+		return;
-+	}
++	if (gsk_clip_node_get_snap(node) != GSK_RECT_SNAP_NONE || matrix.xy != 0 || matrix.yx != 0)
++		return FALSE;
 +	cairo_matrix_transform_point(&matrix, &x1, &y1);
 +	cairo_matrix_transform_point(&matrix, &x2, &y2);
 +	cairo_identity_matrix(cr);
 +	cairo_rectangle(cr, round(x1), round(y1), round(x2) - round(x1), round(y2) - round(y1));
 +	cairo_clip(cr);
 +	cairo_set_matrix(cr, &matrix);
-+	draw_node(gsk_clip_node_get_child(node), cr, data);
++	return TRUE;
++}
++
++static void draw_clip(GskRenderNode *node, cairo_t *cr, struct cairo_data *data)
++{
++	if (clip_as_node(node, cr))
++		draw_node(gsk_clip_node_get_child(node), cr, data);
++	else
++		gtk_draw_clip(node, cr, data);
 +}
 +
 +static void draw_rounded_clip(GskRenderNode *node, cairo_t *cr, struct cairo_data *data)
@@ -3269,6 +3275,28 @@ index 0000000..f2b84cb
 +	return !is_alpha_mask(a) && !is_alpha_mask(b);
 +}
 +
++/* half transparent pictures inside */
++static gboolean fades(GskRenderNode *node)
++{
++	switch (gsk_render_node_get_node_type(node)) {
++		case GSK_MASK_NODE:
++			return fades(gsk_mask_node_get_source(node));
++		case GSK_CLIP_NODE:
++			return fades(gsk_clip_node_get_child(node));
++		case GSK_TRANSFORM_NODE:
++			return fades(gsk_transform_node_get_child(node));
++		case GSK_CONTAINER_NODE:
++			for (guint i = 0; i < gsk_container_node_get_n_children(node); i++)
++				if (fades(gsk_container_node_get_child(node, i)))
++					return TRUE;
++			return FALSE;
++		case GSK_OPACITY_NODE:
++			return gsk_render_node_get_node_type(gsk_opacity_node_get_child(node)) == GSK_TEXTURE_NODE;
++		default:
++			return FALSE;
++	}
++}
++
 +/* The masked pictures drawn last: what comes a second time at its place is kept from then on. */
 +static struct seen {
 +	GskRenderNode *node;
@@ -3279,6 +3307,8 @@ index 0000000..f2b84cb
 +/* with the lock held */
 +static gboolean seen_before(GskRenderNode *node, const struct place *place, gboolean masks_only)
 +{
++	if (masks_only && fades(node))
++		return TRUE; /* it comes again with the next frame */
 +	for (int i = 0; i < G_N_ELEMENTS(seen); i++)
 +		if (seen[i].node && !memcmp(&seen[i].place, place, sizeof(*place)) && (masks_only ? same_masks : same_drawing)(seen[i].node, node))
 +			return TRUE;
@@ -3286,7 +3316,7 @@ index 0000000..f2b84cb
 +}
 +
 +static void draw_masked(GskRenderNode *node, cairo_t *cr, struct cairo_data *data);
-+static void draw_masks(GskRenderNode *node, cairo_t *cr, struct cairo_data *data);
++static void keep_masks(GskRenderNode *node, cairo_surface_t *left, const cairo_matrix_t *to_pixels, struct cairo_data *data);
 +
 +/* the node, or its masks, as painted once before; NULL if it was never seen */
 +static cairo_pattern_t *painted_mask_node(GskRenderNode *node, const struct place *place, const cairo_matrix_t *to_pixels, gboolean masks_only, struct cairo_data *data)
@@ -3313,10 +3343,13 @@ index 0000000..f2b84cb
 +	g_rec_mutex_unlock(&surface_lock);
 +	if (!surface)
 +		return NULL;
-+	if (fresh) { /* without the lock, which pictures inside take */
++	/* without the lock, which pictures inside take */
++	if (fresh && masks_only) {
++		keep_masks(node, surface, to_pixels, data);
++	} else if (fresh) {
 +		cairo_t *cr = cairo_create(surface);
 +		cairo_set_matrix(cr, to_pixels);
-+		(masks_only ? draw_masks : draw_masked)(node, cr, data);
++		draw_masked(node, cr, data);
 +		cairo_destroy(cr);
 +	}
 +	cairo_pattern_t *pattern = cairo_pattern_create_for_surface(surface);
@@ -3347,18 +3380,33 @@ index 0000000..f2b84cb
 +	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 +}
 +
-+/* into an empty group: what the masks leave over of anything */
-+static void draw_masks(GskRenderNode *node, cairo_t *cr, struct cairo_data *data)
++/* What the masks leave over of anything. Pixman has no fast way from one surface of opacities to another. */
++static void keep_masks(GskRenderNode *node, cairo_surface_t *left, const cairo_matrix_t *to_pixels, struct cairo_data *data)
 +{
-+	cairo_paint(cr);
++	int width = cairo_image_surface_get_width(left), height = cairo_image_surface_get_height(left);
++	int stride = cairo_image_surface_get_stride(left);
++	guint8 *pixels = cairo_image_surface_get_data(left);
++
++	memset(pixels, 0xFF, (gsize)stride * height);
 +	for (; is_alpha_mask(node); node = gsk_mask_node_get_source(node)) {
-+		cairo_push_group_with_content(cr, CAIRO_CONTENT_ALPHA);
++		guint32 flip = gsk_mask_node_get_mask_mode(node) == GSK_MASK_MODE_ALPHA ? 0 : 0xFF;
++		cairo_surface_t *mask = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
++		cairo_t *cr = cairo_create(mask);
++		cairo_set_matrix(cr, to_pixels);
 +		draw_node(gsk_mask_node_get_mask(node), cr, data);
-+		cairo_pop_group_to_source(cr);
-+		cairo_set_operator(cr, gsk_mask_node_get_mask_mode(node) == GSK_MASK_MODE_ALPHA ? CAIRO_OPERATOR_DEST_IN : CAIRO_OPERATOR_DEST_OUT);
-+		cairo_paint(cr);
-+		cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++		cairo_destroy(cr);
++		cairo_surface_flush(mask);
++		for (int y = 0; y < height; y++) {
++			const guint32 *from = (const guint32 *)(cairo_image_surface_get_data(mask) + (gsize)y * cairo_image_surface_get_stride(mask));
++			guint8 *to = pixels + (gsize)y * stride;
++			for (int x = 0; x < width; x++) {
++				guint16 product = to[x] * (guint8)((from[x] >> 24) ^ flip) + 0x80;
++				to[x] = (product + (product >> 8)) >> 8; /* as pixman rounds */
++			}
++		}
++		cairo_surface_destroy(mask);
 +	}
++	cairo_surface_mark_dirty(left);
 +}
 +
 +/* what is inside all the masks */
@@ -3374,6 +3422,142 @@ index 0000000..f2b84cb
 +	if (clip_to_pixels(source, cr))
 +		draw_unmasked(source, cr, data);
 +	cairo_restore(cr);
++}
++
++/* a picture in the size of the screen: its pixel (x, y) belongs to the target's (0, 0) */
++struct layer {
++	cairo_pattern_t *pattern;
++	const guint8 *pixels;
++	int stride, x, y, width, height;
++};
++
++/* FALSE if its pixels are not the target's */
++static gboolean find_layer(cairo_t *cr, cairo_pattern_t *pattern, struct layer *layer)
++{
++	cairo_matrix_t to_user, matrix;
++	cairo_surface_t *surface;
++	double x, y;
++
++	cairo_get_matrix(cr, &to_user);
++	cairo_surface_get_device_offset(cairo_get_group_target(cr), &x, &y);
++	cairo_pattern_get_matrix(pattern, &matrix);
++	cairo_pattern_get_surface(pattern, &surface);
++	if (cairo_matrix_invert(&to_user) != CAIRO_STATUS_SUCCESS)
++		return FALSE;
++	cairo_matrix_multiply(&matrix, &to_user, &matrix);
++	x = matrix.x0 - x, y = matrix.y0 - y;
++	if (fabs(matrix.xx - 1) > 1e-6 || fabs(matrix.yy - 1) > 1e-6 || matrix.xy != 0 || matrix.yx != 0 || fabs(x - round(x)) > 1. / 128 || fabs(y - round(y)) > 1. / 128)
++		return FALSE;
++	*layer = (struct layer){ pattern, cairo_image_surface_get_data(surface), cairo_image_surface_get_stride(surface), round(x), round(y),
++	                         cairo_image_surface_get_width(surface), cairo_image_surface_get_height(surface) };
++	return TRUE;
++}
++
++/* a product of two channels, as pixman rounds it */
++static inline guint8 by_255(guint16 product)
++{
++	product += 0x80;
++	return (product + (product >> 8)) >> 8;
++}
++
++/* both pictures are opaque, and the weights together at most 255 */
++static void fade_row(guint8 *restrict to, const guint8 *restrict masks, const guint8 *restrict below, const guint8 *restrict above, guint8 weight_below, guint8 weight_above, int n)
++{
++	enum { PART = 256 }; /* small loops over single bytes are what compilers turn into vector instructions */
++	guint8 weight = weight_below + weight_above;
++
++	for (int done = 0; done < n; done += PART) {
++		int pixels = MIN(PART, n - done);
++		guint32 shown[PART], covered[PART];
++		guint8 *shown_bytes = (guint8 *)shown, *covered_bytes = (guint8 *)covered;
++		for (int i = 0; i < pixels; i++) {
++			shown[i] = masks[done + i] * 0x01010101u;
++			covered[i] = by_255(masks[done + i] * weight) * 0x01010101u;
++		}
++		for (int i = 0; i < pixels * 4; i++) {
++			int at = done * 4 + i;
++			guint8 color = by_255(below[at] * weight_below + above[at] * weight_above);
++			to[at] = by_255(color * shown_bytes[i]) + by_255(to[at] * (guint8)~covered_bytes[i]);
++		}
++	}
++}
++
++/* One picture that fades into another behind masks, in one go over the pixels: the home page's background, while the rows move too.
++ * FALSE for anything else. */
++static gboolean draw_fade(GskRenderNode *node, cairo_t *cr, cairo_pattern_t *masks, struct cairo_data *data)
++{
++	cairo_surface_t *target = cairo_get_group_target(cr);
++	struct layer mask, layers[2];
++	guint32 weights[2] = { 0, 0 };
++	graphene_rect_t bounds, other_bounds;
++	guint n = 0;
++	gboolean fits;
++
++	while (is_alpha_mask(node)) {
++		node = gsk_mask_node_get_source(node);
++		if (is_alpha_mask(node) && !clip_to_pixels(node, cr))
++			return TRUE;
++	}
++	while (gsk_render_node_get_node_type(node) == GSK_CLIP_NODE) {
++		if (!clip_as_node(node, cr))
++			return FALSE;
++		node = gsk_clip_node_get_child(node);
++	}
++	if (cairo_surface_get_type(target) != CAIRO_SURFACE_TYPE_IMAGE || cairo_image_surface_get_format(target) != CAIRO_FORMAT_ARGB32
++	    || gsk_render_node_get_node_type(node) != GSK_CONTAINER_NODE || gsk_container_node_get_n_children(node) != 2 || !find_layer(cr, masks, &mask))
++		return FALSE;
++	gsk_render_node_get_bounds(gsk_container_node_get_child(node, 0), &bounds);
++	gsk_render_node_get_bounds(gsk_container_node_get_child(node, 1), &other_bounds);
++	if (!graphene_rect_equal(&bounds, &other_bounds))
++		return FALSE;
++	cairo_rectangle(cr, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
++	cairo_clip(cr); /* not to whole pixels: then it is no list of rectangles any more */
++	for (fits = TRUE; fits && n < 2;) {
++		GskRenderNode *child = gsk_container_node_get_child(node, n);
++		double opacity = 1;
++		if (gsk_render_node_get_node_type(child) == GSK_OPACITY_NODE) {
++			opacity = gsk_opacity_node_get_opacity(child);
++			child = gsk_opacity_node_get_child(child);
++		}
++		if (gsk_render_node_get_node_type(child) != GSK_TEXTURE_NODE || !texture_known(child, data))
++			break;
++		fits = set_texture_source(child, cr, TRUE)->opaque && find_layer(cr, cairo_get_source(cr), &layers[n]);
++		cairo_pattern_reference(cairo_get_source(cr));
++		layers[n].pattern = cairo_get_source(cr);
++		weights[n++] = round(opacity * 0xFF);
++	}
++	weights[0] = by_255(weights[0] * (0xFF - weights[1])); /* what is above covers it */
++
++	double left, top;
++	cairo_surface_get_device_offset(target, &left, &top);
++	cairo_save(cr);
++	cairo_identity_matrix(cr);
++	cairo_rectangle_list_t *parts = cairo_copy_clip_rectangle_list(cr);
++	cairo_restore(cr);
++	fits = fits && n == 2 && parts->status == CAIRO_STATUS_SUCCESS;
++	for (int i = 0; fits && i < parts->num_rectangles; i++) {
++		cairo_rectangle_t *part = &parts->rectangles[i];
++		part->x += left, part->y += top;
++		struct layer *all[] = { &mask, &layers[0], &layers[1] };
++		fits = part->x == floor(part->x) && part->y == floor(part->y) && part->width == floor(part->width) && part->height == floor(part->height);
++		for (int j = 0; j < G_N_ELEMENTS(all); j++)
++			fits = fits && part->x + all[j]->x >= 0 && part->y + all[j]->y >= 0 && part->x + part->width + all[j]->x <= all[j]->width && part->y + part->height + all[j]->y <= all[j]->height;
++	}
++	if (fits) {
++		cairo_surface_flush(target);
++		for (int i = 0; i < parts->num_rectangles; i++) {
++			int x = parts->rectangles[i].x, y = parts->rectangles[i].y;
++			for (int end = y + parts->rectangles[i].height; y < end; y++)
++				fade_row(cairo_image_surface_get_data(target) + (gsize)y * cairo_image_surface_get_stride(target) + x * 4, mask.pixels + (gsize)(y + mask.y) * mask.stride + x + mask.x,
++				         layers[0].pixels + (gsize)(y + layers[0].y) * layers[0].stride + (x + layers[0].x) * 4,
++				         layers[1].pixels + (gsize)(y + layers[1].y) * layers[1].stride + (x + layers[1].x) * 4, weights[0], weights[1], parts->rectangles[i].width);
++		}
++		cairo_surface_mark_dirty(target);
++	}
++	cairo_rectangle_list_destroy(parts);
++	while (n)
++		cairo_pattern_destroy(layers[--n].pattern);
++	return fits;
 +}
 +
 +/* GTK inverts a mask with several calls for each pixel, and gives each of two
@@ -3412,6 +3596,15 @@ index 0000000..f2b84cb
 +		cairo_pattern_destroy(whole);
 +		return;
 +	}
++	if (masks) {
++		cairo_save(cr);
++		gboolean drawn = draw_fade(node, cr, masks, data);
++		cairo_restore(cr);
++		if (drawn) {
++			cairo_pattern_destroy(masks);
++			return;
++		}
++	}
 +	cairo_push_group(cr);
 +	if (masks)
 +		draw_unmasked(node, cr, data);
@@ -3435,7 +3628,8 @@ index 0000000..f2b84cb
 +	graphene_rect_t bounds;
 +
 +	if (type == GSK_TEXTURE_NODE && texture_known(child, data)) {
-+		set_texture_source(child, cr);
++		/* Pixman has no fast way to enlarge something half transparent: in two steps even once is cheaper. */
++		set_texture_source(child, cr, TRUE);
 +	} else if (type == GSK_COLOR_NODE && data->color_state == gdk_color_state_get_srgb()) {
 +		const GdkRGBA *color = gsk_color_node_get_color(child);
 +		cairo_set_source_rgba(cr, color->red, color->green, color->blue, color->alpha);
@@ -3481,7 +3675,7 @@ index 0000000..f2b84cb
 +		gsk_render_node_get_bounds(child, &bounds);
 +		cairo_rectangle(cr, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
 +		cairo_clip(cr);
-+		set_texture_source(child, cr);
++		set_texture_source(child, cr, FALSE);
 +		shape = cairo_pattern_reference(cairo_get_source(cr));
 +	} else {
 +		if (!clip_to_pixels(node, cr))
