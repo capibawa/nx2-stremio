@@ -6092,7 +6092,7 @@ index f4c6472..0193742 100644
  	if (to_launcher && (appletGetAppletType() == AppletType_Application ||
  			    appletGetAppletType() == AppletType_SystemApplication) &&
 diff --git a/gx/host_posix.c b/gx/host_posix.c
-index dc33c00..2d5660f 100644
+index dc33c00..027acd3 100644
 --- a/gx/host_posix.c
 +++ b/gx/host_posix.c
 @@ -1,3 +1,4 @@
@@ -6422,7 +6422,14 @@ index dc33c00..2d5660f 100644
  	if (strncmp(name, "egl", 3) && strncmp(name, "gl", 2))
  		return NULL;
  	pthread_once(&gl_once, gl_open);
-@@ -806,40 +912,127 @@ int host_ask_text(char *text, size_t room)
+@@ -800,46 +906,134 @@ int host_ask_text(char *text, size_t room)
+ 	const char *answer = getenv("GX_TEXT");
+ 
+ 	fprintf(stderr, "gx: keyboard asked to edit \"%s\"\n", text);
++	sleep(1);   /* nothing is drawn meanwhile, as on the console */
+ 	if (!answer)
+ 		return 0;
+ 	snprintf(text, room, "%s", answer);
  	return 1;
  }
  
@@ -6571,7 +6578,7 @@ index dc33c00..2d5660f 100644
   */
  int host_input(struct cdp_input *in)
  {
-@@ -890,22 +1083,28 @@ int host_input(struct cdp_input *in)
+@@ -890,22 +1084,28 @@ int host_input(struct cdp_input *in)
  	queued = next = 0;
  	memset(queue, 0, sizeof(queue));
  	if (sscanf(action, "tap %d %d", &x1, &y1) == 2) {
@@ -6607,7 +6614,7 @@ index dc33c00..2d5660f 100644
  	} else if (!strcmp(action, "activate")) {
  		queue[queued++].type = CDP_ACTIVATE;
  	} else if (!strcmp(action, "enter")) {
-@@ -928,6 +1127,17 @@ int host_input(struct cdp_input *in)
+@@ -928,6 +1128,17 @@ int host_input(struct cdp_input *in)
  
  /* ---------- crash report ---------- */
  
@@ -6625,7 +6632,7 @@ index dc33c00..2d5660f 100644
  static void put_hex(const char *label, uint64_t v)
  {
  	char buf[64];
-@@ -940,7 +1150,26 @@ static void put_hex(const char *label, uint64_t v)
+@@ -940,7 +1151,26 @@ static void put_hex(const char *label, uint64_t v)
  	for (int shift = 60; shift >= 0; shift -= 4)
  		buf[n++] = "0123456789abcdef"[(v >> shift) & 15];
  	buf[n++] = '\n';
@@ -6653,7 +6660,7 @@ index dc33c00..2d5660f 100644
  }
  
  /* Runs on a guest thread pointer: nothing here may touch host TLS. */
-@@ -973,14 +1202,28 @@ static void on_fault(int sig, siginfo_t *info, void *uctx)
+@@ -973,14 +1203,28 @@ static void on_fault(int sig, siginfo_t *info, void *uctx)
  		put_hex(kind == 2 ? "  image   " : "  arena   ", base);
  		put_hex("  offset  ", pc - base);
  	} else {
@@ -6684,7 +6691,7 @@ index dc33c00..2d5660f 100644
  	if (kind && export_spec) {
  		/* The guest died in its own code, so the kernel is in order:
  		 * back on this thread's host thread pointer, what the guest
-@@ -995,7 +1238,7 @@ static void on_fault(int sig, siginfo_t *info, void *uctx)
+@@ -995,7 +1239,7 @@ static void on_fault(int sig, siginfo_t *info, void *uctx)
  		__asm__ volatile("msr tpidr_el0, %0" : : "r"(self->host_tp));
  		export_file();
  	}
@@ -6693,7 +6700,7 @@ index dc33c00..2d5660f 100644
  }
  
  /* ---------- sysroot import ---------- */
-@@ -1134,6 +1377,7 @@ static void populate_root(void)
+@@ -1134,6 +1378,7 @@ static void populate_root(void)
  	lkl_sys_mkdir("/dev/shm", 01777);
  	for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
  		lkl_sys_mknod(nodes[i].path, LKL_S_IFCHR | 0666, 1 << 8 | nodes[i].minor);
@@ -6701,7 +6708,7 @@ index dc33c00..2d5660f 100644
  }
  
  /* GX_RAMFS_WATCH=1: every 5 s, the files of the kernel's memory filesystem
-@@ -1255,12 +1499,44 @@ static void *ramfs_watch(void *arg)
+@@ -1255,12 +1500,44 @@ static void *ramfs_watch(void *arg)
  	return NULL;
  }
  
@@ -6747,7 +6754,7 @@ index dc33c00..2d5660f 100644
  	struct sigaction sa = { 0 };
  	struct stat root;
  	int disk_id = -1, profile_id = -1;
-@@ -1283,8 +1559,16 @@ int main(int argc, char **argv)
+@@ -1283,8 +1560,16 @@ int main(int argc, char **argv)
  			if (sscanf(argv[++arg], "%d,%d,%d,%d", &l, &t, &r, &b) == 4)
  				wl_address_bar(l, t, r, b);
  		}
@@ -6766,7 +6773,7 @@ index dc33c00..2d5660f 100644
  		else if (!strcmp(argv[arg], "-c") && arg + 1 < argc)
  			cpu_count = atoi(argv[++arg]);
  		else if (!strcmp(argv[arg], "-o") && arg + 1 < argc)
-@@ -1350,7 +1634,7 @@ int main(int argc, char **argv)
+@@ -1350,7 +1635,7 @@ int main(int argc, char **argv)
  	if (disk_id >= 0) {
  		char mnt[64];
  
@@ -6775,7 +6782,7 @@ index dc33c00..2d5660f 100644
  		if (!ret && profile_id >= 0) {
  			/* Before the root is the root: its /root is where the
  			 * profile goes, and the device's name cannot be made on a
-@@ -1364,11 +1648,13 @@ int main(int argc, char **argv)
+@@ -1364,11 +1649,13 @@ int main(int argc, char **argv)
  			if (!err)
  				err = lkl_sys_mknod(node, LKL_S_IFBLK | 0600, dev);
  			if (!err)
@@ -6790,7 +6797,7 @@ index dc33c00..2d5660f 100644
  		}
  		if (!ret)
  			ret = lkl_sys_chroot(mnt);
-@@ -1391,7 +1677,7 @@ int main(int argc, char **argv)
+@@ -1391,7 +1678,7 @@ int main(int argc, char **argv)
  	for (int i = 0; i < 3; i++)
  		lkl_sys_open("/tmp/.stdio", LKL_O_RDWR | LKL_O_CREAT, 0644);
  
@@ -6799,7 +6806,7 @@ index dc33c00..2d5660f 100644
  		fprintf(stderr, "gx: cannot reserve the guest address space\n");
  		return 1;
  	}
-@@ -1415,6 +1701,13 @@ int main(int argc, char **argv)
+@@ -1415,6 +1702,13 @@ int main(int argc, char **argv)
  	sigaction(SIGILL, &sa, NULL);
  	sigaction(SIGTRAP, &sa, NULL);
  
