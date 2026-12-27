@@ -7,3 +7,4 @@ typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64; typedef int64_t 
 #define R_FAILED(r) ((r) != 0)
 #define R_SUCCEEDED(r) ((r) == 0)
 #define KERNELRESULT(x) 0xea01
+static inline void armDCacheFlush(void *p, size_t n) {}

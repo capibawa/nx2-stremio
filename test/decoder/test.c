@@ -31,7 +31,7 @@
 
 #define IMAGES 4
 static const char *mode = "";
-struct fake { AVCodecContext *ctx; AVPacket *in[8]; bool last; int packets, held; AVFrame *ready[IMAGES], *out[IMAGES]; int count; uint64_t due; long given; bool h264, begun; long passed; };
+struct fake { AVCodecContext *ctx; AVPacket *in[8]; bool last; int packets, held; AVFrame *ready[IMAGES], *out[IMAGES]; int count; uint64_t due; long given; bool h264, begun, rgb; long passed; };
 
 uint64_t host_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ULL + t.tv_nsec; }
 void host_log(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); }
@@ -77,7 +77,7 @@ int slow_send_packet(AVCodecContext *ctx, const AVPacket *p)
 	taken += p && !ret;
 	return ret;
 }
-static long shown, bright, uncopied;
+static long shown, bright, uncopied, numbers;
 static uint8_t *copy; /* I420, of the picture shown next */
 static bool same_as_copy(const struct gx_picture *p, int bits)
 {
@@ -116,6 +116,7 @@ Result videoDecoderCreate(VideoDecoder *d, const VideoDecoderConfig *c)
 	if (c->codec_config_size) { f->ctx->extradata = av_mallocz(c->codec_config_size + 64); memcpy(f->ctx->extradata, c->codec_config, c->codec_config_size); f->ctx->extradata_size = c->codec_config_size; }
 	avcodec_open2(f->ctx, codec, NULL);
 	f->h264 = c->codec == ViddecCodec_H264;
+	f->rgb = c->color_policy == 6 && c->tiling == ViddecTilingMode_BlockLinear;
 	d->fake = f;
 	return 0;
 }
@@ -154,6 +155,50 @@ Result videoDecoderSubmit(VideoDecoder *d, const void *s, size_t n, s64 t, bool 
 	f->last = end;
 	return 0;
 }
+/* U or V for a dot, as the console makes it: a quarter from the neighbour in the row, and in each second row half from the one below. */
+static double colour_of(const AVFrame *a, int plane, int x, int y)
+{
+	int w = a->width / 2, h = a->height / 2, near = av_clip(x / 2 + (x & 1 ? 1 : -1), 0, w - 1), below = FFMIN(y / 2 + (y & 1), h - 1);
+	const uint16_t *here = (uint16_t *)(a->data[plane] + y / 2 * a->linesize[plane]), *next = (uint16_t *)(a->data[plane] + below * a->linesize[plane]);
+
+	return (3 * here[x / 2] + here[near] + 3 * next[x / 2] + next[near]) / 8. - 512;
+}
+/* As the console gives pictures of 10 bits (a test there, 2026-12-27). The last one is kept, to compare it. Colours that no screen has, black with much red, are cut off: not compared. */
+static AVFrame *whole;
+static uint8_t *cut; /* for each two by two dots */
+static u32 rounded(double v, uint8_t *cut) { *cut |= v < 0 || v > 1023; return v < 0 ? 0 : v > 1023 ? 1023 : (u32)(v + 0.5); }
+static void write_rgb(VideoDecoderImage *image, const AVFrame *a)
+{
+	int across = (a->width + 15) / 16;
+
+	free(image->backing);
+	image->backing_size = (size_t)across * ((a->height + 127) / 128) * 8192; image->backing = calloc(1, image->backing_size);
+	image->descriptor.planes[0].block[0] = across;
+	free(cut); cut = calloc(a->width / 2, a->height / 2);
+	for (int y = 0; y < a->height; y++) for (int x = 0; x < a->width; x++) {
+		double l = ((uint16_t *)(a->data[0] + y * a->linesize[0]))[x], u = colour_of(a, 1, x, y), v = colour_of(a, 2, x, y);
+		size_t b = x * 4, at = (y / 128 * across + b / 64) * 8192 + y % 128 / 8 * 512 + ((b & 32) << 3) + ((y & 4) << 5) + ((b & 16) << 2) + ((y & 3) << 4) + (b & 15);
+
+		uint8_t *c = &cut[y / 2 * (a->width / 2) + x / 2];
+
+		*(u32 *)((char *)image->backing + at) = rounded(l + 1.4746 * v, c) | rounded(l - 0.16455 * u - 0.57135 * v, c) << 10 | rounded(l + 1.8814 * u, c) << 20 | 3u << 30;
+	}
+	av_frame_free(&whole); whole = av_frame_clone(a);
+}
+/* The numbers of a copy that are not what FFmpeg's picture has with 8 bits; -1 if one is further from it than 1. U and V are a little softer than there. */
+static long inexact(const uint8_t *copy)
+{
+	const uint8_t *at = copy; uint8_t row[8192]; uint16_t soft[8192]; long n = 0;
+
+	for (int p = 0; p < 3; p++) for (int y = 0, w = whole->width >> !!p; y < whole->height >> !!p; y++, at += w) {
+		const uint16_t *from = (uint16_t *)(whole->data[p] + y * whole->linesize[p]);
+
+		for (int x = 0; x < w; x++) soft[x] = p ? (from[FFMAX(x - 1, 0)] + 6 * from[x] + from[FFMIN(x + 1, w - 1)] + 4) / 8 : from[x];
+		picture_row(row, (uint8_t *)soft, w, 1, 10, y);
+		for (int x = 0; x < w; x++) { if (cut[(p ? y : y / 2) * (whole->width / 2) + (p ? x : x / 2)]) continue; if (abs(row[x] - at[x]) > 1) return -1; n += row[x] != at[x]; }
+	}
+	return n;
+}
 Result videoDecoderGetFrame(VideoDecoder *d, VideoFrame *o, u64 timeout)
 {
 	struct fake *f = d->fake;
@@ -165,6 +210,7 @@ Result videoDecoderGetFrame(VideoDecoder *d, VideoFrame *o, u64 timeout)
 	f->out[o->slot] = f->ready[0]; memmove(f->ready, f->ready + 1, --f->count * sizeof(f->ready[0]));
 	f->held++; f->given++;
 	o->width = f->out[o->slot]->width; o->height = f->out[o->slot]->height; o->timestamp_ns = f->out[o->slot]->pts;
+	if (f->rgb) write_rgb(&d->images[o->slot], f->out[o->slot]);
 	return 0;
 }
 Result videoDecoderCopyFrame(VideoDecoder *d, const VideoFrame *f, u8 *y, size_t yp, u8 *uv, size_t uvp)
@@ -176,7 +222,7 @@ Result videoDecoderCopyFrame(VideoDecoder *d, const VideoFrame *f, u8 *y, size_t
 }
 void videoDecoderReleaseFrame(VideoDecoder *d, VideoFrame *f) { struct fake *k = d->fake; av_frame_free(&k->out[f->slot]); k->held--; memset(f, 0, sizeof(*f)); }
 Result videoDecoderFlush(VideoDecoder *d) { struct fake *f = d->fake; while (f->packets) av_packet_free(&f->in[--f->packets]); f->last = f->begun = false; avcodec_flush_buffers(f->ctx); return 0; /* what is ready stays: pictures from before a flush */ }
-void videoDecoderClose(VideoDecoder *d) { struct fake *f = d->fake; while (f->packets) av_packet_free(&f->in[--f->packets]); while (f->count) av_frame_free(&f->ready[--f->count]); if (f->held) printf("fake: %d images not given back\n", f->held); if (f->passed) printf("fake: %ld packets passed over\n", f->passed); avcodec_free_context(&f->ctx); free(f); }
+void videoDecoderClose(VideoDecoder *d) { struct fake *f = d->fake; while (f->packets) av_packet_free(&f->in[--f->packets]); while (f->count) av_frame_free(&f->ready[--f->count]); if (f->held) printf("fake: %d images not given back\n", f->held); if (f->passed) printf("fake: %ld packets passed over\n", f->passed); avcodec_free_context(&f->ctx); free(f); av_frame_free(&whole); free(cut); cut = NULL; for (int i = 0; i < IMAGES; i++) free(d->images[i].backing); }
 
 int main(int argc, char **argv)
 {
@@ -225,6 +271,7 @@ int main(int argc, char **argv)
 				got++; disorder += f.pts <= last; last = f.pts; wrong += f.width != par->width || f.height != par->height;
 				if ((size_t)f.width * f.height * 3 / 2 > room) copy = realloc(copy, room = (size_t)f.width * f.height * 3 / 2);
 				if (strcmp(mode, "player") && gx_video_copy(h, copy, f.width, copy + f.width * f.height, f.width / 2, copy + f.width * f.height * 5 / 4, f.width / 2)) uncopied++;
+				if (whole) { long n = inexact(copy); numbers += n; uncopied += n < 0 || n > f.width * f.height / 150; }
 				if (!first) first = f.pts;
 				long on_time = 0;
 				if (!strcmp(mode, "player")) {
@@ -251,6 +298,7 @@ int main(int argc, char **argv)
 		} else { printf("nothing to do\n"); return 1; }
 	}
 	printf("first at %.2f s, %ld gaps; %ld packets, %ld pictures, %ld shown, %d out of order, %d of another size than the file says, last %.2f s, %ld waits, %ld refused, %ld copied wrong, brightness %ld; packets without smoothing: %ld, not given to FFmpeg: %ld\n", first / 1e6, gaps, packets, got, shown, disorder, wrong, last / 1e6, spins, refused, uncopied, bright / shown, unsmoothed, packets - taken);
+	if (whole) printf("from RGB: %ld numbers are 1 off\n", numbers);
 	if (!strcmp(mode, "player")) printf("%ld thrown away by the player, %lld ms at most from one shown to the next, on time after %lld ms\n", dropped, (long long)longest / 1000,
 		caught_up_ns ? (long long)(caught_up_ns - begun_ns) / 1000000 : -1LL);
 	gx_video_close(h); free(copy);

@@ -52,7 +52,7 @@ index 79c71d5..d3bb765 100644
 +	{ tail -n 40 /tmp/lkl-build.log; exit 1; }
  ls -la tools/lkl/liblkl.a
 diff --git a/gx/build-nx.sh b/gx/build-nx.sh
-index e9f045f..3ba42c0 100644
+index e9f045f..d005713 100644
 --- a/gx/build-nx.sh
 +++ b/gx/build-nx.sh
 @@ -1,6 +1,7 @@
@@ -179,7 +179,7 @@ index e9f045f..3ba42c0 100644
  	# newlib's malloc, the one gx is written for.
  	# And threads started without a stack size get more than libounce's
  	# 128 KB (host_nx.c, __wrap___syscall_thread_create).
-+	VIDEO=$SRC/video_nx2.c
++	VIDEO="$SRC/video_nx2.c $SRC/rgb10.c"
  	NX_LINK="-lounce_core -Wl,--wrap=__syscall_thread_create"
  	# The ends on purpose (abort, assert, diagAbortWithResult, exit) say who
  	# called them in the log first (host_nx.c, say_who_ends()).
@@ -193,8 +193,8 @@ index e9f045f..3ba42c0 100644
 +		NX_LINK="$NX_LINK -Wl,--wrap=$f"
 +	done
 +	# The steps of opening the video decoder go to the log (video_nx2.c).
-+	for f in gsvOpenSync viddecInitialize viddecImagePoolCreate viddecOpenDecoder viddecDecoderInitialize \
-+		viddecDecoderRegisterImage gsvSyncCreateEvent gsvSyncFreeSlot viddecDecoderStart; do
++	for f in gsvOpenSync viddecInitialize viddecImagePoolCreate viddecOpenDecoder viddecDecoderInitialize viddecMakeImagePreference \
++		gsvGetCpuImageDescriptor viddecDecoderRegisterImage gsvSyncCreateEvent gsvSyncFreeSlot viddecDecoderStart; do
 +		NX_LINK="$NX_LINK -Wl,--wrap=$f"
 +	done
 +	# When the screen shows each picture, and pictures with HDR (host_nx.c).
@@ -8398,6 +8398,155 @@ index 0000000..480f2c6
 +		host_console_write(p.fd, p.text, p.len);
 +	return total;
 +}
+diff --git a/gx/rgb10.c b/gx/rgb10.c
+new file mode 100644
+index 0000000..9bca26b
+--- /dev/null
++++ b/gx/rgb10.c
+@@ -0,0 +1,122 @@
++/*
++ * rgb10 - what the Switch 2's decoder makes of films with 10 bits.
++ *
++ * It gives them only as red, green and blue: 10 bits each, red lowest, and 2
++ * more. For that it takes every film for one of BT.2020 in the full range
++ * (video_nx2.c), whose sums are undone here: Y, U and V are the film's own then,
++ * whatever its colours are. U and V had been made for each dot: in each first
++ * row of two, a quarter of what a dot has is from its neighbour's, on the left
++ * for one dot and on the right for the next. So both together have them where
++ * they were; each second row is halfway to the ones below.
++ *
++ * The image is in tiles of 16 dots and 128 rows, which are 8 KB: 8 rows after 8
++ * rows, and those in four parts, of 8 dots and 4 rows each, that begin with
++ * the first 4 dots of the rows.
++ *
++ * With 8 bits, as all pictures here: see picture_row() for the rest. A film of
++ * 4K has 200 million dots a second.
++ */
++#include "rgb10.h"
++
++/* BT.2020's red, green and blue in Y, of 65536, and 32768 / 1.8814 and / 1.4746
++ * for U and V. */
++enum { RED = 17216, GREEN = 44434, BLUE = 3886, TO_U = 17417, TO_V = 22222 };
++
++/* Of 8 dots in two rows, Y for each and U and V for each other one. The colours
++ * have 16 bits here. */
++#ifdef __aarch64__
++#include <arm_neon.h>
++
++struct colours {
++	uint16x8_t red, blue, y;
++};
++
++static inline struct colours colours_of(uint32x4_t first, uint32x4_t others)
++{
++	uint16x8_t low = vuzp1q_u16(vreinterpretq_u16_u32(first), vreinterpretq_u16_u32(others));
++	uint16x8_t high = vuzp2q_u16(vreinterpretq_u16_u32(first), vreinterpretq_u16_u32(others));
++	uint16x8_t ten = vdupq_n_u16(0xffc0);
++	uint16x8_t red = vshlq_n_u16(low, 6), blue = vandq_u16(vshlq_n_u16(high, 2), ten);
++	uint16x8_t green = vandq_u16(vsriq_n_u16(vshlq_n_u16(high, 12), low, 4), ten);
++	uint32x4_t y = vmull_n_u16(vget_low_u16(red), RED), z = vmull_high_n_u16(red, RED);
++
++	y = vmlal_n_u16(vmlal_n_u16(y, vget_low_u16(green), GREEN), vget_low_u16(blue), BLUE);
++	z = vmlal_high_n_u16(vmlal_high_n_u16(z, green, GREEN), blue, BLUE);
++	return (struct colours){ red, blue, vuzp2q_u16(vreinterpretq_u16_u32(y), vreinterpretq_u16_u32(z)) };
++}
++
++static inline void eight_dots(const uint32_t *in, uint8_t *y, uint8_t *next, uint8_t *uv, int odd)
++{
++	static const uint16_t more[2][8] = {
++		{ 32, 160, 32, 160, 32, 160, 32, 160 }, { 224, 96, 224, 96, 224, 96, 224, 96 },
++	}, more_colour[2][8] = {
++		{ 16400, 16400, 16464, 16464, 16400, 16400, 16464, 16464 }, { 16496, 16496, 16432, 16432, 16496, 16496, 16432, 16432 },
++	};
++	static const int16_t to[8] = { TO_U, TO_U, TO_U, TO_U, TO_V, TO_V, TO_V, TO_V };
++	struct colours a = colours_of(vld1q_u32(in), vld1q_u32(in + 16)), b = colours_of(vld1q_u32(in + 4), vld1q_u32(in + 20));
++	uint16x8_t both = vhaddq_u16(vuzp1q_u16(a.blue, a.red), vuzp2q_u16(a.blue, a.red));
++	uint16x8_t grey = vhaddq_u16(vuzp1q_u16(a.y, a.y), vuzp2q_u16(a.y, a.y));
++	int16x8_t u_v = vqrdmulhq_s16(vreinterpretq_s16_u16(vhsubq_u16(both, grey)), vld1q_s16(to));
++
++	vst1_u8(y, vshrn_n_u16(vqaddq_u16(a.y, vld1q_u16(more[0])), 8));
++	vst1_u8(next, vshrn_n_u16(vqaddq_u16(b.y, vld1q_u16(more[1])), 8));
++	vst1_u8(uv, vqshrn_n_u16(vaddq_u16(vreinterpretq_u16_s16(vzip1q_s16(u_v, vextq_s16(u_v, u_v, 4))), vld1q_u16(more_colour[odd])), 7));
++}
++#else
++static uint32_t y_of(uint32_t dot)
++{
++	return (((dot & 1023) << 6) * RED + ((dot >> 10 & 1023) << 6) * GREEN + ((dot >> 20 & 1023) << 6) * BLUE) >> 16;
++}
++
++static uint8_t in_8_bits(int v)
++{
++	return v > 255 ? 255 : v;
++}
++
++/* U or V: how much more blue or red there is than grey. */
++static uint8_t colour(uint32_t both, int grey, int part, int more)
++{
++	int over = ((int)(both >> 1) - grey) >> 1;
++
++	return in_8_bits((16384 + more + ((over * part * 2 + 32768) >> 16)) >> 7);
++}
++
++static void eight_dots(const uint32_t *in, uint8_t *y, uint8_t *next, uint8_t *uv, int odd)
++{
++	uint32_t red = 0, blue = 0, grey = 0;
++
++	for (int x = 0; x < 8; x++) {
++		const uint32_t *dot = in + (x & 4) * 4 + (x & 3);
++		uint32_t a = y_of(dot[0]);
++		int more = odd ? (x & 2 ? 48 : 112) : (x & 2 ? 80 : 16);
++
++		y[x] = in_8_bits((a + (x & 1 ? 160 : 32)) >> 8);
++		next[x] = in_8_bits((y_of(dot[4]) + (x & 1 ? 96 : 224)) >> 8);
++		red += (dot[0] & 1023) << 6;
++		blue += (dot[0] >> 20 & 1023) << 6;
++		grey += a;
++		if (!(x & 1))
++			continue;
++		uv[x - 1] = colour(blue, grey >> 1, TO_U, more);
++		uv[x] = colour(red, grey >> 1, TO_V, more);
++		red = blue = grey = 0;
++	}
++}
++#endif
++
++void rgb10_planes(const uint8_t *image, int across, int width, int height, uint8_t *y, uint8_t *uv, size_t row)
++{
++	for (int top = 0; top < height; top += 128) {
++		for (int left = 0; left < width; left += 16) {
++			const uint8_t *tile = image + ((size_t)top / 128 * across + left / 16) * 8192;
++
++			for (int i = 0; i < 128 && top + i < height; i += 2) {
++				const uint32_t *in = (const uint32_t *)(tile + i / 8 * 512 + (i & 4) * 32 + (i & 2) * 16);
++				uint8_t *to = y + (top + i) * row + left, *colours = uv + (top + i) / 2 * row + left;
++
++				eight_dots(in, to, to + row, colours, i >> 1 & 1);
++				eight_dots(in + 64, to + 8, to + row + 8, colours + 8, i >> 1 & 1);
++			}
++		}
++	}
++}
+diff --git a/gx/rgb10.h b/gx/rgb10.h
+new file mode 100644
+index 0000000..a7a7b19
+--- /dev/null
++++ b/gx/rgb10.h
+@@ -0,0 +1,15 @@
++/*
++ * rgb10 - what the Switch 2's decoder makes of films with 10 bits. See rgb10.c.
++ */
++#ifndef GX_RGB10_H
++#define GX_RGB10_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++/* Y, and U and V in turns, with 8 bits, of an image that is `across` tiles
++ * wide. Whole tiles are written: row, the length of a row, is a multiple of
++ * 16, and an odd height has one row more. */
++void rgb10_planes(const uint8_t *image, int across, int width, int height, uint8_t *y, uint8_t *uv, size_t row);
++
++#endif
 diff --git a/gx/sound.h b/gx/sound.h
 new file mode 100644
 index 0000000..6180b24
@@ -9257,7 +9406,7 @@ index 63d02b3..0fafb0b 100644
 +#define GX_VERSION "1.1.0"
  #endif
 diff --git a/gx/video.c b/gx/video.c
-index 1b49e35..2e6c963 100644
+index 1b49e35..f34bde2 100644
 --- a/gx/video.c
 +++ b/gx/video.c
 @@ -1,12 +1,14 @@
@@ -9419,7 +9568,7 @@ index 1b49e35..2e6c963 100644
  	{
  		AVBufferRef *device = NULL;
  
-@@ -158,92 +190,460 @@ long gx_video_open(const uint8_t *extradata, long size)
+@@ -158,92 +190,458 @@ long gx_video_open(const uint8_t *extradata, long size)
  	 * hardware (the Switch 1's): it needs none, they are four threads of
  	 * the 96 the process has, and its pictures went wrong with them (a
  	 * crash in av_buffer_ref()). */
@@ -9756,11 +9905,9 @@ index 1b49e35..2e6c963 100644
 +	}
 +	d->ctx->pkt_timebase = (AVRational){ 1, 1000000 };
 +#ifdef __SWITCH2__
-+	d->nx2 = nx2_video_open(codec, width, height, d->ctx->extradata, d->ctx->extradata_size);
++	d->nx2 = nx2_video_open(codec, width, height, d->ctx);
 +	d->fresh = 1;
-+	if (d->nx2)
-+		host_log("gx: video: %ldx%ld of %s is decoded in hardware\n", width, height, avcodec_get_name(ids[codec]));
-+	else
++	if (!d->nx2)
 +#endif
 +	if (open_ffmpeg(d) || start_work(d)) {
 +		gx_video_close(handle);
@@ -9862,7 +10009,7 @@ index 1b49e35..2e6c963 100644
 +	return ret;
 +}
 +
-+/* The hardware says nothing of a picture's colours. */
++/* What the stream does not say of its colours, or the hardware does not hand on. */
 +static void complete_colours(struct decoder *d, struct gx_video_frame *f)
 +{
 +	if (f->range == AVCOL_RANGE_UNSPECIFIED && d->said.full_range)
@@ -9917,7 +10064,7 @@ index 1b49e35..2e6c963 100644
  #if LIBAVUTIL_VERSION_MAJOR >= 58
  	out->key = !!(frame->flags & AV_FRAME_FLAG_KEY);
  #else
-@@ -253,65 +653,184 @@ long gx_video_receive(long handle, struct gx_video_frame *out)
+@@ -253,65 +651,184 @@ long gx_video_receive(long handle, struct gx_video_frame *out)
  	out->primaries = frame->color_primaries;
  	out->transfer = frame->color_trc;
  	out->space = frame->colorspace;
@@ -10145,7 +10292,7 @@ index 1b49e35..2e6c963 100644
  	return 0;
  }
  
-@@ -331,6 +850,16 @@ void gx_video_flush(long handle)
+@@ -331,6 +848,16 @@ void gx_video_flush(long handle)
  
  	if (!d)
  		return;
@@ -10162,7 +10309,7 @@ index 1b49e35..2e6c963 100644
  	avcodec_flush_buffers(d->ctx);
  	forget_pictures(d);
  	d->drained = 0;
-@@ -342,9 +871,14 @@ void gx_video_close(long handle)
+@@ -342,9 +869,14 @@ void gx_video_close(long handle)
  
  	if (!d || !d->ctx)
  		return;
@@ -10178,7 +10325,7 @@ index 1b49e35..2e6c963 100644
  	avcodec_free_context(&d->ctx);
  	live_decoders--;
  	say_decoders("closed", handle);
-@@ -357,8 +891,10 @@ void *video_symbol(const char *name)
+@@ -357,8 +889,10 @@ void *video_symbol(const char *name)
  		void *fn;
  	} ours[] = {
  		{ "gx_video_available", gx_video_available }, { "gx_video_open", gx_video_open },
@@ -10236,25 +10383,27 @@ index 5a78a8b..070057a 100644
  #endif
 diff --git a/gx/video_nx2.c b/gx/video_nx2.c
 new file mode 100644
-index 0000000..2e04dea
+index 0000000..ee30dd8
 --- /dev/null
 +++ b/gx/video_nx2.c
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,507 @@
 +/*
 + * video_nx2 - the Switch 2's own video decoder, through libounce.
 + *
 + * It takes H.264 and VP9 up to 1080p (larger ones stall it), and AV1 and VP8,
-+ * all with 8 bits; HEVC it does not offer. It works on its own: pictures come
-+ * some time after their packets, in the order they are shown, and it takes no
-+ * packets while all its images are full.
++ * AV1 and VP9 also with 10 bits; HEVC it does not offer. It works on its own:
++ * pictures come some time after their packets, in the order they are shown, and
++ * it takes no packets while all its images are full.
 + */
 +#include <stdlib.h>
 +#include <string.h>
 +#include <libavcodec/avcodec.h>
 +#include <libavcodec/bsf.h>
++#include <libavutil/pixdesc.h>
 +#include <switch.h>
 +#include <switch2/video/decoder.h>
 +#include "gx.h"
++#include "rgb10.h"
 +#include "video_nx2.h"
 +
 +#define MAX_PACKETS 32
@@ -10282,6 +10431,12 @@ index 0000000..2e04dea
 +	}
 +}
 +
++/* Pictures of 10 bits are whole only as RGB (rgb10.c): as Y, U and V they are
++ * written over each other, as if they had 8. This is BT.2020 in the full
++ * range, in which no other film's colours are cut off. */
++#define TEN_BITS_POLICY 6
++static __thread int ten_bits;   /* while such a decoder is opened */
++
 +#ifdef __SWITCH__
 +/* Which step of videoDecoderCreate() failed (build-nx.sh: --wrap). */
 +#define STEP(name, declared, passed) \
@@ -10298,11 +10453,58 @@ index 0000000..2e04dea
 +STEP(viddecImagePoolCreate, (ViddecImagePool *out, const GsvDecodeImagePreference *preference, u32 count, void *backing, u64 size),
 +     (out, preference, count, backing, size))
 +STEP(viddecOpenDecoder, (ViddecDecoder *d), (d))
-+STEP(viddecDecoderInitialize, (ViddecDecoder *d, const ViddecDecoderConfig *config, void *work, u64 work_size, const void *codec_config, size_t size),
-+     (d, config, work, work_size, codec_config, size))
 +STEP(viddecDecoderRegisterImage, (ViddecDecoder *d, u32 slot, u32 image), (d, slot, image))
 +STEP(gsvSyncCreateEvent, (GsvSync *s, u32 slot, Event *event, bool autoclear), (s, slot, event, autoclear))
 +STEP(viddecDecoderStart, (ViddecDecoder *d), (d))
++
++/* libounce knows only pictures of 8 bits: the kind of image, and how much
++ * memory the decoder works in. */
++Result __real_viddecMakeImagePreference(GsvDecodeImagePreference *out, u32 width, u32 height, u32 format, ViddecTilingMode tiling);
++Result __wrap_viddecMakeImagePreference(GsvDecodeImagePreference *out, u32 width, u32 height, u32 format, ViddecTilingMode tiling)
++{
++	return __real_viddecMakeImagePreference(out, width, height, ten_bits ? ViddecOutputFormat_RgbaHdr : format, tiling);
++}
++
++/* videoDecoderCreate() wants tiles of Y, U and V, by the image's type. */
++#define TILES_OF_RGB10A2 0xf
++Result __real_gsvGetCpuImageDescriptor(u32 image, GsvCpuImageDescriptor *out);
++Result __wrap_gsvGetCpuImageDescriptor(u32 image, GsvCpuImageDescriptor *out)
++{
++	Result rc = __real_gsvGetCpuImageDescriptor(image, out);
++
++	if (ten_bits && R_SUCCEEDED(rc) && out->type == TILES_OF_RGB10A2)
++		out->type = GsvCpuImageType_Nv12BlockLinear;
++	return rc;
++}
++
++Result __real_viddecDecoderInitialize(ViddecDecoder *d, const ViddecDecoderConfig *config, void *work, u64 work_size,
++				      const void *codec_config, size_t size);
++Result __wrap_viddecDecoderInitialize(ViddecDecoder *d, const ViddecDecoderConfig *config, void *work, u64 work_size,
++				      const void *codec_config, size_t size)
++{
++	ViddecDecoderConfig ours = *config;
++	Result rc = 0;
++
++	if (ten_bits) {
++		VideoDecoder *whole = (VideoDecoder *)((char *)d - offsetof(VideoDecoder, decoder));
++
++		/* With libounce's 18 MB for 640 x 360 there was no picture, with
++		 * 20 there was: the pictures kept in there are twice as large. */
++		free(work);
++		whole->work_size = work_size *= 2;
++		whole->work = work = aligned_alloc(0x1000, work_size);
++		if (work)
++			armDCacheFlush(work, work_size);
++		else
++			rc = MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
++		ours.output_format = ViddecOutputFormat_RgbaHdr;
++	}
++	if (R_SUCCEEDED(rc))
++		rc = __real_viddecDecoderInitialize(d, &ours, work, work_size, codec_config, size);
++	if (R_FAILED(rc))
++		host_log("gx: video: viddecDecoderInitialize: %#x with %lu MB\n", rc, work_size >> 20);
++	return rc;
++}
 +
 +/* The service hands out the event of a slot once (0x200f3 the second time),
 + * and libounce gives a closed decoder's slot to the next one, which then has
@@ -10315,8 +10517,10 @@ index 0000000..2e04dea
 +
 +struct nx2_video {
 +	VideoDecoder decoder;
++	VideoDecoderConfig config;
++	int bits;                          /* 0: not opened yet */
++	AVCodecContext *ctx;               /* the video's, not ours */
 +	AVBSFContext *split;               /* VP9: several pictures in one packet */
-+	int checked;                       /* VP9: see is_high_vp9() */
 +	/* Not taken by the decoder yet. The last one is kept until another
 +	 * follows: the decoder wants to be told with the last of a video that
 +	 * it is. */
@@ -10330,22 +10534,33 @@ index 0000000..2e04dea
 +	uint64_t alive;                    /* when it last gave a picture, or owed none */
 +	int errors;
 +	VideoFrame frame;                  /* the picture last received */
-+	uint8_t *linear;                   /* a copy in rows, for AV1 */
++	uint8_t *linear;                   /* a copy in rows, of images in tiles */
 +	size_t linear_size;
 +};
 +
-+/* AV1 says in the "av1C" record of the container (high_bitdepth), which not
-+ * every player hands on: then it may have 10, which would be shown wrong. */
-+static int is_ten_bits(int codec, const uint8_t *extradata, long size)
++/* How many bits a video of AV1 or VP9 has, which its first packet says for
++ * sure; 0 if it is not known or no video of 4:2:0. AV1's colours too, for
++ * those that the container does not name. */
++static int bits_of(struct nx2_video *v, const uint8_t *data, long size)
 +{
-+	return codec == GX_VIDEO_AV1 && (size < 4 || extradata[0] != 0x81 || (extradata[2] & 0x40));
-+}
++	const AVPixFmtDescriptor *kind;
++	AVCodecParserContext *parser;
++	uint8_t *packet;
++	int length;
 +
-+/* A VP9 container need not say how many bits there are, but every picture does:
-+ * profiles 2 and 3 have more than 8. The hardware shows those as garbage. */
-+static int is_high_vp9(const uint8_t *data, long size)
-+{
-+	return size > 0 && (data[0] & 0xd0) == 0x90;
++	if (v->config.codec == ViddecCodec_Vp9) {
++		if (size > 0 && (data[0] & 0xf0) == 0x80)   /* profile 0 */
++			return 8;
++		/* Profile 2, a whole picture: whether it has 12. */
++		return size > 4 && (data[0] & 0xfc) == 0x90 && !(data[4] & 0x80) ? 10 : 0;
++	}
++	parser = av_parser_init(AV_CODEC_ID_AV1);
++	if (!parser)
++		return 0;
++	av_parser_parse2(parser, v->ctx, &packet, &length, data, size, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
++	kind = av_pix_fmt_desc_get(parser->format);
++	av_parser_close(parser);
++	return kind && v->ctx->profile == AV_PROFILE_AV1_MAIN ? kind->comp[0].depth : 0;
 +}
 +
 +/* H.264 says it in its parameters, as a file or a stream has them: High 10,
@@ -10377,7 +10592,31 @@ index 0000000..2e04dea
 +		videoDecoderReleaseFrame(&v->decoder, &v->frame);
 +}
 +
-+struct nx2_video *nx2_video_open(int codec, int width, int height, const uint8_t *extradata, long size)
++/* Opens the decoder for pictures with so many bits. */
++static int start(struct nx2_video *v, int bits)
++{
++	Result rc;
++
++	ten_bits = bits > 8;
++	if (ten_bits) {
++		v->config.color_policy = TEN_BITS_POLICY;
++		v->config.tiling = ViddecTilingMode_BlockLinear;
++	}
++	rc = videoDecoderCreate(&v->decoder, &v->config);
++	ten_bits = 0;
++	if (R_FAILED(rc)) {
++		host_log("gx: video: the hardware decoder refuses %ux%u with %d bits (%#x)\n", v->config.width, v->config.height, bits, rc);
++		end_trial();
++		return -1;
++	}
++	host_log("gx: video: %ux%u of %s with %d bits is decoded in hardware\n", v->config.width, v->config.height,
++		 avcodec_get_name(v->ctx->codec_id), bits);
++	v->bits = bits;
++	v->alive = host_now_ns();
++	return 0;
++}
++
++struct nx2_video *nx2_video_open(int codec, int width, int height, AVCodecContext *ctx)
 +{
 +	static const struct {
 +		ViddecCodec codec;
@@ -10388,20 +10627,14 @@ index 0000000..2e04dea
 +		[GX_VIDEO_AV1] = { ViddecCodec_Av1, 0, 3840, 2176 },
 +		[GX_VIDEO_VP8] = { ViddecCodec_Vp8, 0, 1920, 1088 },
 +	};
-+	/* The largest packet is left to libounce: its sizes for the decoder's
-+	 * working memory were measured with that. */
-+	VideoDecoderConfig config = { 0 };
 +	struct nx2_video *v;
-+	Result rc;
 +
-+	if (codec == GX_VIDEO_H264 && is_beyond_high(extradata, size)) {
++	if (codec == GX_VIDEO_H264 && is_beyond_high(ctx->extradata, ctx->extradata_size)) {
 +		host_log("gx: video: H.264 with more than 8 bits or with more colour is not for the hardware decoder\n");
 +		return NULL;
 +	}
-+	if (width <= 0 || height <= 0 || width > known[codec].max_width || height > known[codec].max_height ||
-+	    is_ten_bits(codec, extradata, size)) {
-+		host_log("gx: video: %dx%d%s is not for the hardware decoder\n", width, height,
-+			 is_ten_bits(codec, extradata, size) ? " with 10 bits, or it is not known" : "");
++	if (width <= 0 || height <= 0 || width > known[codec].max_width || height > known[codec].max_height) {
++		host_log("gx: video: %dx%d is not for the hardware decoder\n", width, height);
 +		return NULL;
 +	}
 +	if (trial == TRIAL_TO_COME)
@@ -10419,23 +10652,22 @@ index 0000000..2e04dea
 +		return NULL;
 +	}
 +	/* H.264 codes 1080 rows as 1088, and the decoder makes its images as
-+	 * large as it is told: with 1080 it stalls on B-frames. */
-+	config.codec = known[codec].codec;
-+	config.width = known[codec].whole_blocks ? (width + 15) & ~15 : width;
-+	config.height = known[codec].whole_blocks ? (height + 15) & ~15 : height;
++	 * large as it is told: with 1080 it stalls on B-frames.
++	 * The largest packet is left to libounce: its sizes for the decoder's
++	 * working memory were measured with that. */
++	v->ctx = ctx;
++	v->config.codec = known[codec].codec;
++	v->config.width = known[codec].whole_blocks ? (width + 15) & ~15 : width;
++	v->config.height = known[codec].whole_blocks ? (height + 15) & ~15 : height;
 +	if (codec == GX_VIDEO_H264) {
-+		config.codec_config = extradata;
-+		config.codec_config_size = size;
++		v->config.codec_config = ctx->extradata;
++		v->config.codec_config_size = ctx->extradata_size;
 +	}
-+	rc = videoDecoderCreate(&v->decoder, &config);
-+	if (R_FAILED(rc)) {
-+		host_log("gx: video: the hardware decoder refuses %dx%d (%#x)\n", width, height, rc);
-+		end_trial();
-+		av_bsf_free(&v->split);
++	/* The others with their first packet, when it is known what they are. */
++	if (codec != GX_VIDEO_AV1 && codec != GX_VIDEO_VP9 && start(v, 8)) {
 +		free(v);
 +		return NULL;
 +	}
-+	v->alive = host_now_ns();
 +	return v;
 +}
 +
@@ -10518,12 +10750,15 @@ index 0000000..2e04dea
 +		v->draining = 1;
 +		return submit(v);
 +	}
-+	if (v->split && !v->checked) {
-+		v->checked = 1;
-+		if (is_high_vp9(data, size)) {
-+			host_log("gx: video: the hardware does not decode VP9 with more than 8 bits\n");
++	if (!v->bits) {
++		int bits = bits_of(v, data, size);
++
++		if (bits != 8 && bits != 10) {
++			host_log("gx: video: neither 8 nor 10 bits, or not 4:2:0: not for the hardware decoder\n");
 +			return NX2_VIDEO_BROKEN;
 +		}
++		if (start(v, bits))
++			return NX2_VIDEO_BROKEN;
 +	}
 +	packet = av_packet_alloc();
 +	if (!packet || av_new_packet(packet, size) < 0) {
@@ -10554,10 +10789,18 @@ index 0000000..2e04dea
 +				release_frame(v);
 +				continue;
 +			}
++			if (v->bits > 8) {   /* scaled to its image, if it is smaller */
++				v->frame.width = v->config.width;
++				v->frame.height = v->config.height;
++			}
 +			*out = (struct gx_video_frame){
 +				.width = v->frame.width,
 +				.height = v->frame.height,
 +				.pts = v->frame.timestamp_ns / 1000,
++				.range = v->ctx->color_range,
++				.primaries = v->ctx->color_primaries,
++				.transfer = v->ctx->color_trc,
++				.space = v->ctx->colorspace,
 +			};
 +			return NX2_VIDEO_DONE;
 +		}
@@ -10587,7 +10830,8 @@ index 0000000..2e04dea
 +int nx2_video_picture(struct nx2_video *v, struct gx_picture *out)
 +{
 +	const VideoFrame *f = &v->frame;
-+	size_t row = (f->width + 1) & ~1, luma = row * f->height, size = row * ((f->height + 1) & ~1) * 3 / 2;
++	const VideoDecoderImage *image = &v->decoder.images[f->slot];
++	size_t row = (f->width + 15) & ~15, luma = row * ((f->height + 1) & ~1), size = luma * 3 / 2;
 +	const uint8_t *y = f->planes[0], *uv = f->planes[1];
 +	Result rc;
 +
@@ -10602,8 +10846,11 @@ index 0000000..2e04dea
 +			if (!v->linear)
 +				return -1;
 +		}
-+		rc = videoDecoderCopyFrame(&v->decoder, f, v->linear, row, v->linear + luma, row);
-+		if (R_FAILED(rc)) {
++		if (v->bits > 8) {
++			armDCacheFlush(image->backing, image->backing_size);
++			rgb10_planes(image->backing, image->descriptor.planes[0].block[0], f->width, f->height, v->linear,
++				     v->linear + luma, row);
++		} else if (R_FAILED(rc = videoDecoderCopyFrame(&v->decoder, f, v->linear, row, v->linear + luma, row))) {
 +			host_log("gx: video: a picture cannot be copied (%#x)\n", rc);
 +			return -1;
 +		}
@@ -10631,7 +10878,7 @@ index 0000000..2e04dea
 +	forget_packets(v);
 +	if (v->split)
 +		av_bsf_flush(v->split);
-+	rc = videoDecoderFlush(&v->decoder);
++	rc = v->bits ? videoDecoderFlush(&v->decoder) : 0;
 +	if (R_FAILED(rc))
 +		host_log("gx: video: the hardware decoder does not flush (%#x)\n", rc);
 +}
@@ -10641,17 +10888,18 @@ index 0000000..2e04dea
 +	release_frame(v);
 +	forget_packets(v);
 +	av_bsf_free(&v->split);
-+	videoDecoderClose(&v->decoder);
++	if (v->bits)
++		videoDecoderClose(&v->decoder);
 +	free(v->linear);
 +	free(v);
 +	end_trial();
 +}
 diff --git a/gx/video_nx2.h b/gx/video_nx2.h
 new file mode 100644
-index 0000000..a0b320c
+index 0000000..2be166d
 --- /dev/null
 +++ b/gx/video_nx2.h
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,31 @@
 +/*
 + * video_nx2 - the Switch 2's own video decoder. See video_nx2.c.
 + */
@@ -10671,8 +10919,9 @@ index 0000000..a0b320c
 +	NX2_VIDEO_DONE = 1,
 +};
 +
-+/* NULL if it does not take such videos; the log says why. */
-+struct nx2_video *nx2_video_open(int codec, int width, int height, const uint8_t *extradata, long size);
++/* NULL if it does not take such videos; the log says why. ctx has what the
++ * container has for the decoder, and gets what the first packet says. */
++struct nx2_video *nx2_video_open(int codec, int width, int height, struct AVCodecContext *ctx);
 +/* A packet, or nothing (size 0) at the end of the video. */
 +int nx2_video_send(struct nx2_video *v, const uint8_t *data, long size, int64_t pts);
 +int nx2_video_receive(struct nx2_video *v, struct gx_video_frame *out);

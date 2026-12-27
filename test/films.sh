@@ -13,6 +13,8 @@ f $(p 320x180 25 4) -c:v libvpx-vp9 -deadline realtime -cpu-used 8 vp9.webm
 f $(p 960x540 24 6) -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -pix_fmt yuv420p10le vp9_10.ivf
 f $(p 960x540 24 6) -c:v libsvtav1 -preset 12 av1.mkv
 f $(p 960x540 24 6) -c:v libsvtav1 -preset 12 -pix_fmt yuv420p10le av1b.mkv
+f $(p 426x242 24 3) -c:v libsvtav1 -preset 12 -pix_fmt yuv420p10le av1odd.ivf   # no whole tiles, nothing said beside the film
+f $(p 320x180 24 3) -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -pix_fmt yuv420p12le vp9_12.ivf
 f $(p 640x360 25 6) $H -pix_fmt yuv420p10le hevcs.mkv
 f $(p 960x540 24 6) $H -pix_fmt yuv422p10le hevc422.mkv
 f $(p 960x540 24 6) $H -pix_fmt yuv444p12le hevc444.mkv
