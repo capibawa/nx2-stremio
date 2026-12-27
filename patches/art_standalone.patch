@@ -1319,3 +1319,165 @@ index d2841901..1a9adfc2 100644
      (void)jcl;
  
      /* find exception class in case we need it */
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
+index 57538b8c..8b37c74e 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
+@@ -264,7 +264,7 @@ public class WolfSSLAuthStore {
+      * @param sz new array size
+      * @param side server/client side for cache resize
+      */
+-    protected void resizeCache(int sz, int side) {
++    protected synchronized void resizeCache(int sz, int side) {
+             SessionStore<Integer, WolfSSLImplementSSLSession> newStore =
+                     new SessionStore<Integer, WolfSSLImplementSSLSession>(sz);
+ 
+@@ -281,10 +281,10 @@ public class WolfSSLAuthStore {
+      * @param clientMode if is client side then true
+      * @return a new or reused SSLSession on success, null on failure
+      */
+-    protected WolfSSLImplementSSLSession getSession(WolfSSLSession ssl,
+-        int port, String host, boolean clientMode) {
++    protected synchronized WolfSSLImplementSSLSession getSession(
++        WolfSSLSession ssl, int port, String host, boolean clientMode) {
+ 
+-        WolfSSLImplementSSLSession ses;
++        WolfSSLImplementSSLSession ses, stored;
+         String toHash;
+ 
+         if (ssl == null) {
+@@ -301,10 +301,8 @@ public class WolfSSLAuthStore {
+ 
+         /* check if is in table */
+         toHash = host.concat(Integer.toString(port));
+-        ses = store.get(toHash.hashCode());
+-        if (ses != null && !ses.isValid())
+-            ses = null;
+-        if (ses == null) {
++        stored = store.get(toHash.hashCode());
++        if (stored == null || !stored.isValid()) {
+             WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+                     "session not found in cache table, creating new");
+             /* not found in stored sessions create a new one */
+@@ -315,7 +313,9 @@ public class WolfSSLAuthStore {
+         else {
+             WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+                     "session found in cache, trying to resume");
+-            ses.resume(ssl);
++            /* An object of its own: the stored one is still asked for the
++             * certificates of its own connection */
++            ses = new WolfSSLImplementSSLSession(ssl, stored);
+         }
+         return ses;
+     }
+@@ -340,7 +340,7 @@ public class WolfSSLAuthStore {
+      * @param session the session to add to stored session map
+      * @return SSL_SUCCESS on success
+      */
+-    protected int addSession(WolfSSLImplementSSLSession session) {
++    protected synchronized int addSession(WolfSSLImplementSSLSession session) {
+         String toHash;
+         int    hashCode = 0;
+ 
+@@ -357,7 +357,7 @@ public class WolfSSLAuthStore {
+                 hashCode = Arrays.toString(session.getId()).hashCode();
+         }
+ 
+-        if (hashCode != 0 && store.containsKey(hashCode) != true) {
++        if (hashCode != 0) {
+             WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+                     "stored session in cache table (host: " +
+                     session.getPeerHost() + ", port: " +
+@@ -374,7 +374,7 @@ public class WolfSSLAuthStore {
+      * @param side server or client side to get list of ID's from
+      * @return enumerated session IDs
+      */
+-    protected Enumeration<byte[]> getAllIDs(int side) {
++    protected synchronized Enumeration<byte[]> getAllIDs(int side) {
+         List<byte[]> ret = new ArrayList<byte[]>();
+ 
+         for (Object obj : store.values()) {
+@@ -393,7 +393,7 @@ public class WolfSSLAuthStore {
+      * @param side if the session is expected on the server or client side
+      * @return session from the store that has session id 'ID'
+      */
+-    protected WolfSSLImplementSSLSession getSession(byte[] ID, int side) {
++    protected synchronized WolfSSLImplementSSLSession getSession(byte[] ID, int side) {
+         WolfSSLImplementSSLSession ret = null;
+ 
+         for (Object obj : store.values()) {
+@@ -414,7 +414,7 @@ public class WolfSSLAuthStore {
+      * @param in the updated timeout value to check against
+      * @param side server or client side getting the timeout update
+      */
+-    protected void updateTimeouts(int in, int side) {
++    protected synchronized void updateTimeouts(int in, int side) {
+         Date currentDate = new Date();
+         long now = currentDate.getTime();
+ 
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
+index 3879c5db..2d13372e 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
+@@ -801,6 +801,9 @@ public class WolfSSLEngineHelper {
+     protected void saveSession() {
+         if (this.session != null && this.session.isValid()) {
+             this.session.setResume();
++            /* Only now can it be resumed. The store may have the session of a
++             * later connection, which is not ready until that one closes. */
++            this.authStore.addSession(this.session);
+         }
+     }
+ }
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
+index e5eb1a90..f8e47efb 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
+@@ -125,6 +125,30 @@ public class WolfSSLImplementSSLSession implements SSLSession {
+         accessed = new Date();
+     }
+ 
++    /**
++     * Create new WolfSSLImplementSSLSession that resumes another one
++     *
++     * @param in WolfSSLSession to be used with this object
++     * @param stored session of an earlier connection to the same peer
++     */
++    protected WolfSSLImplementSSLSession (WolfSSLSession in,
++                                          WolfSSLImplementSSLSession stored) {
++        this.ssl = in;
++        this.port = stored.port;
++        this.host = stored.host;
++        this.authStore = stored.authStore;
++        this.valid = true;
++        this.accessed = new Date();
++        synchronized (stored) {
++            this.binding = new HashMap<String, Object>(stored.binding);
++            this.creation = stored.creation;
++            this.pseudoSessionID = stored.pseudoSessionID;
++            this.fromTable = stored.fromTable;
++            this.sesPtr = stored.sesPtr;
++        }
++        this.ssl.setSession(this.sesPtr);
++    }
++
+     /**
+      * Get session ID for this session
+      *
+@@ -526,16 +550,6 @@ public class WolfSSLImplementSSLSession implements SSLSession {
+         return 16384;
+     }
+ 
+-    /**
+-     * Takes in a new WOLFSSL object and sets the stored session
+-     * @param in WOLFSSL session to set resume in
+-     */
+-    protected synchronized void resume(WolfSSLSession in) {
+-        ssl = in;
+-        ssl.setSession(this.sesPtr);
+-    }
+-
+-
+     /**
+      * Should be called on shutdown to save the session pointer
+      */

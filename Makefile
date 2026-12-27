@@ -41,7 +41,7 @@ $L/downloads: $L/container-tools build/downloads.sh image/app; $(call in,tools,b
 $L/fonts: $L/container-tools build/fonts.sh build/image/unhint.py; $(call in,tools,bash build/fonts.sh)
 $L/icu: $L/downloads build/icu.sh build/image/icudata.py; $(call in,tools,bash build/icu.sh)
 $L/libc: $L/container-tools build/libc.sh $(call files,src/libc); $(call in,tools,bash build/libc.sh)
-$L/wolfssl: $L/downloads build/wolfssl.sh $(call files,projects/art_standalone/external/wolfssljni/native); $(call in,tools,bash build/wolfssl.sh)
+$L/wolfssl: $L/downloads build/wolfssl.sh $(call files,projects/art_standalone/external/wolfssljni); $(call in,tools,bash build/wolfssl.sh)
 $L/start: $L/wolfssl build/start.sh src/start.c $(GX)/gxhost.h $(GX)/guest/gxhost.c; $(call in,tools,bash build/start.sh)
 $L/dex2oat: $L/downloads build/dex2oat.sh $(call files,projects/art_standalone/art); $(call in,tools,bash build/dex2oat.sh dex2oat)
 $L/artcore: $L/dex2oat src/artcore.cc; $(call in,tools,bash build/dex2oat.sh hook)
@@ -51,7 +51,7 @@ $L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh patches/ffmpeg.patch $(call fil
 # the Android layer: its Java, its C, and its compiled Java and that of the core library
 $L/layer-java: $L/downloads build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)
 $L/layer-c: $L/layer-java $(GX)/gxhost.h $(GX)/guest/gxhost.c $(filter %.c %.h,$(call files,$(LAYER)/src)); $(call in,tools,bash build/layer.sh c)
-$L/compile-core: $L/dex2oat build/compile.sh build/image/artpatch.py $(call files,build/compile); $(call in,tools,bash build/compile.sh core)
+$L/compile-core: $L/dex2oat $L/wolfssl build/compile.sh build/image/artpatch.py $(call files,build/compile); $(call in,tools,bash build/compile.sh core)
 $L/compile-layer: $L/compile-core $L/layer-java; $(call in,tools,bash build/compile.sh layer)
 
 # what the console gets
