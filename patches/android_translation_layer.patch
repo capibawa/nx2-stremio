@@ -775,7 +775,7 @@ index bc6b0a7..0000000
 -	gtk_widget_insert_after(widget, content_area, label);
 -}
 diff --git a/src/api-impl-jni/app/android_app_Dialog.c b/src/api-impl-jni/app/android_app_Dialog.c
-index 3eb505c..2d8c540 100644
+index 3eb505c..f401c4a 100644
 --- a/src/api-impl-jni/app/android_app_Dialog.c
 +++ b/src/api-impl-jni/app/android_app_Dialog.c
 @@ -16,39 +16,40 @@ static gboolean on_close_request(GtkWidget *dialog, jobject jobj)
@@ -863,7 +863,7 @@ index 3eb505c..2d8c540 100644
  	return _INTPTR(g_object_ref(dialog));
  }
  
-@@ -77,16 +86,47 @@ JNIEXPORT void JNICALL Java_android_app_Dialog_nativeSetContentView(JNIEnv *env,
+@@ -77,16 +86,50 @@ JNIEXPORT void JNICALL Java_android_app_Dialog_nativeSetContentView(JNIEnv *env,
  	gtk_window_set_child(dialog, gtk_widget_get_parent(widget));
  }
  
@@ -884,12 +884,15 @@ index 3eb505c..2d8c540 100644
 +
 +#pragma GCC diagnostic push
 +#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-+JNIEXPORT void JNICALL Java_android_app_Dialog_nativeShow(JNIEnv *env, jobject this, jlong ptr, jint gravity, jfloat dim)
++/* x, y: from the left and the top, for a dialog that is there */
++JNIEXPORT void JNICALL Java_android_app_Dialog_nativeShow(JNIEnv *env, jobject this, jlong ptr, jint gravity, jint x, jint y, jfloat dim)
  {
  	GtkWindow *dialog = GTK_WINDOW(_PTR(ptr));
 +	GtkWidget *decor_view = gtk_window_get_child(dialog);
 +	gtk_widget_set_halign(decor_view, align(gravity, 0));
 +	gtk_widget_set_valign(decor_view, align(gravity, 4));
++	gtk_widget_set_margin_start(decor_view, x);
++	gtk_widget_set_margin_top(decor_view, y);
 +
 +	char *css = g_strdup_printf("window { background: #000000%02x; }", (int)(dim * 255));
 +	GtkCssProvider *provider = gtk_css_provider_new();
@@ -913,7 +916,7 @@ index 3eb505c..2d8c540 100644
  	gtk_window_close(dialog);
  }
  
-@@ -95,24 +135,3 @@ JNIEXPORT jboolean JNICALL Java_android_app_Dialog_nativeIsShowing(JNIEnv *env,
+@@ -95,24 +138,3 @@ JNIEXPORT jboolean JNICALL Java_android_app_Dialog_nativeIsShowing(JNIEnv *env,
  	GtkWindow *dialog = GTK_WINDOW(_PTR(ptr));
  	return gtk_widget_is_visible(GTK_WIDGET(dialog));
  }
@@ -9857,7 +9860,7 @@ index ee1870f..00367ab 100644
  	public Context createPackageContext(String packageName, int flags) {
  		if (packageName.equals(atl_loaded_app.pkg.packageName)) {
 diff --git a/src/api-impl/android/app/Dialog.java b/src/api-impl/android/app/Dialog.java
-index 507b9c0..ceeb934 100644
+index 507b9c0..9ac6680 100644
 --- a/src/api-impl/android/app/Dialog.java
 +++ b/src/api-impl/android/app/Dialog.java
 @@ -10,6 +10,11 @@ import android.os.Bundle;
@@ -9884,7 +9887,7 @@ index 507b9c0..ceeb934 100644
  	private native void nativeSetTitle(long ptr, String title);
  	private native void nativeSetContentView(long ptr, long widget);
 -	private native void nativeShow(long ptr);
-+	private native void nativeShow(long ptr, int gravity, float dim);
++	private native void nativeShow(long ptr, int gravity, int x, int y, float dim);
  	private native void nativeClose(long ptr);
  	private native boolean nativeIsShowing(long ptr);
 -	private native void nativeSetCanceledOnTouchOutside(long ptr, boolean cancel);
@@ -9997,7 +10000,7 @@ index 507b9c0..ceeb934 100644
 +				window.getDecorView().getWindowVisibleDisplayFrame(screen);
 +				LayoutParams lp = window.getAttributes();
 +				window.getDecorView().internalSetDefaultMeasureSpec(widthSpec(lp, screen), measureSpec(lp.height, screen.height()));
-+				nativeShow(nativePtr, lp.gravity, (lp.flags & LayoutParams.FLAG_DIM_BEHIND) != 0 ? lp.dimAmount : 0);
++				nativeShow(nativePtr, lp.gravity, lp.x, lp.y, (lp.flags & LayoutParams.FLAG_DIM_BEHIND) != 0 ? lp.dimAmount : 0);
  				if (onShowListener != null)
  					onShowListener.onShow(Dialog.this);
  			}
@@ -21448,7 +21451,7 @@ index be2ff15..d049e6d 100644
 +	}
  }
 diff --git a/src/api-impl/android/view/View.java b/src/api-impl/android/view/View.java
-index 1c32191..c9d1f27 100644
+index 1c32191..6a605c9 100644
 --- a/src/api-impl/android/view/View.java
 +++ b/src/api-impl/android/view/View.java
 @@ -19,6 +19,7 @@ import android.graphics.Matrix;
@@ -21720,10 +21723,12 @@ index 1c32191..c9d1f27 100644
  	}
  
  	public ViewGroup.LayoutParams getLayoutParams() {
-@@ -1304,6 +1377,8 @@ public class View implements Drawable.Callback {
+@@ -1303,7 +1376,9 @@ public class View implements Drawable.Callback {
+ 
  		@Override
  		public void run() {
- 			long_click_done = performLongClick();
+-			long_click_done = performLongClick();
++			long_click_done = performLongClick(getWidth() / 2f, getHeight() / 2f);
 +			if (long_click_done)
 +				setPressed(false); // the release may go to the window that this opened
  		}
@@ -21845,7 +21850,9 @@ index 1c32191..c9d1f27 100644
 +		if (focusableInTouchMode)
 +			focusable = FOCUSABLE;
 +		onFocusableChanged(wasFocusable);
-+	}
+ 	}
+-	public void setFocusable(int focusable) {}
+-	public void setFocusableInTouchMode(boolean focusableInTouchMode) {}
 +
 +	private void onFocusableChanged(boolean wasFocusable) {
 +		if (wasFocusable == isFocusable())
@@ -21856,9 +21863,7 @@ index 1c32191..c9d1f27 100644
 +		} else if (parent != null && visibility == VISIBLE) {
 +			parent.focusableViewAvailable(this);
 +		}
- 	}
--	public void setFocusable(int focusable) {}
--	public void setFocusableInTouchMode(boolean focusableInTouchMode) {}
++	}
 +
 +	private boolean canTakeFocus() {
 +		return visibility == VISIBLE && isFocusable() && isEnabled() && (!laidOut || isLayoutRequested() || (right > left && bottom > top));
@@ -22129,7 +22134,7 @@ index 1c32191..c9d1f27 100644
 +		if (focus == null) {
 +			restoreDefaultFocus();
 +			return;
- 		}
++		}
 +		View next = focus.focusSearch(direction);
 +		if (next != null && next != focus) {
 +			Rect rect = new Rect();
@@ -22140,7 +22145,7 @@ index 1c32191..c9d1f27 100644
 +			}
 +			if (next.requestFocus(direction, rect))
 +				return;
-+		}
+ 		}
 +		dispatchUnhandledMove(focus, direction);
 +	}
 +
@@ -22201,12 +22206,12 @@ index 1c32191..c9d1f27 100644
 +	@Override
 +	public boolean onKeyLongPress(int keyCode, KeyEvent event) {
 +		return false;
- 	}
++	}
 +
 +	@Override
 +	public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
 +		return false;
-+	}
+ 	}
 +
  	private native void nativeRequestFocus(long widget, int direction);
  
@@ -22297,7 +22302,7 @@ index 1c32191..c9d1f27 100644
  	}
  
  	public void setEnabled(boolean enabled) {
-@@ -1764,10 +2257,9 @@ public class View implements Drawable.Callback {
+@@ -1764,13 +2257,12 @@ public class View implements Drawable.Callback {
  
  	@Export
  	public boolean performLongClick(float x, float y) {
@@ -22307,10 +22312,14 @@ index 1c32191..c9d1f27 100644
 -		return false;
 +		if (on_long_click_listener != null && on_long_click_listener.onLongClick(this))
 +			return true;
-+		return showContextMenu();
++		return showContextMenu(x, y);
  	}
  	public boolean performLongClick() {
- 		return performLongClick(Float.NaN, Float.NaN);
+-		return performLongClick(Float.NaN, Float.NaN);
++		return performLongClick(getWidth() / 2f, getHeight() / 2f);
+ 	}
+ 	public void setOnLongClickListener(OnLongClickListener listener) {
+ 		if (!isLongClickable())
 @@ -1788,11 +2280,16 @@ public class View implements Drawable.Callback {
  
  	@Export
@@ -22578,7 +22587,7 @@ index 1c32191..c9d1f27 100644
  
  	public void clearAnimation() {}
  
-@@ -2120,17 +2701,27 @@ public class View implements Drawable.Callback {
+@@ -2120,16 +2701,26 @@ public class View implements Drawable.Callback {
  	}
  
  	public void setTranslationX(float translationX) {
@@ -22599,19 +22608,18 @@ index 1c32191..c9d1f27 100644
 +			this.translationY = translationY;
 +			transformChanged();
 +		}
- 	}
- 
++	}
++
 +	private void transformChanged() {
 +		// A layout on its way moves the view itself. None comes for a view alone: a RecyclerView leaves out a child
 +		// that is moving out of it, which would stand still if it asked for one, as its picture had arrived.
 +		boolean layoutComes = layoutRequested && !(parent instanceof View && !((View)parent).layoutRequested);
 +		native_setTransform(widget, translationX, translationY, scaleX, scaleY, rotation, pivotX, pivotY, layoutComes);
-+	}
+ 	}
 +	private native void native_setTransform(long widget, float translationX, float translationY, float scaleX, float scaleY, float rotation, float pivotX, float pivotY, boolean layoutComes);
-+
+ 
  	public void setX(float x) {
  		setTranslationX(x - left);
- 	}
 @@ -2193,16 +2784,59 @@ public class View implements Drawable.Callback {
  	}
  
@@ -22674,7 +22682,7 @@ index 1c32191..c9d1f27 100644
  
  	public void setDuplicateParentStateEnabled(boolean enabled) {
  		duplicateParentState = enabled;
-@@ -2220,15 +2854,45 @@ public class View implements Drawable.Callback {
+@@ -2220,15 +2854,49 @@ public class View implements Drawable.Callback {
  
  	public void jumpDrawablesToCurrentState() {}
  
@@ -22703,7 +22711,11 @@ index 1c32191..c9d1f27 100644
 +	}
 +
 +	public boolean showContextMenu() {
-+		return getParent() != null && getParent().showContextMenuForChild(this);
++		return showContextMenu(getWidth() / 2f, getHeight() / 2f);
++	}
++
++	public boolean showContextMenu(float x, float y) {
++		return getParent() != null && getParent().showContextMenuForChild(this, x, y);
 +	}
 +
 +	public void createContextMenu(ContextMenu menu) {
@@ -22723,7 +22735,7 @@ index 1c32191..c9d1f27 100644
  
  	protected void onAnimationStart() {}
  
-@@ -2265,7 +2929,6 @@ public class View implements Drawable.Callback {
+@@ -2265,7 +2933,6 @@ public class View implements Drawable.Callback {
  
  	public void setOnApplyWindowInsetsListener(View.OnApplyWindowInsetsListener l) {}
  
@@ -22731,7 +22743,7 @@ index 1c32191..c9d1f27 100644
  	public boolean isClickable() { return clickable; }
  	public boolean isLongClickable() { return longclickable; }
  
-@@ -2283,16 +2946,14 @@ public class View implements Drawable.Callback {
+@@ -2283,16 +2950,14 @@ public class View implements Drawable.Callback {
  		return elevation;
  	}
  
@@ -22751,7 +22763,7 @@ index 1c32191..c9d1f27 100644
  	}
  
  	public void setHorizontalScrollBarEnabled(boolean enabled) {}
-@@ -2300,10 +2961,17 @@ public class View implements Drawable.Callback {
+@@ -2300,10 +2965,17 @@ public class View implements Drawable.Callback {
  	public void setVerticalScrollBarEnabled(boolean enabled) {}
  
  	public void postInvalidateOnAnimation() {
@@ -22771,7 +22783,7 @@ index 1c32191..c9d1f27 100644
  
  	private native boolean nativeIsAttachedToWindow(long widget);
  	public boolean isAttachedToWindow() {
-@@ -2326,14 +2994,18 @@ public class View implements Drawable.Callback {
+@@ -2326,14 +2998,18 @@ public class View implements Drawable.Callback {
  
  	public float getAlpha() { return alpha; }
  
@@ -22792,7 +22804,7 @@ index 1c32191..c9d1f27 100644
  
  	public boolean hasTransientState() { return false; }
  
-@@ -2341,8 +3013,14 @@ public class View implements Drawable.Callback {
+@@ -2341,8 +3017,14 @@ public class View implements Drawable.Callback {
  		cancelLongPress();
  	}
  
@@ -22809,7 +22821,7 @@ index 1c32191..c9d1f27 100644
  
  	public void setStateListAnimator(StateListAnimator stateListAnimator) {
  		if (stateListAnimator != null && stateListAnimator.enabledAnimator != null) {
-@@ -2377,7 +3055,25 @@ public class View implements Drawable.Callback {
+@@ -2377,7 +3059,25 @@ public class View implements Drawable.Callback {
  
  	public boolean isPaddingRelative() { return false; }
  
@@ -22836,7 +22848,7 @@ index 1c32191..c9d1f27 100644
  
  	public int getForegroundGravity() { return mForegroundGravity; }
  
-@@ -2390,7 +3086,7 @@ public class View implements Drawable.Callback {
+@@ -2390,7 +3090,7 @@ public class View implements Drawable.Callback {
  	public void stopNestedScroll() {}
  
  	public long getDrawingTime() {
@@ -22845,7 +22857,7 @@ index 1c32191..c9d1f27 100644
  	}
  
  	private boolean keepScreenOn = false;
-@@ -2407,22 +3103,21 @@ public class View implements Drawable.Callback {
+@@ -2407,22 +3107,21 @@ public class View implements Drawable.Callback {
  
  	@Export
  	protected void onAttachedToWindow() {
@@ -22875,7 +22887,7 @@ index 1c32191..c9d1f27 100644
  		if (keepScreenOn)
  			native_keep_screen_on(widget, false);
  	}
-@@ -2430,12 +3125,18 @@ public class View implements Drawable.Callback {
+@@ -2430,12 +3129,18 @@ public class View implements Drawable.Callback {
  	public void setLayerType(int layerType, Paint paint) {}
  
  	public float getZ() {
@@ -22896,7 +22908,7 @@ index 1c32191..c9d1f27 100644
  
  	protected int computeHorizontalScrollRange() {
  		return getWidth();
-@@ -2455,7 +3156,20 @@ public class View implements Drawable.Callback {
+@@ -2455,7 +3160,20 @@ public class View implements Drawable.Callback {
  
  	public void setAccessibilityLiveRegion(int mode) {}
  
@@ -22918,7 +22930,7 @@ index 1c32191..c9d1f27 100644
  
  	public int getMeasuredWidthAndState() {
  		return measuredWidth;
-@@ -2474,11 +3188,9 @@ public class View implements Drawable.Callback {
+@@ -2474,11 +3192,9 @@ public class View implements Drawable.Callback {
  		}
  	}
  
@@ -22932,7 +22944,7 @@ index 1c32191..c9d1f27 100644
  	}
  
  	@Export
-@@ -2503,25 +3215,14 @@ public class View implements Drawable.Callback {
+@@ -2503,25 +3219,14 @@ public class View implements Drawable.Callback {
  
  	public boolean hasOnClickListeners() { return false; }
  
@@ -22963,7 +22975,7 @@ index 1c32191..c9d1f27 100644
  	public void setHapticFeedbackEnabled(boolean hapticFeedbackEnabled) {}
  
  	public StateListAnimator getStateListAnimator() { return null; }
-@@ -2530,28 +3231,69 @@ public class View implements Drawable.Callback {
+@@ -2530,28 +3235,69 @@ public class View implements Drawable.Callback {
  
  	public native void getWindowVisibleDisplayFrame(Rect rect);
  
@@ -23044,7 +23056,7 @@ index 1c32191..c9d1f27 100644
  
  	public int getWindowSystemUiVisibility() {
  		return 0;
-@@ -2561,9 +3303,9 @@ public class View implements Drawable.Callback {
+@@ -2561,9 +3307,9 @@ public class View implements Drawable.Callback {
  
  	public void setLayoutDirection(int layoutDirection) {}
  
@@ -23056,7 +23068,7 @@ index 1c32191..c9d1f27 100644
  
  	public String getTransitionName() { return null; }
  
-@@ -2575,7 +3317,6 @@ public class View implements Drawable.Callback {
+@@ -2575,7 +3321,6 @@ public class View implements Drawable.Callback {
  
  	public void setTextDirection(int textDirection) {}
  
@@ -23064,7 +23076,7 @@ index 1c32191..c9d1f27 100644
  
  	public void setScrollbarFadingEnabled(boolean fadeEnabled) {}
  
-@@ -2602,7 +3343,11 @@ public class View implements Drawable.Callback {
+@@ -2602,7 +3347,11 @@ public class View implements Drawable.Callback {
  		pendingLongClick = null;
  	}
  
@@ -23077,7 +23089,7 @@ index 1c32191..c9d1f27 100644
  
  	public View findViewWithTag(Object tag) {
  		if (Objects.equals(tag, this.tag))
-@@ -2633,7 +3378,9 @@ public class View implements Drawable.Callback {
+@@ -2633,7 +3382,9 @@ public class View implements Drawable.Callback {
  
  	public void setClipBounds(Rect clipBounds) {}
  
@@ -23088,7 +23100,7 @@ index 1c32191..c9d1f27 100644
  
  	public void setLeft(int left) {
  		layout(left, top, right, bottom);
-@@ -2653,23 +3400,28 @@ public class View implements Drawable.Callback {
+@@ -2653,23 +3404,28 @@ public class View implements Drawable.Callback {
  
  	public void setCameraDistance(float distance) {}
  
@@ -23130,7 +23142,7 @@ index 1c32191..c9d1f27 100644
  	public WindowInsets getRootWindowInsets() { return new WindowInsets(); }
  
  	public PointerIcon getPointerIcon() { return null; }
-@@ -2714,7 +3466,22 @@ public class View implements Drawable.Callback {
+@@ -2714,7 +3470,22 @@ public class View implements Drawable.Callback {
  		return result;
  	}
  
@@ -23154,7 +23166,7 @@ index 1c32191..c9d1f27 100644
  
  	public void scrollBy(int x, int y) {
  		scrollTo(scrollX + x, scrollY + y);
-@@ -2728,15 +3495,14 @@ public class View implements Drawable.Callback {
+@@ -2728,15 +3499,14 @@ public class View implements Drawable.Callback {
  
  	public boolean isDuplicateParentStateEnabled() { return duplicateParentState; }
  
@@ -23174,7 +23186,7 @@ index 1c32191..c9d1f27 100644
  
  	public void setHasTransientState(boolean hasTransientState) {}
  
-@@ -2780,7 +3546,6 @@ public class View implements Drawable.Callback {
+@@ -2780,7 +3550,6 @@ public class View implements Drawable.Callback {
  
  	public ActionMode startActionMode(ActionMode.Callback callback) { return null; }
  
@@ -23182,7 +23194,7 @@ index 1c32191..c9d1f27 100644
  
  	/**
  	* An implementation of OnClickListener that attempts to lazily load a
-@@ -2870,7 +3635,6 @@ public class View implements Drawable.Callback {
+@@ -2870,7 +3639,6 @@ public class View implements Drawable.Callback {
  
  	public void setLabelFor(int id) {}
  
@@ -23190,7 +23202,7 @@ index 1c32191..c9d1f27 100644
  
  	public WindowInsets onApplyWindowInsets(WindowInsets insets) {
  		return insets;
-@@ -2884,7 +3648,6 @@ public class View implements Drawable.Callback {
+@@ -2884,7 +3652,6 @@ public class View implements Drawable.Callback {
  
  	public float getCameraDistance() { return 0; }
  
@@ -23198,7 +23210,7 @@ index 1c32191..c9d1f27 100644
  
  	public int getTextDirection() { return 0; /* TEXT_DIRECTION_INHERIT */ }
  
-@@ -2901,9 +3664,19 @@ public class View implements Drawable.Callback {
+@@ -2901,9 +3668,19 @@ public class View implements Drawable.Callback {
  		if (bg != null && bg.isStateful()) {
  			changed |= bg.setState(state);
  		}
@@ -23219,7 +23231,7 @@ index 1c32191..c9d1f27 100644
 +	}
  }
 diff --git a/src/api-impl/android/view/ViewGroup.java b/src/api-impl/android/view/ViewGroup.java
-index d1aa152..dab44b6 100644
+index d1aa152..178a4f1 100644
 --- a/src/api-impl/android/view/ViewGroup.java
 +++ b/src/api-impl/android/view/ViewGroup.java
 @@ -9,9 +9,11 @@ import android.content.Context;
@@ -23629,8 +23641,8 @@ index d1aa152..dab44b6 100644
 +	}
 +
 +	@Override
-+	public boolean showContextMenuForChild(View originalView) {
-+		return getParent() != null && getParent().showContextMenuForChild(originalView);
++	public boolean showContextMenuForChild(View originalView, float x, float y) {
++		return getParent() != null && getParent().showContextMenuForChild(originalView, x, y);
 +	}
 +
 +	@Override
@@ -23730,7 +23742,7 @@ index 2a9873f..598a90d 100644
 +	public abstract void getOutline(View view, Outline outline);
  }
 diff --git a/src/api-impl/android/view/ViewParent.java b/src/api-impl/android/view/ViewParent.java
-index 6f42753..720eb86 100644
+index 6f42753..1dacdad 100644
 --- a/src/api-impl/android/view/ViewParent.java
 +++ b/src/api-impl/android/view/ViewParent.java
 @@ -1,5 +1,7 @@
@@ -23756,7 +23768,7 @@ index 6f42753..720eb86 100644
 +
 +	public boolean requestChildRectangleOnScreen(View child, Rect rectangle, boolean immediate);
 +
-+	public boolean showContextMenuForChild(View originalView);
++	public boolean showContextMenuForChild(View originalView, float x, float y);
 +	public void createContextMenu(ContextMenu menu);
  }
 diff --git a/src/api-impl/android/view/ViewPropertyAnimator.java b/src/api-impl/android/view/ViewPropertyAnimator.java
@@ -23875,7 +23887,7 @@ index 89e0a31..cde2fee 100644
  			}
  		}
 diff --git a/src/api-impl/android/view/Window.java b/src/api-impl/android/view/Window.java
-index 7012eab..4ce31e9 100644
+index 7012eab..14f0ec3 100644
 --- a/src/api-impl/android/view/Window.java
 +++ b/src/api-impl/android/view/Window.java
 @@ -3,17 +3,20 @@ package android.view;
@@ -23932,8 +23944,8 @@ index 7012eab..4ce31e9 100644
 +		}
 +
 +		@Override
-+		public boolean showContextMenuForChild(View originalView) {
-+			return callback != null && new ContextMenuBuilder(getContext()).showDialog(originalView, callback);
++		public boolean showContextMenuForChild(View originalView, float x, float y) {
++			return callback != null && new ContextMenuBuilder(getContext()).showPopup(originalView, x, y, callback);
 +		}
 +
 +		boolean superDispatchKeyEvent(KeyEvent event) {
@@ -24048,7 +24060,7 @@ index 737897e..405f285 100644
  
  		public LayoutParams(int type) {
 diff --git a/src/api-impl/android/view/WindowManagerImpl.java b/src/api-impl/android/view/WindowManagerImpl.java
-index 97765c7..ae47625 100644
+index 97765c7..940a364 100644
 --- a/src/api-impl/android/view/WindowManagerImpl.java
 +++ b/src/api-impl/android/view/WindowManagerImpl.java
 @@ -79,6 +79,34 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
@@ -24077,7 +24089,7 @@ index 97765c7..ae47625 100644
 +		}
 +
 +		@Override
-+		public boolean showContextMenuForChild(View originalView) {
++		public boolean showContextMenuForChild(View originalView, float x, float y) {
 +			return false;
 +		}
 +
@@ -27636,68 +27648,116 @@ index 0d2a641..8bbaf7b 100644
  	<target name="clean">
 diff --git a/src/api-impl/com/android/internal/view/menu/ContextMenuBuilder.java b/src/api-impl/com/android/internal/view/menu/ContextMenuBuilder.java
 new file mode 100644
-index 0000000..291a884
+index 0000000..c5ba2b6
 --- /dev/null
 +++ b/src/api-impl/com/android/internal/view/menu/ContextMenuBuilder.java
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,449 @@
 +package com.android.internal.view.menu;
 +
-+import android.app.AlertDialog;
++import android.app.Dialog;
 +import android.content.ComponentName;
 +import android.content.Context;
 +import android.content.DialogInterface;
 +import android.content.Intent;
 +import android.content.res.ColorStateList;
++import android.content.res.TypedArray;
++import android.graphics.Rect;
 +import android.graphics.drawable.Drawable;
 +import android.view.ContextMenu;
++import android.view.Gravity;
 +import android.view.MenuItem;
 +import android.view.SubMenu;
 +import android.view.View;
++import android.view.View.MeasureSpec;
 +import android.view.Window;
++import android.view.WindowManager.LayoutParams;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++import com.android.internal.R;
 +import java.util.ArrayList;
 +import java.util.List;
 +
-+/** The menu of a view that was pressed for long: a list in a dialog, as Android shows it without a touch screen. */
++/** The menu of a view that was pressed for long: a small window at the place that was pressed. */
 +public class ContextMenuBuilder implements ContextMenu {
 +	private final Context context;
 +	private final List<Item> items = new ArrayList<Item>();
-+	private CharSequence header;
 +
 +	public ContextMenuBuilder(Context context) {
 +		this.context = context;
 +	}
 +
 +	/** @return whether the view has a menu */
-+	public boolean showDialog(View view, final Window.Callback callback) {
++	public boolean showPopup(View view, float x, float y, final Window.Callback callback) {
 +		view.createContextMenu(this);
-+		final List<Item> shown = new ArrayList<Item>();
-+		for (Item item : items) {
-+			if (item.visible)
-+				shown.add(item);
-+		}
-+		if (shown.isEmpty())
++		if (!hasVisibleItems())
 +			return false;
-+		CharSequence[] titles = new CharSequence[shown.size()];
-+		for (int i = 0; i < titles.length; i++)
-+			titles[i] = shown.get(i).title;
-+		new AlertDialog.Builder(context)
-+		    .setTitle(header)
-+		    .setItems(titles, new DialogInterface.OnClickListener() {
-+			    @Override
-+			    public void onClick(DialogInterface dialog, int which) {
-+				    Item item = shown.get(which);
-+				    if (item.enabled && (item.listener == null || !item.listener.onMenuItemClick(item)))
-+					    callback.onMenuItemSelected(Window.FEATURE_CONTEXT_MENU, item);
-+			    }
-+		    })
-+		    .setOnDismissListener(new DialogInterface.OnDismissListener() {
-+			    @Override
-+			    public void onDismiss(DialogInterface dialog) {
-+				    callback.onPanelClosed(Window.FEATURE_CONTEXT_MENU, ContextMenuBuilder.this);
-+			    }
-+		    })
-+		    .show();
++		final Dialog popup = new Dialog(context);
++		LinearLayout rows = new LinearLayout(context);
++		rows.setOrientation(LinearLayout.VERTICAL);
++		for (final Item item : items) {
++			if (!item.visible)
++				continue;
++			View row = createRow(item);
++			row.setOnClickListener(new View.OnClickListener() {
++				@Override
++				public void onClick(View v) {
++					if (item.listener == null || !item.listener.onMenuItemClick(item))
++						callback.onMenuItemSelected(Window.FEATURE_CONTEXT_MENU, item);
++					popup.dismiss();
++				}
++			});
++			rows.addView(row);
++		}
++		popup.setOnDismissListener(new DialogInterface.OnDismissListener() {
++			@Override
++			public void onDismiss(DialogInterface dialog) {
++				callback.onPanelClosed(Window.FEATURE_CONTEXT_MENU, ContextMenuBuilder.this);
++			}
++		});
++		popup.setCanceledOnTouchOutside(true);
++
++		Window window = popup.getWindow();
++		TypedArray a = context.obtainStyledAttributes(null, R.styleable.PopupWindow, R.attr.contextPopupMenuStyle, 0);
++		window.setBackgroundDrawable(a.getDrawable(R.styleable.PopupWindow_popupBackground));
++		window.getDecorView().setElevation(a.getDimension(R.styleable.PopupWindow_popupElevation, 0));
++		a.recycle();
++		window.clearFlags(LayoutParams.FLAG_DIM_BEHIND);
++		window.minimum_width = 0;
++		window.setContentView(rows);
++
++		/* moved as far as it takes to be on the screen */
++		Rect screen = new Rect();
++		view.getWindowVisibleDisplayFrame(screen);
++		int[] location = new int[2];
++		view.getLocationOnScreen(location);
++		rows.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
++		LayoutParams params = window.getAttributes();
++		params.gravity = Gravity.TOP | Gravity.LEFT;
++		params.x = Math.max(0, Math.min(location[0] + Math.round(x), screen.right - rows.getMeasuredWidth()));
++		params.y = Math.max(0, Math.min(location[1] + Math.round(y), screen.bottom - rows.getMeasuredHeight()));
++		popup.show();
 +		return true;
++	}
++
++	/** Like Android's popup_menu_item_layout.xml. */
++	private View createRow(Item item) {
++		float density = context.getResources().getDisplayMetrics().density;
++		TypedArray a = context.obtainStyledAttributes(new int[] {R.attr.textAppearanceLargePopupMenu});
++		TypedArray b = context.obtainStyledAttributes(new int[] {R.attr.listChoiceBackgroundIndicator});
++		TextView row = new TextView(context);
++		row.setTextAppearance(context, a.getResourceId(0, 0));
++		row.setBackground(b.getDrawable(0));
++		a.recycle();
++		b.recycle();
++		row.setText(item.title);
++		row.setSingleLine(true);
++		row.setGravity(Gravity.CENTER_VERTICAL);
++		row.setPadding((int)(16 * density), 0, (int)(16 * density), 0);
++		row.setMinWidth((int)(196 * density));
++		row.setFocusable(true);
++		row.setEnabled(item.enabled);
++		row.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (int)(48 * density)));
++		return row;
 +	}
 +
 +	@Override
@@ -27782,25 +27842,24 @@ index 0000000..291a884
 +	@Override
 +	public void close() {}
 +
++	/* only the items are shown */
++
 +	@Override
-+	public void clearHeader() {
-+		header = null;
-+	}
++	public void clearHeader() {}
 +
 +	@Override
 +	public ContextMenu setHeaderTitle(CharSequence title) {
-+		header = title;
 +		return this;
 +	}
 +
 +	@Override
 +	public ContextMenu setHeaderTitle(int titleRes) {
-+		return setHeaderTitle(context.getText(titleRes));
++		return this;
 +	}
 +
 +	@Override
 +	public ContextMenu setHeaderIcon(int iconRes) {
-+		return this; // the dialog shows no icons
++		return this;
 +	}
 +
 +	@Override
