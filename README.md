@@ -17,12 +17,12 @@ Films shown: Big Buck Bunny, Sintel and others by the Blender Foundation, CC BY.
 - Hardware decoding for 8-bit H.264, VP9 and AV1 video
 - HEVC and 10-bit video: software decoding with NEON, up to 4K at 24 fps. High-bitrate remuxes may drop frames.
 - 4K output when docked, and 1080p in handheld mode
+- HDR output for HDR films
 - VRR frame pacing in handheld mode, up to 120 Hz
 - 5.1 surround sound when the console's TV sound is set to surround
 
 ## Planned
 
-- HDR output (currently tone-mapped to SDR)
 - Hardware decoding for HEVC and 10-bit video, if homebrew can access it
 - In-app trailers
 
