@@ -10383,15 +10383,15 @@ index 5a78a8b..070057a 100644
  #endif
 diff --git a/gx/video_nx2.c b/gx/video_nx2.c
 new file mode 100644
-index 0000000..60f605a
+index 0000000..e00db41
 --- /dev/null
 +++ b/gx/video_nx2.c
 @@ -0,0 +1,509 @@
 +/*
 + * video_nx2 - the Switch 2's own video decoder, through libounce.
 + *
-+ * It takes H.264 and VP8 up to 1080p (larger H.264 stalled it), and VP9 and AV1
-+ * up to 4K, also with 10 bits; HEVC it does not offer. It works on its own:
++ * It takes VP8 up to 1080p, and H.264, VP9 and AV1 up to 4K, the last two also
++ * with 10 bits; HEVC it does not offer. It works on its own:
 + * pictures come some time after their packets, in the order they are shown, and
 + * it takes no packets while all its images are full.
 + */
@@ -10485,9 +10485,9 @@ index 0000000..60f605a
 +	ViddecDecoderConfig ours = *config;
 +	Result rc = 0;
 +
-+	/* libounce's sizes are for 8 bits, and the one for more than 1080p was
-+	 * too small for VP9: 0xfa66f in place of the first picture. With twice
-+	 * as much all came. */
++	/* libounce's sizes are for 8 bits, and those for more than 1080p were too
++	 * small for VP9 and for H.264 with B-frames: 0xfa66f in place of the
++	 * first picture. With twice as much all came. */
 +	if (ten_bits || config->width * config->height > 1920 * 1088) {
 +		VideoDecoder *whole = (VideoDecoder *)((char *)d - offsetof(VideoDecoder, decoder));
 +
@@ -10624,7 +10624,7 @@ index 0000000..60f605a
 +		ViddecCodec codec;
 +		int whole_blocks, max_width, max_height;
 +	} known[GX_VIDEO_CODECS] = {           /* HEVC: nothing is small enough */
-+		[GX_VIDEO_H264] = { ViddecCodec_H264, 1, 1920, 1088 },
++		[GX_VIDEO_H264] = { ViddecCodec_H264, 1, 3840, 2176 },
 +		[GX_VIDEO_VP9] = { ViddecCodec_Vp9, 0, 3840, 2176 },
 +		[GX_VIDEO_AV1] = { ViddecCodec_Av1, 0, 3840, 2176 },
 +		[GX_VIDEO_VP8] = { ViddecCodec_Vp8, 0, 1920, 1088 },
