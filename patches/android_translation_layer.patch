@@ -1,5 +1,5 @@
 diff --git a/meson.build b/meson.build
-index c68eead..41a2e93 100644
+index c68eead..3af796e 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -54,6 +54,9 @@ if layer_shell_dep.found()
@@ -147,7 +147,7 @@ index c68eead..41a2e93 100644
                                                                    	dependency('gtk4', version: '>=4.14'), dependency('gl'), dependency('egl'), dependency('wayland-client'), dependency('jni'),
                                                                    	dependency('libportal'), dependency('sqlite3'), dependency('libavcodec', version: '>=59'), dependency('libdrm'),
 -                                                                  	dependency('gudev-1.0'), dependency('libswscale'), dependency('webkitgtk-6.0'), dependency('libsecret-1'), dependency('speech-dispatcher'),
-+                                                                  	dependency('gudev-1.0'), dependency('libswscale'), dependency('libsecret-1'), dependency('fontconfig'), dependency('pangoft2'), dependency('libwebp'),
++                                                                  	dependency('gudev-1.0'), dependency('libswscale'), dependency('libsecret-1'), dependency('fontconfig'), dependency('pangoft2'), dependency('libwebp'), dependency('libjpeg'),
                                                                          libart_dep, wayland_protos_dep, upcalls_header
                                                                    ],
 -                                                                  link_with: [ libandroid_so ],
@@ -2028,17 +2028,22 @@ index ccfbf23..0eeca2f 100644
  	gtk_snapshot_append_texture(snapshot, texture, &GRAPHENE_RECT_INIT(x, y, width, height));
  	g_object_unref(texture);
 diff --git a/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c b/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
-index 71bd89c..cf1c976 100644
+index 71bd89c..673cfa1 100644
 --- a/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
 +++ b/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
-@@ -1,5 +1,6 @@
+@@ -1,6 +1,11 @@
  #include <gtk/gtk.h>
++#include <setjmp.h>
++#include <stdio.h>
  #include <string.h>
-+#include <webp/decode.h>
  
++#include <jpeglib.h>
++#include <webp/decode.h>
++
  #include "../defines.h"
  #include "../util.h"
-@@ -21,15 +22,15 @@ static gssize java_input_stream_read(GInputStream *gstream, void *buffer, gsize
+ 
+@@ -21,15 +26,15 @@ static gssize java_input_stream_read(GInputStream *gstream, void *buffer, gsize
  	JavaInputStream *stream = ATL_JAVA_INPUT_STREAM(gstream);
  	JNIEnv *env = get_jni_env();
  
@@ -2060,7 +2065,7 @@ index 71bd89c..cf1c976 100644
  
  	return count;
  }
-@@ -54,13 +55,172 @@ static GInputStream *java_input_stream_new(JNIEnv *env, jobject is, jbyteArray s
+@@ -54,13 +59,217 @@ static GInputStream *java_input_stream_new(JNIEnv *env, jobject is, jbyteArray s
  	return &stream->parent_instance;
  }
  
@@ -2096,9 +2101,8 @@ index 71bd89c..cf1c976 100644
 +}
 +
 +/* the size the picture is to be decoded to, by the rules of Android's decoder */
-+static void scaled_size(JNIEnv *env, jobject opts, const uint8_t *data, int *width, int *height)
++static void scaled_size(JNIEnv *env, jobject opts, const uint8_t *data, int sample, int *width, int *height)
 +{
-+	int sample = _GET_INT_FIELD(opts, "inSampleSize");
 +	if (sample > 1) {
 +		gboolean round_up = data[0] == 0xFF; /* JPEG */
 +		*width = MAX(1, (*width + (round_up ? sample - 1 : 0)) / sample);
@@ -2121,45 +2125,82 @@ index 71bd89c..cf1c976 100644
 +	return texture;
 +}
 +
-+/* each new pixel is the average of the ones it covers */
-+static GdkTexture *scale_texture(GdkTexture *texture, int width, int height)
++/* takes the pixels */
++static GdkTexture *scale_pixels(uint8_t *src, int src_width, int src_height, int width, int height)
 +{
-+	int src_width = gdk_texture_get_width(texture);
-+	int src_height = gdk_texture_get_height(texture);
-+	uint8_t *src = g_malloc((gsize)src_width * src_height * 4);
-+	GdkTextureDownloader *downloader = gdk_texture_downloader_new(texture);
-+	gdk_texture_downloader_set_format(downloader, PIXEL_FORMAT);
-+	gdk_texture_downloader_download_into(downloader, src, (gsize)src_width * 4);
-+	gdk_texture_downloader_free(downloader);
 +	if (width == src_width && height == src_height)
 +		return texture_new_take(src, width, height);
 +
-+	uint8_t *dst = g_malloc((gsize)width * height * 4), *out = dst;
-+	guint32 *column = g_new(guint32, (gsize)src_width * 4); /* sums of the rows that make a new one */
-+	for (int y = 0; y < height; y++) {
-+		int y0 = (gint64)y * src_height / height;
-+		int y1 = MAX(y0 + 1, (gint64)(y + 1) * src_height / height);
-+		memset(column, 0, (gsize)src_width * 4 * sizeof(*column));
-+		for (int sy = y0; sy < y1; sy++) {
-+			const uint8_t *row = src + (gsize)sy * src_width * 4;
-+			for (int i = 0; i < src_width * 4; i++)
-+				column[i] += row[i];
-+		}
-+		for (int x = 0; x < width; x++, out += 4) {
-+			int x0 = (gint64)x * src_width / width;
-+			int x1 = MAX(x0 + 1, (gint64)(x + 1) * src_width / width);
-+			guint32 sum[4] = {0};
-+			for (int sx = x0; sx < x1; sx++)
-+				for (int c = 0; c < 4; c++)
-+					sum[c] += column[sx * 4 + c];
-+			guint32 share = (1 << 24) / ((guint32)(x1 - x0) * (y1 - y0));
-+			for (int c = 0; c < 4; c++)
-+				out[c] = (sum[c] * share + (1 << 23)) >> 24;
-+		}
-+	}
-+	g_free(column);
++	uint8_t *dst = g_malloc((gsize)width * height * 4);
++	cairo_surface_t *from = cairo_image_surface_create_for_data(src, CAIRO_FORMAT_ARGB32, src_width, src_height, src_width * 4);
++	cairo_surface_t *to = cairo_image_surface_create_for_data(dst, CAIRO_FORMAT_ARGB32, width, height, width * 4);
++	cairo_t *cr = cairo_create(to);
++	cairo_scale(cr, width / (double)src_width, height / (double)src_height);
++	cairo_set_source_surface(cr, from, 0, 0);
++	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++	cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
++	/* the fast filter leaves pixels out when the picture becomes smaller than half */
++	gboolean small = src_width > 2 * width || src_height > 2 * height;
++	cairo_pattern_set_filter(cairo_get_source(cr), small ? CAIRO_FILTER_GOOD : CAIRO_FILTER_BILINEAR);
++	cairo_paint(cr);
++	cairo_destroy(cr);
++	cairo_surface_destroy(to);
++	cairo_surface_destroy(from);
 +	g_free(src);
 +	return texture_new_take(dst, width, height);
++}
++
++struct jpeg_errors {
++	struct jpeg_error_mgr manager;
++	jmp_buf failed;
++};
++
++static void jpeg_failed(j_common_ptr info)
++{
++	longjmp(((struct jpeg_errors *)info->err)->failed, 1);
++}
++
++static void jpeg_no_message(j_common_ptr info)
++{
++}
++
++/* As Android does, lets the decoder leave out what is not needed for a half, a quarter or an eighth of the size.
++ * NULL: broken, too big for the memory, or of a kind that is left to GTK's decoder. */
++static GdkTexture *decode_jpeg(const uint8_t *data, gsize size, int sample, int width, int height)
++{
++	struct jpeg_decompress_struct info;
++	struct jpeg_errors errors;
++	uint8_t *volatile pixels = NULL;
++
++	info.err = jpeg_std_error(&errors.manager);
++	errors.manager.error_exit = jpeg_failed;
++	errors.manager.output_message = jpeg_no_message;
++	jpeg_create_decompress(&info);
++	if (setjmp(errors.failed)) {
++		jpeg_destroy_decompress(&info);
++		g_free(pixels);
++		return NULL;
++	}
++	jpeg_mem_src(&info, data, size);
++	jpeg_read_header(&info, TRUE);
++	if (info.num_components == 4) { /* CMYK */
++		jpeg_destroy_decompress(&info);
++		return NULL;
++	}
++	info.scale_denom = sample >= 8 ? 8 : sample >= 4 ? 4 : sample >= 2 ? 2 : 1;
++	info.out_color_space = JCS_EXT_BGRA; /* PIXEL_FORMAT */
++	jpeg_start_decompress(&info);
++	int src_width = info.output_width, src_height = info.output_height;
++	gsize stride = (gsize)src_width * 4;
++	if (!(pixels = g_try_malloc(stride * src_height)))
++		longjmp(errors.failed, 1);
++	while (info.output_scanline < src_height) {
++		uint8_t *row = pixels + stride * info.output_scanline;
++		jpeg_read_scanlines(&info, &row, 1);
++	}
++	jpeg_finish_decompress(&info);
++	jpeg_destroy_decompress(&info);
++	return scale_pixels(pixels, src_width, src_height, width, height);
 +}
 +
 +static GdkTexture *decode_webp(const uint8_t *data, gsize size, int width, int height, GError **error)
@@ -2184,20 +2225,21 @@ index 71bd89c..cf1c976 100644
 +	return texture_new_take(pixels, width, height);
 +}
 +
-+/* GTK has PNG and JPEG decoders of its own. What it leaves to gdk-pixbuf would
-+ * be decoded in processes of their own, and the console has only one. */
++/* GTK has a PNG decoder of its own, and a JPEG decoder for what decode_jpeg() leaves. What it leaves to
++ * gdk-pixbuf would be decoded in processes of their own, and the console has only one. */
 +static GdkTexture *decode(JNIEnv *env, GBytes *bytes, jobject opts, GError **error)
 +{
 +	gsize size;
 +	const uint8_t *data = g_bytes_get_data(bytes, &size);
-+	int width, height;
++	int width, height, sample = 1;
 +
 +	if (!read_size(data, size, &width, &height)) {
 +		g_set_error_literal(error, GDK_TEXTURE_ERROR, GDK_TEXTURE_ERROR_UNSUPPORTED_FORMAT, "neither WebP nor PNG nor JPEG");
 +		return NULL;
 +	}
 +	if (opts) {
-+		scaled_size(env, opts, data, &width, &height);
++		sample = _GET_INT_FIELD(opts, "inSampleSize");
++		scaled_size(env, opts, data, sample, &width, &height);
 +		_SET_INT_FIELD(opts, "outWidth", width);
 +		_SET_INT_FIELD(opts, "outHeight", height);
 +		if (_GET_BOOL_FIELD(opts, "inJustDecodeBounds"))
@@ -2205,12 +2247,20 @@ index 71bd89c..cf1c976 100644
 +	}
 +	if (WebPGetInfo(data, size, NULL, NULL))
 +		return decode_webp(data, size, width, height, error);
-+	GdkTexture *decoded = gdk_texture_new_from_bytes(bytes, error);
-+	if (!decoded)
++	GdkTexture *texture = data[0] == 0xFF ? decode_jpeg(data, size, sample, width, height) : NULL;
++	if (texture)
++		return texture;
++	texture = gdk_texture_new_from_bytes(bytes, error);
++	if (!texture)
 +		return NULL;
-+	GdkTexture *scaled = scale_texture(decoded, width, height);
-+	g_object_unref(decoded);
-+	return scaled;
++	int src_width = gdk_texture_get_width(texture), src_height = gdk_texture_get_height(texture);
++	uint8_t *pixels = g_malloc((gsize)src_width * src_height * 4);
++	GdkTextureDownloader *downloader = gdk_texture_downloader_new(texture);
++	gdk_texture_downloader_set_format(downloader, PIXEL_FORMAT);
++	gdk_texture_downloader_download_into(downloader, pixels, (gsize)src_width * 4);
++	gdk_texture_downloader_free(downloader);
++	g_object_unref(texture);
++	return scale_pixels(pixels, src_width, src_height, width, height);
 +}
 +
  JNIEXPORT jlong JNICALL Java_android_graphics_BitmapFactory_nativeDecodeStream(JNIEnv *env, jclass, jobject is, jbyteArray storage, jobject outPadding, jobject opts)
