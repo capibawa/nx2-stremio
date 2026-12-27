@@ -6426,7 +6426,7 @@ index 236158c..f113a09 100644
 +	return result > 0 ? _JSTRING(text) : NULL;
  }
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.c b/src/api-impl-jni/widgets/WrapperWidget.c
-index baa8d00..db8be89 100644
+index baa8d00..9dbf717 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.c
 +++ b/src/api-impl-jni/widgets/WrapperWidget.c
 @@ -1,10 +1,12 @@
@@ -6685,7 +6685,8 @@ index baa8d00..db8be89 100644
 +		timing.key = key;
 +	}
 +}
-+
+ 
+-	jobject key_event = J_new__KeyEvent(env, (jlong)0, (jlong)0, ACTION_DOWN, map_key_code(keyval), 0, map_meta_state(state));
 +/* OK and Back do what they do when they are let go: from then on, if nothing was drawn until then */
 +static void timing_released(void)
 +{
@@ -6714,8 +6715,7 @@ index baa8d00..db8be89 100644
 +			g_print("button %s: %d ms to the next picture\n", gdk_keyval_name(timing.key), (int)(time / 1000));
 +	}
 +}
- 
--	jobject key_event = J_new__KeyEvent(env, (jlong)0, (jlong)0, ACTION_DOWN, map_key_code(keyval), 0, map_meta_state(state));
++
 +static gint64 timing_lap(void)
 +{
 +	gint64 now = g_get_monotonic_time();
@@ -6977,8 +6977,40 @@ index baa8d00..db8be89 100644
  }
  
  static gboolean on_touch_event_consume(GtkEventControllerLegacy *controller, GdkEvent *event)
+@@ -549,31 +813,3 @@ void wrapper_widget_consume_touch_events(WrapperWidget *wrapper)
+ 	gtk_widget_add_controller(GTK_WIDGET(wrapper), controller);
+ 	g_object_set_data(G_OBJECT(wrapper), "on_touch_listener", controller);
+ }
+-
+-// ComposeUI layouts need to know when to redraw native widgets. There is no way in GTK to get
+-// notified about invalidations on specific widgets, but we get that global invalidation from the
+-// frame clock. Just flag it as invalidated on every global invalidation. The redraw will be a
+-// no-op in GTK anyway if redraw was not needed for the specific widget.
+-static void on_paint(GdkFrameClock *self, WrapperWidget *wrapper)
+-{
+-	JNIEnv *env = get_jni_env();
+-	J__View__propagateInvalidation(env, wrapper->jobj);
+-}
+-
+-static void on_realize(GtkWidget *wrapper, gpointer user_data)
+-{
+-	GdkFrameClock *clock = gtk_widget_get_frame_clock(wrapper);
+-	g_signal_connect(clock, "paint", G_CALLBACK(on_paint), wrapper);
+-}
+-
+-static void on_unrealize(GtkWidget *wrapper, gpointer user_data)
+-{
+-	GdkFrameClock *clock = gtk_widget_get_frame_clock(wrapper);
+-	g_signal_handlers_disconnect_by_data(clock, wrapper);
+-}
+-
+-void wrapper_widget_register_invalidation_listener(WrapperWidget *wrapper)
+-{
+-	g_signal_connect(wrapper, "realize", G_CALLBACK(on_realize), NULL);
+-	g_signal_connect(wrapper, "unrealize", G_CALLBACK(on_unrealize), NULL);
+-}
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.h b/src/api-impl-jni/widgets/WrapperWidget.h
-index 0599b5d..ed03585 100644
+index 0599b5d..d4a70c6 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.h
 +++ b/src/api-impl-jni/widgets/WrapperWidget.h
 @@ -9,7 +9,10 @@ G_DECLARE_FINAL_TYPE(WrapperWidget, wrapper_widget, WRAPPER, WIDGET, GtkWidget)
@@ -7014,7 +7046,7 @@ index 0599b5d..ed03585 100644
  };
  
  struct _WrapperWidgetClass {
-@@ -34,14 +51,31 @@ struct _WrapperWidgetClass {
+@@ -34,14 +51,30 @@ struct _WrapperWidgetClass {
  extern GtkWidget *currently_unmapping;
  
  GtkWidget *wrapper_widget_new(void);
@@ -7040,7 +7072,7 @@ index 0599b5d..ed03585 100644
 +void wrapper_widget_draw(WrapperWidget *wrapper, GdkPaintable *paintable, GtkSnapshot *snapshot);
 +void wrapper_widget_place(WrapperWidget *wrapper);
  void wrapper_widget_consume_touch_events(WrapperWidget *wrapper);
- void wrapper_widget_register_invalidation_listener(WrapperWidget *wrapper);
+-void wrapper_widget_register_invalidation_listener(WrapperWidget *wrapper);
  
  void _setOnTouchListener(JNIEnv *env, jobject this, GtkWidget *widget);
 +GtkEventController *window_touch_controller_new(WrapperWidget *root_view);
