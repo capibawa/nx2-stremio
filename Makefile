@@ -51,7 +51,7 @@ $L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh patches/ffmpeg.patch $(call fil
 # the Android layer: its Java, its C, and its compiled Java and that of the core library
 $L/layer-java: $L/downloads build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)
 $L/layer-c: $L/layer-java $(GX)/gxhost.h $(GX)/guest/gxhost.c $(filter %.c %.h,$(call files,$(LAYER)/src)); $(call in,tools,bash build/layer.sh c)
-$L/compile-core: $L/dex2oat $L/wolfssl build/compile.sh build/image/artpatch.py $(call files,build/compile); $(call in,tools,bash build/compile.sh core)
+$L/compile-core: $L/dex2oat $L/wolfssl build/compile.sh build/corejava.sh build/image/artpatch.py $(call files,build/compile projects/art_standalone/libcore/ojluni/src/main/java/java/util); $(call in,tools,bash build/compile.sh core)
 $L/compile-layer: $L/compile-core $L/layer-java; $(call in,tools,bash build/compile.sh layer)
 
 # what the console gets

@@ -1416,7 +1416,7 @@ index 57538b8c..8b37c74e 100644
          long now = currentDate.getTime();
  
 diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
-index 3879c5db..2d13372e 100644
+index 3879c5db..7bf97408 100644
 --- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
 +++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
 @@ -801,6 +801,9 @@ public class WolfSSLEngineHelper {
@@ -1481,3 +1481,95 @@ index e5eb1a90..f8e47efb 100644
      /**
       * Should be called on shutdown to save the session pointer
       */
+diff --git a/libcore/ojluni/src/main/java/java/util/AbstractMap.java b/libcore/ojluni/src/main/java/java/util/AbstractMap.java
+index bdcfcc83..2609b5b0 100644
+--- a/libcore/ojluni/src/main/java/java/util/AbstractMap.java
++++ b/libcore/ojluni/src/main/java/java/util/AbstractMap.java
+@@ -475,6 +475,9 @@ public abstract class AbstractMap<K,V> implements Map<K,V> {
+     public boolean equals(Object o) {
+         if (o == this)
+             return true;
++        // Stremio compares thousands of empty maps: here without interface calls and iterators
++        if (o != null && o.getClass() == getClass() && size() == 0)
++            return ((AbstractMap<?,?>) o).size() == 0;
+ 
+         if (!(o instanceof Map))
+             return false;
+diff --git a/libcore/ojluni/src/main/java/java/util/ArrayList.java b/libcore/ojluni/src/main/java/java/util/ArrayList.java
+index d65bf1f1..2a2ef32c 100644
+--- a/libcore/ojluni/src/main/java/java/util/ArrayList.java
++++ b/libcore/ojluni/src/main/java/java/util/ArrayList.java
+@@ -314,6 +314,61 @@ public class ArrayList<E> extends AbstractList<E>
+         return indexOf(o) >= 0;
+     }
+ 
++    // From OpenJDK 17, as in Android 14: without the iterators of AbstractList's
++    public boolean equals(Object o) {
++        if (o == this)
++            return true;
++        if (!(o instanceof List))
++            return false;
++
++        final int expectedModCount = modCount;
++        // ArrayList can be subclassed and given arbitrary behavior, but we can
++        // still deal with the common case where o is ArrayList precisely
++        boolean equal = (o.getClass() == ArrayList.class)
++            ? equalsArrayList((ArrayList<?>) o)
++            : equalsRange((List<?>) o, size);
++
++        if (modCount != expectedModCount)
++            throw new ConcurrentModificationException();
++        return equal;
++    }
++
++    private boolean equalsRange(List<?> other, int to) {
++        final Object[] es = elementData;
++        if (to > es.length)
++            throw new ConcurrentModificationException();
++        Iterator<?> oit = other.iterator();
++        ArrayList<?> shown = oit.getClass() == Itr.class ? ((ArrayList<?>.Itr) oit).whole() : null;
++        if (shown != null)   // a list around an ArrayList, as those of Stremio's messages
++            return equalsArrayList(shown);
++        for (int i = 0; i < to; i++) {
++            if (!oit.hasNext() || !Objects.equals(es[i], oit.next()))
++                return false;
++        }
++        return !oit.hasNext();
++    }
++
++    private boolean equalsArrayList(ArrayList<?> other) {
++        final int otherModCount = other.modCount;
++        final int s = size;
++        boolean equal = s == other.size;
++        if (equal) {
++            final Object[] otherEs = other.elementData;
++            final Object[] es = elementData;
++            if (s > es.length || s > otherEs.length)
++                throw new ConcurrentModificationException();
++            for (int i = 0; i < s; i++) {
++                if (!Objects.equals(es[i], otherEs[i])) {
++                    equal = false;
++                    break;
++                }
++            }
++        }
++        if (other.modCount != otherModCount)
++            throw new ConcurrentModificationException();
++        return equal;
++    }
++
+     /**
+      * Returns the index of the first occurrence of the specified element
+      * in this list, or -1 if this list does not contain the element.
+@@ -850,6 +905,11 @@ public class ArrayList<E> extends AbstractList<E>
+         int lastRet = -1; // index of last element returned; -1 if no such
+         int expectedModCount = modCount;
+ 
++        /** The list, if this iterator has yet to return all of it. */
++        ArrayList<E> whole() {
++            return cursor == 0 && limit == size ? ArrayList.this : null;
++        }
++
+         public boolean hasNext() {
+             return cursor < limit;
+         }
