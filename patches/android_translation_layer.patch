@@ -5860,7 +5860,7 @@ index 236158c..f113a09 100644
 +	return result > 0 ? _JSTRING(text) : NULL;
  }
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.c b/src/api-impl-jni/widgets/WrapperWidget.c
-index baa8d00..6b0f15f 100644
+index baa8d00..b09894e 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.c
 +++ b/src/api-impl-jni/widgets/WrapperWidget.c
 @@ -1,10 +1,12 @@
@@ -6034,7 +6034,7 @@ index baa8d00..6b0f15f 100644
  		default:
  			return key_code;
  	}
-@@ -410,28 +458,202 @@ static int map_meta_state(GdkModifierType state)
+@@ -410,28 +458,209 @@ static int map_meta_state(GdkModifierType state)
  #define ACTION_DOWN 0
  #define ACTION_UP   1
  
@@ -6046,6 +6046,8 @@ index baa8d00..6b0f15f 100644
 +static struct {
 +	gint64 since, last, update, layout, paint;
 +	int frames;
++	gint64 begun, longest;
++	int over; /* frames that took longer than the screen gives them */
 +	/* What is felt: the time from one picture to the next while things move, and from a button to the picture after it. */
 +	gint64 shown, moving_time, longest_gap;
 +	int moving, late;
@@ -6110,6 +6112,7 @@ index baa8d00..6b0f15f 100644
 +	switch (GPOINTER_TO_INT(phase)) {
 +		case GDK_FRAME_CLOCK_PHASE_BEFORE_PAINT:
 +			timing_lap();
++			timing.begun = timing.last;
 +			break;
 +		case GDK_FRAME_CLOCK_PHASE_UPDATE:
 +			timing.update += timing_lap();
@@ -6120,19 +6123,23 @@ index baa8d00..6b0f15f 100644
 +		case GDK_FRAME_CLOCK_PHASE_PAINT:
 +			timing.paint += timing_lap();
 +			timing.frames++;
++			timing.longest = MAX(timing.longest, timing.last - timing.begun);
++			if (timing.last - timing.begun > G_USEC_PER_SEC / 60)
++				timing.over++;
 +			timing_shown();
 +			if (timing.last - timing.since < 5 * G_USEC_PER_SEC)
 +				break;
 +			if (timing.since)
-+				g_print("drawing: %d frames in %d ms; each: animations %d us, layout %d us, views %d us, pixels %d us\n",
++				g_print("drawing: %d frames in %d ms; each: animations %d us, layout %d us, views %d us, pixels %d us; %d over 16 ms, longest %d ms\n",
 +				        timing.frames, (int)((timing.last - timing.since) / 1000), (int)(timing.update / timing.frames), (int)(timing.layout / timing.frames),
-+				        (int)(views_time / timing.frames), (int)((timing.paint - views_time) / timing.frames));
++				        (int)(views_time / timing.frames), (int)((timing.paint - views_time) / timing.frames),
++				        timing.over, (int)(timing.longest / 1000));
 +			if (timing.moving)
 +				g_print("moving: %d pictures, %d ms apart, %d late, longest %d ms; button to picture: %d times, %d ms, longest %d ms\n",
 +				        timing.moving, (int)(timing.moving_time / timing.moving / 1000), timing.late, (int)(timing.longest_gap / 1000),
 +				        timing.presses, (int)(timing.presses ? timing.press_time / timing.presses / 1000 : 0), (int)(timing.longest_press / 1000));
 +			timing.since = timing.last;
-+			timing.update = timing.layout = timing.paint = views_time = timing.frames = 0;
++			timing.update = timing.layout = timing.paint = views_time = timing.frames = timing.longest = timing.over = 0;
 +			timing.moving_time = timing.longest_gap = timing.moving = timing.late = 0;
 +			timing.press_time = timing.longest_press = timing.presses = 0;
 +			break;
@@ -6249,7 +6256,7 @@ index baa8d00..6b0f15f 100644
  }
  
  GtkWidget *currently_unmapping = NULL;
-@@ -442,14 +664,14 @@ static void root_changed_cb(WrapperWidget *wrapper, GParamSpec *pspec, gpointer
+@@ -442,14 +671,14 @@ static void root_changed_cb(WrapperWidget *wrapper, GParamSpec *pspec, gpointer
  	JNIEnv *env = get_jni_env();
  
  	if (root) {
@@ -6266,7 +6273,7 @@ index baa8d00..6b0f15f 100644
  	if (!root)
  		currently_unmapping = NULL;
  }
-@@ -489,15 +711,6 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
+@@ -489,15 +718,6 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
  		wrapper->have_custom_computeScroll = true;
  	}
  
@@ -6282,7 +6289,7 @@ index baa8d00..6b0f15f 100644
  	g_signal_connect(wrapper, "notify::root", G_CALLBACK(root_changed_cb), NULL);
  }
  
-@@ -509,18 +722,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
+@@ -509,18 +729,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
  
  void wrapper_widget_set_background(WrapperWidget *wrapper, GdkPaintable *paintable)
  {
