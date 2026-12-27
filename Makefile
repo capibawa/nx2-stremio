@@ -63,4 +63,4 @@ $L/test-libc: $L/libc $(call files,test/libc); $(call in,tools,bash test/libc/ru
 $L/test-gx: $L/ffmpeg-pc $L/downloads build/pc.sh $(call files,$(GX)); $(call in,tests,bash build/pc.sh)
 $L/compile-app: $L/compile-layer image/compiler; $(call in,tools,bash build/compile.sh app)
 $L/test-server: $L/container-tests $L/downloads build/pretend.sh test/testca.py test/chain.py; $(call in,tests,bash build/pretend.sh)
-$L/test-image: $L/image $L/compile-app $L/test-server build/image-test.sh; $(call in,tools,bash build/image-test.sh)
+$L/test-image: $L/image $L/compile-app $L/test-server build/image-test.sh test/fewrefs.py; $(call in,tools,bash build/image-test.sh)

@@ -4740,7 +4740,7 @@ index 0000000..29a176b
 +	return frame_wanted;
 +}
 diff --git a/src/api-impl-jni/views/android_view_View.c b/src/api-impl-jni/views/android_view_View.c
-index 9275010..ef9e1d2 100644
+index 9275010..1349025 100644
 --- a/src/api-impl-jni/views/android_view_View.c
 +++ b/src/api-impl-jni/views/android_view_View.c
 @@ -34,6 +34,8 @@ enum {
@@ -4752,10 +4752,21 @@ index 9275010..ef9e1d2 100644
  struct pointer {
  	int id;
  	int index;
-@@ -71,10 +73,34 @@ static void java_widget_dispose(GObject *java_widget)
+@@ -61,6 +63,7 @@ struct _JavaWidget {
+ 	GtkWidget parent_instance;
+ };
+ G_DECLARE_FINAL_TYPE(JavaWidget, java_widget, JAVA, WIDGET, GtkWidget)
++G_DEFINE_TYPE(JavaWidget, java_widget, GTK_TYPE_WIDGET)
+ static void java_widget_dispose(GObject *java_widget)
+ {
+ 	GtkWidget *widget = GTK_WIDGET(java_widget);
+@@ -70,13 +73,38 @@ static void java_widget_dispose(GObject *java_widget)
+ 		gtk_widget_unparent(child);
  		child = _child;
  	}
- }
++	/* frees the layout, whose weak reference to the view counts: the runtime ends the app at 51200 of them */
++	G_OBJECT_CLASS(java_widget_parent_class)->dispose(java_widget);
++}
 +static void java_widget_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
 +{
 +	WrapperWidget *wrapper = WRAPPER_WIDGET(gtk_widget_get_parent(widget));
@@ -4778,16 +4789,18 @@ index 9275010..ef9e1d2 100644
 +	}
 +	(*env)->ReleaseLongArrayElements(env, children, widgets, JNI_ABORT);
 +	(*env)->DeleteLocalRef(env, children);
-+}
+ }
  static void java_widget_init(JavaWidget *java_widget) {}
  static void java_widget_class_init(JavaWidgetClass *class)
  {
  	G_OBJECT_CLASS(class)->dispose = java_widget_dispose;
 +	GTK_WIDGET_CLASS(class)->snapshot = java_widget_snapshot;
  }
- G_DEFINE_TYPE(JavaWidget, java_widget, GTK_TYPE_WIDGET)
+-G_DEFINE_TYPE(JavaWidget, java_widget, GTK_TYPE_WIDGET)
  
-@@ -84,6 +110,12 @@ bool view_dispatch_motionevent(JNIEnv *env, WrapperWidget *wrapper, GtkPropagati
+ bool view_dispatch_motionevent(JNIEnv *env, WrapperWidget *wrapper, GtkPropagationPhase phase, jobject motion_event, gpointer event, int action)
+ {
+@@ -84,6 +112,12 @@ bool view_dispatch_motionevent(JNIEnv *env, WrapperWidget *wrapper, GtkPropagati
  
  	jobject this = wrapper->jobj;
  
@@ -4800,7 +4813,7 @@ index 9275010..ef9e1d2 100644
  	if (cancel_triggerer == wrapper) { // cancel done
  		canceled_event = NULL;
  		cancel_triggerer = NULL;
-@@ -93,8 +125,7 @@ bool view_dispatch_motionevent(JNIEnv *env, WrapperWidget *wrapper, GtkPropagati
+@@ -93,8 +127,7 @@ bool view_dispatch_motionevent(JNIEnv *env, WrapperWidget *wrapper, GtkPropagati
  		if (synthetic_propagation_failed != event) { // New event. Try to handle again.
  			synthetic_propagation_failed = NULL;
  			ret = J__View__dispatchTouchEvent(env, this, motion_event);
@@ -4810,7 +4823,7 @@ index 9275010..ef9e1d2 100644
  		}
  		if (synthetic_propagation_failed) {
  			// The app tried to synthetically propagate the event to a GTK widget, but that is not possible in GTK4,
-@@ -118,8 +149,7 @@ bool view_dispatch_motionevent(JNIEnv *env, WrapperWidget *wrapper, GtkPropagati
+@@ -118,8 +151,7 @@ bool view_dispatch_motionevent(JNIEnv *env, WrapperWidget *wrapper, GtkPropagati
  		ret = J__View__onTouchEventInternal(env, this, motion_event);
  	}
  
@@ -4820,7 +4833,7 @@ index 9275010..ef9e1d2 100644
  
  	if (action == ACTION_UP || action == ACTION_CANCEL)
  		wrapper->intercepting_touch = false;
-@@ -150,6 +180,8 @@ static bool call_ontouch_callback(WrapperWidget *wrapper, int action, struct poi
+@@ -150,6 +182,8 @@ static bool call_ontouch_callback(WrapperWidget *wrapper, int action, struct poi
  	ret = view_dispatch_motionevent(env, wrapper, phase, motion_event, event, action);
  
  	(*env)->DeleteLocalRef(env, motion_event);
@@ -4829,7 +4842,7 @@ index 9275010..ef9e1d2 100644
  
  	return ret;
  }
-@@ -159,8 +191,8 @@ static void call_hover_callback(jobject this, int action, float x, float y, floa
+@@ -159,8 +193,8 @@ static void call_hover_callback(jobject this, int action, float x, float y, floa
  	JNIEnv *env = get_jni_env();
  	jobject motion_event = J_new__MotionEvent__single(env, SOURCE_CLASS_POINTER, action, 0, x, y, x, y);
  	J__View__dispatchHoverEvent(env, this, motion_event);
@@ -4840,7 +4853,7 @@ index 9275010..ef9e1d2 100644
  }
  
  static void transform_coords_to_widget_relative(GtkWidget *widget, double *x, double *y)
-@@ -195,7 +227,7 @@ void remove_pointer_fast(GPtrArray *pointer_indices, struct pointer *pointer)
+@@ -195,7 +229,7 @@ void remove_pointer_fast(GPtrArray *pointer_indices, struct pointer *pointer)
  static bool action_up_already_handled = false;
  
  // TODO: find a way to reconcile this with libandroid/input.c?
@@ -4849,7 +4862,7 @@ index 9275010..ef9e1d2 100644
  {
  	double x;
  	double y;
-@@ -243,8 +275,7 @@ static gboolean on_pointer_event(GtkEventControllerLegacy *event_controller, Gdk
+@@ -243,8 +277,7 @@ static gboolean on_pointer_event(GtkEventControllerLegacy *event_controller, Gdk
  			return false;
  	}
  
@@ -4859,7 +4872,7 @@ index 9275010..ef9e1d2 100644
  	GtkPropagationPhase phase = gtk_event_controller_get_propagation_phase(GTK_EVENT_CONTROLLER(event_controller));
  	guint32 timestamp = gdk_event_get_time(event);
  
-@@ -297,12 +328,31 @@ static gboolean on_event(GtkEventControllerLegacy *event_controller, GdkEvent *e
+@@ -297,12 +330,31 @@ static gboolean on_event(GtkEventControllerLegacy *event_controller, GdkEvent *e
  		case GDK_TOUCH_END:
  		case GDK_MOTION_NOTIFY:
  		case GDK_TOUCH_UPDATE:
@@ -4892,7 +4905,7 @@ index 9275010..ef9e1d2 100644
  static void on_click(GtkGestureClick *gesture, int n_press, double x, double y, gpointer user_data)
  {
  	JNIEnv *env = get_jni_env();
-@@ -311,8 +361,7 @@ static void on_click(GtkGestureClick *gesture, int n_press, double x, double y,
+@@ -311,8 +363,7 @@ static void on_click(GtkGestureClick *gesture, int n_press, double x, double y,
  
  	jboolean handled = J__View__performClick(env, wrapper->jobj);
  
@@ -4902,7 +4915,7 @@ index 9275010..ef9e1d2 100644
  
  	if (handled) {
  		gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
-@@ -368,8 +417,7 @@ static gboolean scroll_cb(GtkEventControllerScroll *controller, gdouble dx, gdou
+@@ -368,8 +419,7 @@ static gboolean scroll_cb(GtkEventControllerScroll *controller, gdouble dx, gdou
  	                                                  gdk_event_get_time(event), x, y, raw_x, raw_y, dx, -dy);
  
  	gboolean ret = J__View__dispatchGenericMotionEvent(env, this, motion_event);
@@ -4912,7 +4925,7 @@ index 9275010..ef9e1d2 100644
  
  	// HACK: replay last hover event to work around scrolling issues in composeUI apps
  	if (wrapper->hover_x && wrapper->hover_y)
-@@ -444,7 +492,6 @@ void _setOnTouchListener(JNIEnv *env, jobject this, GtkWidget *widget)
+@@ -444,7 +494,6 @@ void _setOnTouchListener(JNIEnv *env, jobject this, GtkWidget *widget)
  		gtk_widget_size_allocate(GTK_WIDGET(wrapper), &(GtkAllocation){.x = 0, .y = 0, .width = wrapper->real_width, .height = wrapper->real_height}, 0);
  
  	wrapper->needs_allocation = true;
@@ -4920,7 +4933,17 @@ index 9275010..ef9e1d2 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_nativeSetOnTouchListener(JNIEnv *env, jobject this, jlong widget_ptr)
-@@ -625,7 +672,7 @@ JNIEXPORT void JNICALL Java_android_view_View_nativeInvalidate(JNIEnv *env, jcla
+@@ -585,7 +634,8 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setVisibility(JNIEnv *env,
+ 
+ JNIEXPORT jlong JNICALL Java_android_view_View_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	WrapperWidget *wrapper = g_object_ref(WRAPPER_WIDGET(wrapper_widget_new()));
++	/* taken over from GTK, which else keeps it for a parent that some views never get */
++	WrapperWidget *wrapper = g_object_ref_sink(WRAPPER_WIDGET(wrapper_widget_new()));
+ 	GtkWidget *widget = g_object_new(java_widget_get_type(), NULL);
+ 	gtk_widget_set_layout_manager(widget, android_layout_new(this));
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), widget);
+@@ -625,7 +675,7 @@ JNIEXPORT void JNICALL Java_android_view_View_nativeInvalidate(JNIEnv *env, jcla
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1destructor(JNIEnv *env, jobject this, jlong widget_ptr)
  {
@@ -4929,7 +4952,7 @@ index 9275010..ef9e1d2 100644
  }
  
  #define MEASURE_SPEC_UNSPECIFIED (0 << 30)
-@@ -677,30 +724,51 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1layout(JNIEnv *env, jobjec
+@@ -677,30 +727,51 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1layout(JNIEnv *env, jobjec
  {
  	GtkWidget *widget = gtk_widget_get_parent(GTK_WIDGET(_PTR(widget_ptr)));
  
@@ -4995,7 +5018,7 @@ index 9275010..ef9e1d2 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1requestLayout(JNIEnv *env, jobject this, jlong widget_ptr)
-@@ -713,28 +781,10 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1requestLayout(JNIEnv *env,
+@@ -713,28 +784,10 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1requestLayout(JNIEnv *env,
  /* we kinda need per-widget css */
  #pragma GCC diagnostic push
  #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -5026,7 +5049,7 @@ index 9275010..ef9e1d2 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1setBackgroundDrawable(JNIEnv *env, jobject this, jlong widget_ptr, jlong paintable_ptr)
-@@ -745,22 +795,15 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setBackgroundDrawable(JNIE
+@@ -745,22 +798,15 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setBackgroundDrawable(JNIE
  	GtkWidget *widget = GTK_WIDGET(_PTR(widget_ptr));
  	GdkPaintable *paintable = GDK_PAINTABLE(_PTR(paintable_ptr));
  	wrapper_widget_set_background(WRAPPER_WIDGET(gtk_widget_get_parent(widget)), paintable);
@@ -5058,7 +5081,7 @@ index 9275010..ef9e1d2 100644
  }
  #pragma GCC diagnostic pop
  
-@@ -798,8 +841,7 @@ static void on_long_click(GtkGestureLongPress *gesture, double x, double y, gpoi
+@@ -798,8 +844,7 @@ static void on_long_click(GtkGestureLongPress *gesture, double x, double y, gpoi
  
  	bool ret = J__View__performLongClick(env, wrapper->jobj, x, y);
  
@@ -5068,7 +5091,7 @@ index 9275010..ef9e1d2 100644
  
  	if (ret)
  		gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
-@@ -843,8 +885,13 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1drawBackground(JNIEnv *env
+@@ -843,8 +888,13 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1drawBackground(JNIEnv *env
  {
  	WrapperWidget *wrapper = WRAPPER_WIDGET(gtk_widget_get_parent(GTK_WIDGET(_PTR(widget_ptr))));
  	GdkSnapshot *snapshot = GDK_SNAPSHOT(_PTR(snapshot_ptr));
@@ -5084,7 +5107,7 @@ index 9275010..ef9e1d2 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1drawContent(JNIEnv *env, jobject this, jlong widget_ptr, jlong snapshot_ptr)
-@@ -937,31 +984,20 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1removeClasses(JNIEnv *env,
+@@ -937,31 +987,20 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1removeClasses(JNIEnv *env,
  	}
  }
  
@@ -5123,7 +5146,7 @@ index 9275010..ef9e1d2 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1keep_1screen_1on(JNIEnv *env, jobject this, jlong widget_ptr, jboolean enable)
-@@ -989,7 +1025,8 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsAttachedToWindow(JNIEn
+@@ -989,7 +1028,8 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsAttachedToWindow(JNIEn
  JNIEXPORT jobject JNICALL Java_android_view_View_native_1get_1window(JNIEnv *env, jobject this, jlong widget_ptr)
  {
  	GtkWidget *widget = GTK_WIDGET(_PTR(widget_ptr));
@@ -5251,10 +5274,15 @@ index 199fbf4..1fa8d90 100644
  	} else {
  		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1predraw_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016w64x\n", have_listeners, signal_handle);
 diff --git a/src/api-impl-jni/views/android_view_WindowManagerImpl.c b/src/api-impl-jni/views/android_view_WindowManagerImpl.c
-index 560084b..80c5ef5 100644
+index 560084b..19380bb 100644
 --- a/src/api-impl-jni/views/android_view_WindowManagerImpl.c
 +++ b/src/api-impl-jni/views/android_view_WindowManagerImpl.c
-@@ -21,6 +21,10 @@ JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1addView(JNIEn
+@@ -17,10 +17,14 @@ JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1addView(JNIEn
+ 		// TODO: handle toplevel windows properly
+ 		printf("WARNING: non subwindow types not implemented properly in WindowManagerImpl\n");
+ 	}
+-	GtkPopover *popover = GTK_POPOVER(g_object_ref(gtk_popover_new()));
++	GtkPopover *popover = GTK_POPOVER(g_object_ref_sink(gtk_popover_new()));
  	gtk_popover_set_child(popover, gtk_widget_get_parent(widget));
  	printf("::: x=%d, y=%d, width=%d, height=%d\n", x, y, width, height);
  	gtk_popover_set_autohide(popover, FALSE);
@@ -5958,7 +5986,7 @@ index 0599b5d..b73d3b1 100644
  
  #endif
 diff --git a/src/api-impl-jni/widgets/android_view_SurfaceView.c b/src/api-impl-jni/widgets/android_view_SurfaceView.c
-index 11b6564..c3965e7 100644
+index 11b6564..5ec3deb 100644
 --- a/src/api-impl-jni/widgets/android_view_SurfaceView.c
 +++ b/src/api-impl-jni/widgets/android_view_SurfaceView.c
 @@ -3,16 +3,114 @@
@@ -6128,7 +6156,7 @@ index 11b6564..c3965e7 100644
  
  	signals[RESIZE] =
  	    g_signal_new("resize",
-@@ -112,47 +225,28 @@ void surface_view_widget_set_texture(SurfaceViewWidget *surface_view_widget, Gdk
+@@ -112,52 +225,33 @@ void surface_view_widget_set_texture(SurfaceViewWidget *surface_view_widget, Gdk
  
  // ---
  
@@ -6194,6 +6222,12 @@ index 11b6564..c3965e7 100644
  }
  
  JNIEXPORT jlong JNICALL Java_android_view_SurfaceView_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *dummy = surface_view_widget_new();
+ 	gtk_widget_set_name(dummy, "dummy widget for SurfaceView");
+ 	GtkWidget *graphics_offload = gtk_graphics_offload_new(dummy);
 @@ -167,16 +261,6 @@ JNIEXPORT jlong JNICALL Java_android_view_SurfaceView_native_1constructor(JNIEnv
  	gtk_widget_set_hexpand(wrapper, true);
  	gtk_widget_set_vexpand(wrapper, true);
@@ -6459,11 +6493,37 @@ index 07c7605..0000000
 -		gtk_widget_insert_after(picture, box, NULL);
 -	}
 -}
+diff --git a/src/api-impl-jni/widgets/android_widget_CheckBox.c b/src/api-impl-jni/widgets/android_widget_CheckBox.c
+index 52cec24..c1c790c 100644
+--- a/src/api-impl-jni/widgets/android_widget_CheckBox.c
++++ b/src/api-impl-jni/widgets/android_widget_CheckBox.c
+@@ -13,7 +13,7 @@ static void on_checked_state_changed(GObject *self, GParamSpec *pspec, WrapperWi
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_CheckBox_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *button = gtk_check_button_new();
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), button);
+ 	wrapper_widget_set_jobject(WRAPPER_WIDGET(wrapper), env, this);
+diff --git a/src/api-impl-jni/widgets/android_widget_CompoundButton.c b/src/api-impl-jni/widgets/android_widget_CompoundButton.c
+index 730db24..06b0901 100644
+--- a/src/api-impl-jni/widgets/android_widget_CompoundButton.c
++++ b/src/api-impl-jni/widgets/android_widget_CompoundButton.c
+@@ -13,7 +13,7 @@ static void on_checked_state_changed(GObject *self, GParamSpec *pspec, WrapperWi
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_CompoundButton_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+ 	GtkWidget *label = gtk_label_new("");
+ 	gtk_widget_set_hexpand(label, TRUE);
 diff --git a/src/api-impl-jni/widgets/android_widget_DatePicker.c b/src/api-impl-jni/widgets/android_widget_DatePicker.c
-index 0a8b7ce..398de11 100644
+index 0a8b7ce..2f3941a 100644
 --- a/src/api-impl-jni/widgets/android_widget_DatePicker.c
 +++ b/src/api-impl-jni/widgets/android_widget_DatePicker.c
-@@ -5,7 +5,6 @@
+@@ -5,11 +5,10 @@
  
  #include "WrapperWidget.h"
  
@@ -6471,6 +6531,11 @@ index 0a8b7ce..398de11 100644
  
  JNIEXPORT jlong JNICALL Java_android_widget_DatePicker_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
  {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *calendar = gtk_calendar_new();
+ 
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), calendar);
 diff --git a/src/api-impl-jni/widgets/android_widget_EditText.c b/src/api-impl-jni/widgets/android_widget_EditText.c
 deleted file mode 100644
 index af3cbf4..0000000
@@ -6667,12 +6732,15 @@ index 93753b9..0000000
 -	}
 -}
 diff --git a/src/api-impl-jni/widgets/android_widget_PopupWindow.c b/src/api-impl-jni/widgets/android_widget_PopupWindow.c
-index 765db8c..1044bfe 100644
+index 765db8c..30dc844 100644
 --- a/src/api-impl-jni/widgets/android_widget_PopupWindow.c
 +++ b/src/api-impl-jni/widgets/android_widget_PopupWindow.c
-@@ -11,6 +11,8 @@ JNIEXPORT jlong JNICALL Java_android_widget_PopupWindow_native_1constructor(JNIE
+@@ -9,8 +9,10 @@
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_PopupWindow_native_1constructor(JNIEnv *env, jobject this)
  {
- 	GtkWidget *popover = g_object_ref(gtk_popover_new());
+-	GtkWidget *popover = g_object_ref(gtk_popover_new());
++	GtkWidget *popover = g_object_ref_sink(gtk_popover_new());
  	gtk_widget_set_name(popover, "PopupWindow");
 +	gtk_widget_add_css_class(popover, "ATL-popup");
 +	gtk_popover_set_has_arrow(GTK_POPOVER(popover), false);
@@ -6733,10 +6801,58 @@ index d63ac3a..0000000
 -	gtk_widget_set_visible(GTK_WIDGET(progress_bar), !indeterminate);
 -	gtk_widget_set_visible(GTK_WIDGET(spinner), indeterminate);
 -}
+diff --git a/src/api-impl-jni/widgets/android_widget_RadioButton.c b/src/api-impl-jni/widgets/android_widget_RadioButton.c
+index 2641acf..9e639e5 100644
+--- a/src/api-impl-jni/widgets/android_widget_RadioButton.c
++++ b/src/api-impl-jni/widgets/android_widget_RadioButton.c
+@@ -13,7 +13,7 @@ static void on_checked_state_changed(GObject *self, GParamSpec *pspec, WrapperWi
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_RadioButton_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *button = gtk_check_button_new();
+ 	// set group to make it a radio button
+ 	gtk_check_button_set_group(GTK_CHECK_BUTTON(button), GTK_CHECK_BUTTON(gtk_check_button_new()));
+diff --git a/src/api-impl-jni/widgets/android_widget_ScrollView.c b/src/api-impl-jni/widgets/android_widget_ScrollView.c
+index 78f5eb8..9b3deaa 100644
+--- a/src/api-impl-jni/widgets/android_widget_ScrollView.c
++++ b/src/api-impl-jni/widgets/android_widget_ScrollView.c
+@@ -9,7 +9,7 @@
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_ScrollView_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *scrolled_window = gtk_scrolled_window_new();
+ 	GtkWidget *viewport = gtk_viewport_new(NULL, NULL);
+ 	gtk_scrollable_set_vscroll_policy(GTK_SCROLLABLE(viewport), GTK_SCROLL_NATURAL);
+diff --git a/src/api-impl-jni/widgets/android_widget_SeekBar.c b/src/api-impl-jni/widgets/android_widget_SeekBar.c
+index 38f0804..ee5fd8e 100644
+--- a/src/api-impl-jni/widgets/android_widget_SeekBar.c
++++ b/src/api-impl-jni/widgets/android_widget_SeekBar.c
+@@ -11,7 +11,7 @@
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_SeekBar_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *scale = gtk_scale_new(GTK_ORIENTATION_HORIZONTAL, NULL);
+ 	gtk_range_set_range(GTK_RANGE(scale), 0, 100);
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), scale);
 diff --git a/src/api-impl-jni/widgets/android_widget_Spinner.c b/src/api-impl-jni/widgets/android_widget_Spinner.c
-index f4ccfd4..98e30f6 100644
+index f4ccfd4..46dabc2 100644
 --- a/src/api-impl-jni/widgets/android_widget_Spinner.c
 +++ b/src/api-impl-jni/widgets/android_widget_Spinner.c
+@@ -62,7 +62,7 @@ static void bind_listitem_cb(GtkListItemFactory *factory, GtkListItem *list_item
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_Spinner_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	WrapperWidget *wrapper = g_object_ref(WRAPPER_WIDGET(wrapper_widget_new()));
++	WrapperWidget *wrapper = g_object_ref_sink(WRAPPER_WIDGET(wrapper_widget_new()));
+ 	wrapper_widget_set_jobject(wrapper, env, this);
+ 	GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+ 	g_signal_connect(factory, "bind", G_CALLBACK(bind_listitem_cb), wrapper->jobj);
 @@ -112,10 +112,3 @@ JNIEXPORT void JNICALL Java_android_widget_Spinner_native_1setBackgroundDrawable
  	// background must be set to the GtkToggleButton which is the first child of the GtkDropDown
  	Java_android_view_View_native_1setBackgroundDrawable(env, this, _INTPTR(gtk_widget_get_first_child(widget)), paintable_ptr);
@@ -6867,7 +6983,7 @@ index e59b652..fac02e2 100644
 -	}
 -}
 diff --git a/src/api-impl-jni/widgets/android_widget_TimePicker.c b/src/api-impl-jni/widgets/android_widget_TimePicker.c
-index 17f4260..c3932b7 100644
+index 17f4260..2dc127b 100644
 --- a/src/api-impl-jni/widgets/android_widget_TimePicker.c
 +++ b/src/api-impl-jni/widgets/android_widget_TimePicker.c
 @@ -5,7 +5,6 @@
@@ -6878,6 +6994,15 @@ index 17f4260..c3932b7 100644
  
  static gboolean transform_spin_txt_cb(GtkSpinButton *widget, gpointer user_data G_GNUC_UNUSED)
  {
+@@ -17,7 +16,7 @@ static gboolean transform_spin_txt_cb(GtkSpinButton *widget, gpointer user_data
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_TimePicker_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+ 	gtk_widget_set_margin_start(vbox, 10);
+ 	gtk_widget_set_margin_top(vbox, 10);
 diff --git a/src/api-impl-jni/widgets/qrcodegen.c b/src/api-impl-jni/widgets/qrcodegen.c
 new file mode 100644
 index 0000000..8617044
