@@ -4740,7 +4740,7 @@ index 0000000..29a176b
 +	return frame_wanted;
 +}
 diff --git a/src/api-impl-jni/views/android_view_View.c b/src/api-impl-jni/views/android_view_View.c
-index 9275010..d66d669 100644
+index 9275010..096440f 100644
 --- a/src/api-impl-jni/views/android_view_View.c
 +++ b/src/api-impl-jni/views/android_view_View.c
 @@ -34,6 +34,8 @@ enum {
@@ -4984,7 +4984,7 @@ index 9275010..d66d669 100644
 -		allocation.x += _GET_FLOAT_FIELD(wrapper->jobj, "translationX");
 -		allocation.y += _GET_FLOAT_FIELD(wrapper->jobj, "translationY");
 -	}
-+JNIEXPORT void JNICALL Java_android_view_View_native_1setTransform(JNIEnv *env, jobject this, jlong widget_ptr, jfloat translation_x, jfloat translation_y, jfloat scale_x, jfloat scale_y, jfloat rotation, jfloat pivot_x, jfloat pivot_y)
++JNIEXPORT void JNICALL Java_android_view_View_native_1setTransform(JNIEnv *env, jobject this, jlong widget_ptr, jfloat translation_x, jfloat translation_y, jfloat scale_x, jfloat scale_y, jfloat rotation, jfloat pivot_x, jfloat pivot_y, jboolean layout_comes)
 +{
 +	WrapperWidget *wrapper = WRAPPER_WIDGET(gtk_widget_get_parent(GTK_WIDGET(_PTR(widget_ptr))));
 +	wrapper->translation_x = translation_x;
@@ -4995,7 +4995,7 @@ index 9275010..d66d669 100644
 +	wrapper->pivot_x = pivot_x;
 +	wrapper->pivot_y = pivot_y;
 +	wrapper->transformed = scale_x != 1 || scale_y != 1 || rotation != 0;
-+	if (!wrapper->placed || _GET_BOOL_FIELD(this, "layoutRequested"))
++	if (!wrapper->placed || layout_comes)
 +		return; /* the layout does it */
 +	if (snapshot_in_progress)
 +		atl_safe_gtk_widget_queue_allocate(gtk_widget_get_parent(GTK_WIDGET(wrapper)));
@@ -20604,7 +20604,7 @@ index be2ff15..d049e6d 100644
 +	}
  }
 diff --git a/src/api-impl/android/view/View.java b/src/api-impl/android/view/View.java
-index 1c32191..fa671a2 100644
+index 1c32191..15bcfd3 100644
 --- a/src/api-impl/android/view/View.java
 +++ b/src/api-impl/android/view/View.java
 @@ -19,6 +19,7 @@ import android.graphics.Matrix;
@@ -21708,7 +21708,7 @@ index 1c32191..fa671a2 100644
  
  	public void clearAnimation() {}
  
-@@ -2120,16 +2687,23 @@ public class View implements Drawable.Callback {
+@@ -2120,16 +2687,26 @@ public class View implements Drawable.Callback {
  	}
  
  	public void setTranslationX(float translationX) {
@@ -21732,13 +21732,16 @@ index 1c32191..fa671a2 100644
 +	}
 +
 +	private void transformChanged() {
-+		native_setTransform(widget, translationX, translationY, scaleX, scaleY, rotation, pivotX, pivotY);
++		// A layout on its way moves the view itself. None comes for a view alone: a RecyclerView leaves out a child
++		// that is moving out of it, which would stand still if it asked for one, as its picture had arrived.
++		boolean layoutComes = layoutRequested && !(parent instanceof View && !((View)parent).layoutRequested);
++		native_setTransform(widget, translationX, translationY, scaleX, scaleY, rotation, pivotX, pivotY, layoutComes);
  	}
-+	private native void native_setTransform(long widget, float translationX, float translationY, float scaleX, float scaleY, float rotation, float pivotX, float pivotY);
++	private native void native_setTransform(long widget, float translationX, float translationY, float scaleX, float scaleY, float rotation, float pivotX, float pivotY, boolean layoutComes);
  
  	public void setX(float x) {
  		setTranslationX(x - left);
-@@ -2193,16 +2767,59 @@ public class View implements Drawable.Callback {
+@@ -2193,16 +2770,59 @@ public class View implements Drawable.Callback {
  	}
  
  	public static class BaseSavedState extends AbsSavedState {
@@ -21800,7 +21803,7 @@ index 1c32191..fa671a2 100644
  
  	public void setDuplicateParentStateEnabled(boolean enabled) {
  		duplicateParentState = enabled;
-@@ -2220,15 +2837,45 @@ public class View implements Drawable.Callback {
+@@ -2220,15 +2840,45 @@ public class View implements Drawable.Callback {
  
  	public void jumpDrawablesToCurrentState() {}
  
@@ -21849,7 +21852,7 @@ index 1c32191..fa671a2 100644
  
  	protected void onAnimationStart() {}
  
-@@ -2265,7 +2912,6 @@ public class View implements Drawable.Callback {
+@@ -2265,7 +2915,6 @@ public class View implements Drawable.Callback {
  
  	public void setOnApplyWindowInsetsListener(View.OnApplyWindowInsetsListener l) {}
  
@@ -21857,7 +21860,7 @@ index 1c32191..fa671a2 100644
  	public boolean isClickable() { return clickable; }
  	public boolean isLongClickable() { return longclickable; }
  
-@@ -2283,16 +2929,14 @@ public class View implements Drawable.Callback {
+@@ -2283,16 +2932,14 @@ public class View implements Drawable.Callback {
  		return elevation;
  	}
  
@@ -21877,7 +21880,7 @@ index 1c32191..fa671a2 100644
  	}
  
  	public void setHorizontalScrollBarEnabled(boolean enabled) {}
-@@ -2300,10 +2944,17 @@ public class View implements Drawable.Callback {
+@@ -2300,10 +2947,17 @@ public class View implements Drawable.Callback {
  	public void setVerticalScrollBarEnabled(boolean enabled) {}
  
  	public void postInvalidateOnAnimation() {
@@ -21897,7 +21900,7 @@ index 1c32191..fa671a2 100644
  
  	private native boolean nativeIsAttachedToWindow(long widget);
  	public boolean isAttachedToWindow() {
-@@ -2326,14 +2977,18 @@ public class View implements Drawable.Callback {
+@@ -2326,14 +2980,18 @@ public class View implements Drawable.Callback {
  
  	public float getAlpha() { return alpha; }
  
@@ -21918,7 +21921,7 @@ index 1c32191..fa671a2 100644
  
  	public boolean hasTransientState() { return false; }
  
-@@ -2341,8 +2996,14 @@ public class View implements Drawable.Callback {
+@@ -2341,8 +2999,14 @@ public class View implements Drawable.Callback {
  		cancelLongPress();
  	}
  
@@ -21935,7 +21938,7 @@ index 1c32191..fa671a2 100644
  
  	public void setStateListAnimator(StateListAnimator stateListAnimator) {
  		if (stateListAnimator != null && stateListAnimator.enabledAnimator != null) {
-@@ -2377,7 +3038,25 @@ public class View implements Drawable.Callback {
+@@ -2377,7 +3041,25 @@ public class View implements Drawable.Callback {
  
  	public boolean isPaddingRelative() { return false; }
  
@@ -21962,7 +21965,7 @@ index 1c32191..fa671a2 100644
  
  	public int getForegroundGravity() { return mForegroundGravity; }
  
-@@ -2390,7 +3069,7 @@ public class View implements Drawable.Callback {
+@@ -2390,7 +3072,7 @@ public class View implements Drawable.Callback {
  	public void stopNestedScroll() {}
  
  	public long getDrawingTime() {
@@ -21971,7 +21974,7 @@ index 1c32191..fa671a2 100644
  	}
  
  	private boolean keepScreenOn = false;
-@@ -2407,22 +3086,21 @@ public class View implements Drawable.Callback {
+@@ -2407,22 +3089,21 @@ public class View implements Drawable.Callback {
  
  	@Export
  	protected void onAttachedToWindow() {
@@ -22001,7 +22004,7 @@ index 1c32191..fa671a2 100644
  		if (keepScreenOn)
  			native_keep_screen_on(widget, false);
  	}
-@@ -2430,12 +3108,18 @@ public class View implements Drawable.Callback {
+@@ -2430,12 +3111,18 @@ public class View implements Drawable.Callback {
  	public void setLayerType(int layerType, Paint paint) {}
  
  	public float getZ() {
@@ -22022,7 +22025,7 @@ index 1c32191..fa671a2 100644
  
  	protected int computeHorizontalScrollRange() {
  		return getWidth();
-@@ -2455,7 +3139,20 @@ public class View implements Drawable.Callback {
+@@ -2455,7 +3142,20 @@ public class View implements Drawable.Callback {
  
  	public void setAccessibilityLiveRegion(int mode) {}
  
@@ -22044,7 +22047,7 @@ index 1c32191..fa671a2 100644
  
  	public int getMeasuredWidthAndState() {
  		return measuredWidth;
-@@ -2474,11 +3171,9 @@ public class View implements Drawable.Callback {
+@@ -2474,11 +3174,9 @@ public class View implements Drawable.Callback {
  		}
  	}
  
@@ -22058,7 +22061,7 @@ index 1c32191..fa671a2 100644
  	}
  
  	@Export
-@@ -2503,25 +3198,14 @@ public class View implements Drawable.Callback {
+@@ -2503,25 +3201,14 @@ public class View implements Drawable.Callback {
  
  	public boolean hasOnClickListeners() { return false; }
  
@@ -22089,7 +22092,7 @@ index 1c32191..fa671a2 100644
  	public void setHapticFeedbackEnabled(boolean hapticFeedbackEnabled) {}
  
  	public StateListAnimator getStateListAnimator() { return null; }
-@@ -2530,28 +3214,69 @@ public class View implements Drawable.Callback {
+@@ -2530,28 +3217,69 @@ public class View implements Drawable.Callback {
  
  	public native void getWindowVisibleDisplayFrame(Rect rect);
  
@@ -22170,7 +22173,7 @@ index 1c32191..fa671a2 100644
  
  	public int getWindowSystemUiVisibility() {
  		return 0;
-@@ -2561,9 +3286,9 @@ public class View implements Drawable.Callback {
+@@ -2561,9 +3289,9 @@ public class View implements Drawable.Callback {
  
  	public void setLayoutDirection(int layoutDirection) {}
  
@@ -22182,7 +22185,7 @@ index 1c32191..fa671a2 100644
  
  	public String getTransitionName() { return null; }
  
-@@ -2575,7 +3300,6 @@ public class View implements Drawable.Callback {
+@@ -2575,7 +3303,6 @@ public class View implements Drawable.Callback {
  
  	public void setTextDirection(int textDirection) {}
  
@@ -22190,7 +22193,7 @@ index 1c32191..fa671a2 100644
  
  	public void setScrollbarFadingEnabled(boolean fadeEnabled) {}
  
-@@ -2602,7 +3326,11 @@ public class View implements Drawable.Callback {
+@@ -2602,7 +3329,11 @@ public class View implements Drawable.Callback {
  		pendingLongClick = null;
  	}
  
@@ -22203,7 +22206,7 @@ index 1c32191..fa671a2 100644
  
  	public View findViewWithTag(Object tag) {
  		if (Objects.equals(tag, this.tag))
-@@ -2633,7 +3361,9 @@ public class View implements Drawable.Callback {
+@@ -2633,7 +3364,9 @@ public class View implements Drawable.Callback {
  
  	public void setClipBounds(Rect clipBounds) {}
  
@@ -22214,7 +22217,7 @@ index 1c32191..fa671a2 100644
  
  	public void setLeft(int left) {
  		layout(left, top, right, bottom);
-@@ -2653,23 +3383,28 @@ public class View implements Drawable.Callback {
+@@ -2653,23 +3386,28 @@ public class View implements Drawable.Callback {
  
  	public void setCameraDistance(float distance) {}
  
@@ -22256,7 +22259,7 @@ index 1c32191..fa671a2 100644
  	public WindowInsets getRootWindowInsets() { return new WindowInsets(); }
  
  	public PointerIcon getPointerIcon() { return null; }
-@@ -2714,7 +3449,22 @@ public class View implements Drawable.Callback {
+@@ -2714,7 +3452,22 @@ public class View implements Drawable.Callback {
  		return result;
  	}
  
@@ -22280,7 +22283,7 @@ index 1c32191..fa671a2 100644
  
  	public void scrollBy(int x, int y) {
  		scrollTo(scrollX + x, scrollY + y);
-@@ -2728,15 +3478,14 @@ public class View implements Drawable.Callback {
+@@ -2728,15 +3481,14 @@ public class View implements Drawable.Callback {
  
  	public boolean isDuplicateParentStateEnabled() { return duplicateParentState; }
  
@@ -22300,7 +22303,7 @@ index 1c32191..fa671a2 100644
  
  	public void setHasTransientState(boolean hasTransientState) {}
  
-@@ -2780,7 +3529,6 @@ public class View implements Drawable.Callback {
+@@ -2780,7 +3532,6 @@ public class View implements Drawable.Callback {
  
  	public ActionMode startActionMode(ActionMode.Callback callback) { return null; }
  
@@ -22308,7 +22311,7 @@ index 1c32191..fa671a2 100644
  
  	/**
  	* An implementation of OnClickListener that attempts to lazily load a
-@@ -2870,7 +3618,6 @@ public class View implements Drawable.Callback {
+@@ -2870,7 +3621,6 @@ public class View implements Drawable.Callback {
  
  	public void setLabelFor(int id) {}
  
@@ -22316,7 +22319,7 @@ index 1c32191..fa671a2 100644
  
  	public WindowInsets onApplyWindowInsets(WindowInsets insets) {
  		return insets;
-@@ -2884,7 +3631,6 @@ public class View implements Drawable.Callback {
+@@ -2884,7 +3634,6 @@ public class View implements Drawable.Callback {
  
  	public float getCameraDistance() { return 0; }
  
@@ -22324,7 +22327,7 @@ index 1c32191..fa671a2 100644
  
  	public int getTextDirection() { return 0; /* TEXT_DIRECTION_INHERIT */ }
  
-@@ -2901,9 +3647,19 @@ public class View implements Drawable.Callback {
+@@ -2901,9 +3650,19 @@ public class View implements Drawable.Callback {
  		if (bg != null && bg.isStateful()) {
  			changed |= bg.setState(state);
  		}

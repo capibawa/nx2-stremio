@@ -24,6 +24,9 @@ if os.environ.get('FIRST'): streams[0]['url']=BASE+'/testaddon/video/'+os.enviro
 # a torrent whose only seeder is torrent.py (h264.mp4, tracker on port 18090)
 if os.path.exists('out/test/films/torrent.txt'): streams.append(dict(name='Test\ntorrent',title='h264.mp4 by torrent',infoHash=open('out/test/films/torrent.txt').read().strip(),fileIdx=0,sources=['tracker:http://10.0.2.2:18090/announce']))
 if os.environ.get('WEB'): streams[:0]=[dict(name='Test\nweb',title=u,externalUrl=u) for u in ('https://www.example.com/film?id=1','intent://www.example.com/film?id=2#Intent;scheme=https;package=com.example.tv;end')]   # streams that are only a link
+library=[dict(_id=i,name=n,type='movie',poster=f'https://images.metahub.space/poster/medium/{i}/img',posterShape='poster',removed=False,temp=False,_ctime=now,_mtime=f'2026-12-{23-k:02}T00:00:00Z',behaviorHints={},
+    state=dict(lastWatched=f'2026-12-{23-k:02}T00:00:00Z',timeWatched=600000,timeOffset=600000,overallTimeWatched=600000,timesWatched=0,flaggedWatched=0,duration=6000000,video_id=i,watched=None,noNotif=False))
+    for k,(i,n) in enumerate((('tt0111161','Shawshank'),('tt0068646','Godfather'),('tt0468569','Dark Knight'),('tt0050083','12 Angry Men'),('tt0108052','Schindler'),('tt0167260','Rings'),('tt0110912','Pulp Fiction'),('tt0137523','Fight Club')))] if os.environ.get('LIBRARY') else []   # films begun, for "Continue watching"
 def answer(host,path,body):
     m=path.split('?')[0].split('/')[-1]
     if '/testaddon/stream/' in path: return dict(streams=streams)
@@ -38,6 +41,8 @@ def answer(host,path,body):
     if m=='authenticateProfile': return dict(result=dict(authKey='test-auth-key-2',user=dict(user,_id=json.loads(body).get('profileId'),parent_id=user['_id'],premiumPrefs=None))) if json.loads(body).get('pin') in(None,'','1234') else dict(error=dict(message='Wrong PIN',code=3))
     if m=='addonCollectionGet': return dict(result=dict(addons=addons,lastModified=now))
     if m=='config': return json.load(open(os.environ.get('CONFIG','test/answers/config-plain.json')))   # features and offers: a copy of https://api.strem.io/config
+    if m=='datastoreMeta': return dict(result=[[x['_id'],int(time.mktime(time.strptime(x['_mtime'],'%Y-%m-%dT%H:%M:%SZ'))*1000)] for x in library])
+    if m=='datastoreGet': return dict(result=library)
     if m in('events','addonCollectionSet','datastorePut','logout'): return dict(result=dict(success=True))
     if m=='getModal' and len(sys.argv)>4: return dict(result=dict(id='test-announcement',title='Test announcement',message='A made-up announcement, to try its buttons.',imageUrl='https://images.metahub.space/background/medium/tt0111161/img',addon=dict(name='OpenSubtitles v3',manifestUrl='https://opensubtitles-v3.strem.io/manifest.json') if sys.argv[4]=='addon' else None,externalUrl=None if sys.argv[4]=='addon' else 'https://www.stremio.com/'))
     return dict(result=[])
