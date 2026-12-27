@@ -1603,7 +1603,7 @@ index f342182..fe06d5b 100644
  G_DECLARE_FINAL_TYPE(NinePatchPaintable, ninepatch_paintable, NINEPATCH, PAINTABLE, GObject)
  
 diff --git a/src/api-impl-jni/graphics/android_atl_GskCanvas.c b/src/api-impl-jni/graphics/android_atl_GskCanvas.c
-index c228691..05cef56 100644
+index c228691..5664373 100644
 --- a/src/api-impl-jni/graphics/android_atl_GskCanvas.c
 +++ b/src/api-impl-jni/graphics/android_atl_GskCanvas.c
 @@ -7,17 +7,78 @@
@@ -1759,7 +1759,7 @@ index c228691..05cef56 100644
  }
  
  JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1translate(JNIEnv *env, jclass this_class, jlong snapshot_ptr, jfloat dx, jfloat dy)
-@@ -105,11 +167,8 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1drawLine(JNIEnv *env,
+@@ -105,10 +167,16 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1drawLine(JNIEnv *env,
  	gtk_snapshot_rotate(snapshot, rotation * 180 / M_PI);
  	float length = sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
  	float stroke_width = gsk_stroke_get_line_width(paint->gsk_stroke);
@@ -1767,13 +1767,26 @@ index c228691..05cef56 100644
 -		gtk_snapshot_push_color_matrix(snapshot, &paint->color_matrix, &paint->color_offset);
 -	gtk_snapshot_append_color(snapshot, &paint->color, &GRAPHENE_RECT_INIT(0, -stroke_width / 2, length, stroke_width));
 -	if (paint->use_color_filter)
--		gtk_snapshot_pop(snapshot);
++	GskLineCap cap = gsk_stroke_get_line_cap(paint->gsk_stroke);
++	float beyond = cap == GSK_LINE_CAP_BUTT ? 0 : stroke_width / 2;
++	graphene_rect_t bounds = GRAPHENE_RECT_INIT(-beyond, -stroke_width / 2, length + 2 * beyond, stroke_width);
 +	GdkRGBA color = plain_color(paint);
-+	gtk_snapshot_append_color(snapshot, &color, &GRAPHENE_RECT_INIT(0, -stroke_width / 2, length, stroke_width));
++	if (cap == GSK_LINE_CAP_ROUND) {
++		GskRoundedRect round;
++		gtk_snapshot_push_rounded_clip(snapshot, gsk_rounded_rect_init_from_rect(&round, &bounds, beyond));
++	}
++	gtk_snapshot_append_color(snapshot, &color, &bounds);
++	if (cap == GSK_LINE_CAP_ROUND)
+ 		gtk_snapshot_pop(snapshot);
  	gtk_snapshot_restore(snapshot);
  }
- 
-@@ -121,17 +180,11 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1drawLines(JNIEnv *env,
+@@ -116,22 +184,16 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1drawLine(JNIEnv *env,
+ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1drawLines(JNIEnv *env, jclass this_class, jlong snapshot_ptr, jfloatArray points_arr, jint offset, jint count, jlong paint_ptr)
+ {
+ 	jfloat *points = (*env)->GetFloatArrayElements(env, points_arr, NULL);
+-	for (int i = offset; i < count; i++)
++	for (int i = offset; i + 3 < offset + count; i += 4)
+ 		Java_android_atl_GskCanvas_native_1drawLine(env, this_class, snapshot_ptr, points[i + 0], points[i + 1], points[i + 2], points[i + 3], paint_ptr);
  	(*env)->ReleaseFloatArrayElements(env, points_arr, points, 0);
  }
  
@@ -1792,7 +1805,7 @@ index c228691..05cef56 100644
  	PangoRectangle rect;
  	pango_layout_get_pixel_extents(layout, NULL, &rect);
  	y -= (float)pango_layout_get_baseline(layout) / PANGO_SCALE;
-@@ -139,13 +192,10 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1drawText(JNIEnv *env,
+@@ -139,13 +201,10 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1drawText(JNIEnv *env,
  		x -= rect.width / 2.f;
  	else if (paint->alignment == PANGO_ALIGN_RIGHT)
  		x -= rect.width;
@@ -1808,7 +1821,7 @@ index c228691..05cef56 100644
  	g_object_unref(layout);
  }
  
-@@ -153,31 +203,23 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1drawRoundRect(JNIEnv *
+@@ -153,31 +212,23 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1drawRoundRect(JNIEnv *
  {
  	GdkSnapshot *snapshot = (GdkSnapshot *)_PTR(snapshot_ptr);
  	struct AndroidPaint *paint = _PTR(paint_ptr);
@@ -1855,7 +1868,7 @@ index c228691..05cef56 100644
  }
  
  JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1scale(JNIEnv *env, jclass this_class, jlong snapshot_ptr, jfloat x, jfloat y)
-@@ -189,8 +231,30 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1scale(JNIEnv *env, jcl
+@@ -189,8 +240,30 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1scale(JNIEnv *env, jcl
  JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1concat(JNIEnv *env, jclass this_class, jlong snapshot_ptr, jlong matrix_ptr)
  {
  	GdkSnapshot *snapshot = GTK_SNAPSHOT(_PTR(snapshot_ptr));
@@ -1888,7 +1901,7 @@ index c228691..05cef56 100644
  }
  
  JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1clipRect(JNIEnv *env, jclass this_class, jlong snapshot_ptr, jfloat left, jfloat top, jfloat right, jfloat bottom)
-@@ -217,7 +281,5 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1clipPath(JNIEnv *env,
+@@ -217,7 +290,5 @@ JNIEXPORT void JNICALL Java_android_atl_GskCanvas_native_1clipPath(JNIEnv *env,
  {
  	GdkSnapshot *snapshot = GTK_SNAPSHOT(_PTR(snapshot_ptr));
  	GskPath *path = _PTR(path_ptr);
