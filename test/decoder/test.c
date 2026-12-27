@@ -5,11 +5,12 @@
  * as the layer's MediaCodec does and counts the pictures.
  * As the console's, it passes over all H.264 before an IDR picture (tests 23
  * and 31: 54 and 57 packets of a video resumed in the middle).
- *   test FILE [seek|stall|refuse|middle|player MS]
+ *   test FILE [seek|stall|refuse|middle|player MS [BEHIND]]
  * middle: from the second whole picture on, and from it again after 100.
- * player: a picture every MS ms, all of FFmpeg's threads together. They are
- * shown when they are due and thrown away 30 ms later, as ExoPlayer does. It
- * pauses for a second in the middle.
+ * player: a picture every MS ms, all of FFmpeg's threads together, a sixth less
+ * without smoothing. They are shown when they are due and thrown away 30 ms
+ * later, but for one every 100 ms, as ExoPlayer does. It pauses for a second in
+ * the middle, or starts BEHIND ms late.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +57,7 @@ static void *start(void *p) { struct start s = *(struct start *)p; free(p); s.fn
 int host_thread_start(void (*fn)(void *), void *arg) { struct start *s = malloc(sizeof(*s)); pthread_t t; *s = (struct start){ fn, arg }; if (pthread_create(&t, NULL, start, s)) return -1; pthread_detach(t); return 0; }
 void host_thread_exit(void) { pthread_exit(NULL); }
 /* video.c's avcodec_send_packet(). */
-static long taken, unsmoothed, slow_ms;
+static long taken, unsmoothed, slow_ms, behind_ms;
 int slow_send_packet(AVCodecContext *ctx, const AVPacket *p)
 {
 	static long sent;
@@ -68,7 +69,7 @@ int slow_send_packet(AVCodecContext *ctx, const AVPacket *p)
 		static uint64_t done[THREADS];
 		uint64_t now = host_now_ns(), first;
 
-		done[sent++ % THREADS] = now + THREADS * slow_ms * 1000000;
+		done[sent++ % THREADS] = now + THREADS * slow_ms * (ctx->skip_loop_filter == AVDISCARD_ALL ? 833333 : 1000000);
 		first = done[sent % THREADS];
 		if (first > now) nanosleep(&(struct timespec){ (first - now) / 1000000000, (first - now) % 1000000000 }, NULL);
 	}
@@ -181,11 +182,12 @@ int main(int argc, char **argv)
 {
 	AVFormatContext *file = NULL; AVPacket *p = av_packet_alloc(); AVBSFContext *annexb = NULL; AVStream *st;
 	int codec, ahead = 0, more = 0, draining = 0, ended = 0, v, disorder = 0, wrong = 0, seeks = 0; long refused = 0, packets = 0, h, spins = 0, got = 0, gaps = 0; int64_t last = INT64_MIN, last_shown = INT64_MIN, first = 0;
-	bool have = false; size_t room = 0; int64_t clock = 0, longest = 0; long dropped = 0;
+	bool have = false; size_t room = 0; int64_t clock = 0, longest = 0, shown_ns = 0, begun_ns = 0, caught_up_ns = 0; long dropped = 0;
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	if (argc > 2) mode = argv[2];
 	if (argc > 3) slow_ms = atol(argv[3]);
+	if (argc > 4) behind_ms = atol(argv[4]);
 	avformat_open_input(&file, argv[1], NULL, NULL); avformat_find_stream_info(file, NULL);
 	v = av_find_best_stream(file, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0); st = file->streams[v];
 	codec = st->codecpar->codec_id == AV_CODEC_ID_H264 ? GX_VIDEO_H264 : st->codecpar->codec_id == AV_CODEC_ID_VP9 ? GX_VIDEO_VP9 : st->codecpar->codec_id == AV_CODEC_ID_HEVC ? GX_VIDEO_HEVC : GX_VIDEO_AV1;
@@ -224,15 +226,17 @@ int main(int argc, char **argv)
 				if ((size_t)f.width * f.height * 3 / 2 > room) copy = realloc(copy, room = (size_t)f.width * f.height * 3 / 2);
 				if (strcmp(mode, "player") && gx_video_copy(h, copy, f.width, copy + f.width * f.height, f.width / 2, copy + f.width * f.height * 5 / 4, f.width / 2)) uncopied++;
 				if (!first) first = f.pts;
-				bool on_time = false;
+				long on_time = 0;
 				if (!strcmp(mode, "player")) {
 					int64_t early;
 
-					if (!clock) clock = host_now_ns() - f.pts * 1000;
-					if (got == 60) { sleep(1); clock += 1000000000; }
+					if (!clock) { begun_ns = host_now_ns(); clock = begun_ns - f.pts * 1000 - behind_ms * 1000000; }
+					if (got == 60 && !behind_ms) { sleep(1); clock += 1000000000; }
 					early = f.pts * 1000 + clock - host_now_ns();
-					if (early < -30000000) { dropped++; continue; }
-					on_time = early > 0;
+					if (early < -30000000 && host_now_ns() - shown_ns < 100000000) { dropped++; continue; }
+					shown_ns = host_now_ns();
+					on_time = early > 0 ? 1 : -1;
+					if (on_time > 0 && !caught_up_ns) caught_up_ns = shown_ns;
 					if (early > 0) nanosleep(&(struct timespec){ 0, early }, NULL);
 				}
 				gx_video_show(h, on_time);
@@ -247,7 +251,8 @@ int main(int argc, char **argv)
 		} else { printf("nothing to do\n"); return 1; }
 	}
 	printf("first at %.2f s, %ld gaps; %ld packets, %ld pictures, %ld shown, %d out of order, %d of another size than the file says, last %.2f s, %ld waits, %ld refused, %ld copied wrong, brightness %ld; packets without smoothing: %ld, not given to FFmpeg: %ld\n", first / 1e6, gaps, packets, got, shown, disorder, wrong, last / 1e6, spins, refused, uncopied, bright / shown, unsmoothed, packets - taken);
-	if (!strcmp(mode, "player")) printf("%ld thrown away by the player, %lld ms at most from one shown to the next\n", dropped, (long long)longest / 1000);
+	if (!strcmp(mode, "player")) printf("%ld thrown away by the player, %lld ms at most from one shown to the next, on time after %lld ms\n", dropped, (long long)longest / 1000,
+		caught_up_ns ? (long long)(caught_up_ns - begun_ns) / 1000000 : -1LL);
 	gx_video_close(h); free(copy);
 	av_packet_free(&p); av_bsf_free(&annexb); avformat_close_input(&file);
 	return 0;

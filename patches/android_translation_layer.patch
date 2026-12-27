@@ -3568,7 +3568,7 @@ index 0000000..9a185d8
 +
 +#endif
 diff --git a/src/api-impl-jni/media/android_media_MediaCodec.c b/src/api-impl-jni/media/android_media_MediaCodec.c
-index 5cca29d..67237b1 100644
+index 5cca29d..651a74b 100644
 --- a/src/api-impl-jni/media/android_media_MediaCodec.c
 +++ b/src/api-impl-jni/media/android_media_MediaCodec.c
 @@ -1,519 +1,109 @@
@@ -4014,7 +4014,7 @@ index 5cca29d..67237b1 100644
  
 -// callback to perform wayland stuff on main thread
 -static gboolean render_frame(void *data)
-+JNIEXPORT void JNICALL Java_android_media_MediaCodec_native_1show(JNIEnv *env, jclass class, jlong decoder, jlong window, jboolean on_time)
++JNIEXPORT void JNICALL Java_android_media_MediaCodec_native_1show(JNIEnv *env, jclass class, jlong decoder, jlong window, jint on_time)
  {
 -	struct render_frame_data *d = (struct render_frame_data *)data;
 -	AVFrame *frame = d->frame;
@@ -5958,7 +5958,7 @@ index 0599b5d..b73d3b1 100644
  
  #endif
 diff --git a/src/api-impl-jni/widgets/android_view_SurfaceView.c b/src/api-impl-jni/widgets/android_view_SurfaceView.c
-index 11b6564..dabfad6 100644
+index 11b6564..c3965e7 100644
 --- a/src/api-impl-jni/widgets/android_view_SurfaceView.c
 +++ b/src/api-impl-jni/widgets/android_view_SurfaceView.c
 @@ -3,16 +3,114 @@
@@ -6013,7 +6013,7 @@ index 11b6564..dabfad6 100644
 +	return here;
 +}
 +
-+gboolean surface_place_show_decoded(struct surface_place *place, long decoder, gboolean on_time)
++gboolean surface_place_show_decoded(struct surface_place *place, long decoder, int on_time)
 +{
 +	gboolean here;
 +
@@ -6212,7 +6212,7 @@ index 11b6564..dabfad6 100644
  }
  
 diff --git a/src/api-impl-jni/widgets/android_view_SurfaceView.h b/src/api-impl-jni/widgets/android_view_SurfaceView.h
-index fc402fe..5782046 100644
+index fc402fe..c07e1b6 100644
 --- a/src/api-impl-jni/widgets/android_view_SurfaceView.h
 +++ b/src/api-impl-jni/widgets/android_view_SurfaceView.h
 @@ -2,8 +2,30 @@
@@ -6236,7 +6236,7 @@ index fc402fe..5782046 100644
 +/* Shows a picture of a video there, or what one of the host's decoders gave
 + * last; FALSE if the surface is gone. */
 +gboolean surface_place_show(struct surface_place *place, const struct gx_picture *picture);
-+gboolean surface_place_show_decoded(struct surface_place *place, long decoder, gboolean on_time);
++gboolean surface_place_show_decoded(struct surface_place *place, long decoder, int on_time);
 +/* The same for one that lies on the video: the texture (taken over) becomes part of the window, which is above the video. */
 +gboolean surface_place_show_over(struct surface_place *place, GdkTexture *texture);
 +
@@ -13594,7 +13594,7 @@ index c0faa79..35d08a3 100644
  	}
  }
 diff --git a/src/api-impl/android/media/MediaCodec.java b/src/api-impl/android/media/MediaCodec.java
-index 6aaa9c4..0bee00f 100644
+index 6aaa9c4..1e156cc 100644
 --- a/src/api-impl/android/media/MediaCodec.java
 +++ b/src/api-impl/android/media/MediaCodec.java
 @@ -1,79 +1,298 @@
@@ -13684,7 +13684,7 @@ index 6aaa9c4..0bee00f 100644
 +	private boolean outputTaken; // a picture is offered, or with the app, or to be shown
 +	private boolean showWanted;
 +	private long showAtNs;
-+	private boolean showOnTime; // it was given ahead of its time, not late or "at once"
++	private int showOnTime; // 1: it was given ahead of its time, -1: late, 0: "at once"
 +	private ByteBuffer outputBuffer; // the picture itself, without a surface
 +	private boolean ended;
 +	private String failure; // told by the next dequeue call
@@ -14067,7 +14067,7 @@ index 6aaa9c4..0bee00f 100644
 +				return; // from before a flush
 +			showWanted = render && surface != null;
 +			showAtNs = atNs;
-+			showOnTime = atNs - System.nanoTime() > 0;
++			showOnTime = atNs == 0 ? 0 : atNs - System.nanoTime() > 0 ? 1 : -1;
 +			if (!showWanted)
 +				outputTaken = false;
 +			lock.notifyAll();
@@ -14366,7 +14366,7 @@ index 6aaa9c4..0bee00f 100644
 +	private static native long native_open(int codec, int width, int height, ByteBuffer csd, int range, int standard, int transfer, int degrees);
 +	private static native int native_send(long decoder, ByteBuffer data, int size, long presentationTimeUs);
 +	private static native int native_receive(long decoder, long[] picture);
-+	private static native void native_show(long decoder, long window, boolean onTime);
++	private static native void native_show(long decoder, long window, int onTime);
 +	private static native boolean native_copy(long decoder, ByteBuffer to, int stride, int rows);
 +	private static native void native_flush(long decoder);
 +	private static native long native_setSurface(long oldWindow, Surface surface);

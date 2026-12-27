@@ -1663,7 +1663,7 @@ index e669bc8..992dab3 100644
  int host_cond_wait(struct host_cond *c, struct host_lock *l, int64_t ns);
 diff --git a/gx/gxhost.h b/gx/gxhost.h
 new file mode 100644
-index 0000000..6d6a2ef
+index 0000000..4909722
 --- /dev/null
 +++ b/gx/gxhost.h
 @@ -0,0 +1,92 @@
@@ -1743,7 +1743,7 @@ index 0000000..6d6a2ef
 +long gx_video_receive(long handle, struct gx_video_frame *out);
 +/* The picture received last: copied, or shown behind the window. */
 +long gx_video_copy(long handle, uint8_t *y, long y_stride, uint8_t *u, long u_stride, uint8_t *v, long v_stride);
-+/* on_time: it was wanted for exactly now. */
++/* on_time: 1 if it was wanted for exactly now, -1 for a time that is past, 0 if the player did not say. */
 +long gx_video_show(long handle, long on_time);
 +void gx_video_flush(long handle);
 +void gx_video_close(long handle);
@@ -9257,7 +9257,7 @@ index 63d02b3..0fafb0b 100644
 +#define GX_VERSION "1.1.0"
  #endif
 diff --git a/gx/video.c b/gx/video.c
-index 1b49e35..eb43b86 100644
+index 1b49e35..2e6c963 100644
 --- a/gx/video.c
 +++ b/gx/video.c
 @@ -1,12 +1,14 @@
@@ -9277,7 +9277,7 @@ index 1b49e35..eb43b86 100644
   *
   * These are functions of the host for the guest (host_symbol()), called on
   * the host's side of things: nothing here calls back into the guest.
-@@ -15,24 +17,66 @@
+@@ -15,24 +17,67 @@
  #include <stdlib.h>
  #include <string.h>
  #include <libavcodec/avcodec.h>
@@ -9340,12 +9340,13 @@ index 1b49e35..eb43b86 100644
 +	/* For keep_up(): */
 +	int shown;                             /* one was, when it was due */
 +	int64_t shown_ns, shown_pts;
++	int late;                              /* so many were shown after their time before that */
 +	uint64_t idle_ns;                      /* that the thread had nothing to do */
 +	int64_t takes_ns;                      /* from a packet to its picture without those, about the average of the last 4 */
  };
  
  static struct decoder decoders[MAX_DECODERS];
-@@ -41,6 +85,15 @@ static struct host_lock *lock;
+@@ -41,6 +86,15 @@ static struct host_lock *lock;
   * the time spent decoding them (waiting for the hardware included) and
   * copying them out. */
  static uint64_t copied, decode_ns, copy_ns, slowest_decode_ns, slowest_copy_ns;
@@ -9361,7 +9362,7 @@ index 1b49e35..eb43b86 100644
  
  /* Decoders open, and what the host's heap had when one opened or closed: a
   * browser's heap was seen to grow with every video it opened. */
-@@ -78,9 +131,13 @@ void video_report(void)
+@@ -78,9 +132,13 @@ void video_report(void)
  		 (unsigned long)(slowest_decode_ns / 1000), (unsigned long)(copy_ns / count / 1000),
  		 (unsigned long)(slowest_copy_ns / 1000));
  	decode_ns = copy_ns = slowest_decode_ns = slowest_copy_ns = 0;
@@ -9376,7 +9377,7 @@ index 1b49e35..eb43b86 100644
  static enum AVPixelFormat pick_format(AVCodecContext *ctx, const enum AVPixelFormat *formats)
  {
  	/* The hardware's own kind of picture if it is offered. */
-@@ -108,37 +165,11 @@ long gx_video_available(void)
+@@ -108,37 +166,11 @@ long gx_video_available(void)
  #endif
  }
  
@@ -9418,7 +9419,7 @@ index 1b49e35..eb43b86 100644
  	{
  		AVBufferRef *device = NULL;
  
-@@ -158,92 +189,456 @@ long gx_video_open(const uint8_t *extradata, long size)
+@@ -158,92 +190,460 @@ long gx_video_open(const uint8_t *extradata, long size)
  	 * hardware (the Switch 1's): it needs none, they are four threads of
  	 * the 96 the process has, and its pictures went wrong with them (a
  	 * crash in av_buffer_ref()). */
@@ -9580,11 +9581,15 @@ index 1b49e35..eb43b86 100644
 + * is made from, which the player would throw away with all the work in them.
 + * (FFmpeg's own skip_frame gives such a picture one of the threads all the same,
 + * and saves next to nothing.)
++ * A film may be late from its first picture on, as when it is resumed at a
++ * demanding place: by how much is not known then, until one is on time. (Late
++ * pictures alone do not say so: ExoPlayer wants the first at once, and the time
++ * of the next few can be just past while many are waiting here.)
 + * 0: the packet is not to be decoded. */
 +static int keep_up(struct decoder *d, const AVPacket *packet)
 +{
 +	int64_t due = d->shown_ns + (packet->pts - d->shown_pts) * 1000;
-+	int64_t spare = d->shown ? due - (int64_t)host_now_ns() - d->takes_ns : INT64_MAX;
++	int64_t spare = d->shown ? due - (int64_t)host_now_ns() - d->takes_ns : d->late > 1 && d->count < PICTURES_AHEAD - 2 ? -1 : INT64_MAX;
 +	int smooth = spare >= SMOOTHED_NS;
 +
 +	if (spare < 0 && nothing_needs(packet, d->ctx->codec_id)) {
@@ -9698,7 +9703,7 @@ index 1b49e35..eb43b86 100644
 +	}
 +	while (d->busy)
 +		host_cond_wait(d->done, d->lock, -1);
-+	d->waited = d->shown = 0;
++	d->waited = d->shown = d->late = 0;
 +	host_lock_release(d->lock);
 +}
 +
@@ -9912,7 +9917,7 @@ index 1b49e35..eb43b86 100644
  #if LIBAVUTIL_VERSION_MAJOR >= 58
  	out->key = !!(frame->flags & AV_FRAME_FLAG_KEY);
  #else
-@@ -253,65 +648,180 @@ long gx_video_receive(long handle, struct gx_video_frame *out)
+@@ -253,65 +653,184 @@ long gx_video_receive(long handle, struct gx_video_frame *out)
  	out->primaries = frame->color_primaries;
  	out->transfer = frame->color_trc;
  	out->space = frame->colorspace;
@@ -9985,27 +9990,11 @@ index 1b49e35..eb43b86 100644
 -		if (ret < 0) {
 -			complain("a picture could not be taken out of the decoder", ret);
 -			return -1;
--		}
--		frame = d->plain;
 +	kind = av_pix_fmt_desc_get(frame->format);
 +	if (kind->nb_components < 3 || kind->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_HWACCEL)) {
 +		complain("a picture is of a kind that is not handled", AVERROR(ENOSYS));
 +		return -1;
- 	}
--	width = frame->width;
--	height = frame->height;
--	for (int row = 0; row < height; row++)
--		memcpy(y + row * y_stride, frame->data[0] + row * frame->linesize[0], width);
--	if (frame->format == AV_PIX_FMT_NV12) {
--		/* U and V come interleaved from the hardware. */
--		for (int row = 0; row < (height + 1) / 2; row++) {
--			const uint8_t *uv = frame->data[1] + row * frame->linesize[1];
--			uint8_t *up = u + row * u_stride, *vp = v + row * v_stride;
--
--			for (int x = 0; x < (width + 1) / 2; x++) {
--				up[x] = uv[2 * x];
--				vp[x] = uv[2 * x + 1];
--			}
++	}
 +	*bits = kind->comp[0].depth;
 +	*out = (struct gx_picture){
 +		.y = frame->data[0],
@@ -10057,11 +10046,7 @@ index 1b49e35..eb43b86 100644
 +			bend[0] = i < curve->num_pivots - 1 ? curve->pivots[i] / top : 2;
 +			for (int k = 0; k <= curve->poly_order[i] && k < 3; k++)
 +				bend[1 + k] = curve->poly_coef[i][k] * one;
- 		}
--	} else if (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) {
--		for (int row = 0; row < (height + 1) / 2; row++) {
--			memcpy(u + row * u_stride, frame->data[1] + row * frame->linesize[1], (width + 1) / 2);
--			memcpy(v + row * v_stride, frame->data[2] + row * frame->linesize[2], (width + 1) / 2);
++		}
 +		if (curve->mapping_idc[0] != AV_DOVI_MAPPING_MMR)
 +			continue;
 +		if (curve->num_pivots > 2)
@@ -10072,16 +10057,33 @@ index 1b49e35..eb43b86 100644
 +			for (int k = 0; k < 7; k++)
 +				out->mixes[c][2 * order + (k > 2)][k > 2 ? k - 3 : k + 1] = curve->mmr_coef[0][order][k] * one;
  		}
--	} else {
--		complain("a picture is of a kind that is not handled", AVERROR(ENOSYS));
-+	}
+-		frame = d->plain;
+ 	}
+-	width = frame->width;
+-	height = frame->height;
+-	for (int row = 0; row < height; row++)
+-		memcpy(y + row * y_stride, frame->data[0] + row * frame->linesize[0], width);
+-	if (frame->format == AV_PIX_FMT_NV12) {
+-		/* U and V come interleaved from the hardware. */
+-		for (int row = 0; row < (height + 1) / 2; row++) {
+-			const uint8_t *uv = frame->data[1] + row * frame->linesize[1];
+-			uint8_t *up = u + row * u_stride, *vp = v + row * v_stride;
+-
+-			for (int x = 0; x < (width + 1) / 2; x++) {
+-				up[x] = uv[2 * x];
+-				vp[x] = uv[2 * x + 1];
+-			}
 +	for (int row = 0; row < 3; row++) {
 +		out->offset[row] = av_q2d(colours->ycc_to_rgb_offset[row]);
 +		for (int column = 0; column < 3; column++) {
 +			out->to_eye[3 * column + row] = av_q2d(colours->ycc_to_rgb_matrix[3 * row + column]);
 +			for (int k = 0; k < 3; k++)
 +				out->to_bt2020[3 * column + row] += from_eye[row][k] * av_q2d(colours->rgb_to_lms_matrix[3 * k + column]);
-+		}
+ 		}
+-	} else if (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) {
+-		for (int row = 0; row < (height + 1) / 2; row++) {
+-			memcpy(u + row * u_stride, frame->data[1] + row * frame->linesize[1], (width + 1) / 2);
+-			memcpy(v + row * v_stride, frame->data[2] + row * frame->linesize[2], (width + 1) / 2);
 +	}
 +	return 1;
 +}
@@ -10096,19 +10098,20 @@ index 1b49e35..eb43b86 100644
 +	long ret;
 +
 +	if (decoded_picture(d, &picture, &bits))
- 		return -1;
++		return -1;
 +	if (on_time && d->thread == WORKING) {
 +		host_lock_acquire(d->lock);
-+		d->shown = 1;
-+		d->shown_ns = start;
-+		d->shown_pts = d->current->pts;
++		if (on_time > 0) {
++			d->shown = 1;
++			d->shown_ns = start;
++			d->shown_pts = d->current->pts;
++		} else {
++			d->late++;
+ 		}
+-	} else {
+-		complain("a picture is of a kind that is not handled", AVERROR(ENOSYS));
 +		host_lock_release(d->lock);
- 	}
--	took = host_now_ns() - start;
--	copy_ns += took;
--	if (took > slowest_copy_ns)
--		slowest_copy_ns = took;
--	copied++;
++	}
 +	ret = picture_show(&picture, bits, dolby_vision(d->current, &dovi) ? &dovi : NULL, d->turned);
 +	count_copy(start);
 +	return ret;
@@ -10124,7 +10127,7 @@ index 1b49e35..eb43b86 100644
 +	int bits;
 +
 +	if (decoded_picture(decoder_of(handle), &picture, &bits))
-+		return -1;
+ 		return -1;
 +	for (int row = 0; row < picture.height; row++)
 +		picture_row(y + row * y_stride, picture.y + (size_t)row * picture.y_stride, picture.width, 1, bits, row);
 +	for (int row = 0; row < (picture.height + 1) / 2; row++) {
@@ -10132,12 +10135,17 @@ index 1b49e35..eb43b86 100644
 +
 +		picture_row(u + row * u_stride, picture.u + at, (picture.width + 1) / 2, picture.uv_step, bits, row);
 +		picture_row(v + row * v_stride, picture.v + at, (picture.width + 1) / 2, picture.uv_step, bits, row);
-+	}
+ 	}
+-	took = host_now_ns() - start;
+-	copy_ns += took;
+-	if (took > slowest_copy_ns)
+-		slowest_copy_ns = took;
+-	copied++;
 +	count_copy(start);
  	return 0;
  }
  
-@@ -331,6 +841,16 @@ void gx_video_flush(long handle)
+@@ -331,6 +850,16 @@ void gx_video_flush(long handle)
  
  	if (!d)
  		return;
@@ -10154,7 +10162,7 @@ index 1b49e35..eb43b86 100644
  	avcodec_flush_buffers(d->ctx);
  	forget_pictures(d);
  	d->drained = 0;
-@@ -342,9 +862,14 @@ void gx_video_close(long handle)
+@@ -342,9 +871,14 @@ void gx_video_close(long handle)
  
  	if (!d || !d->ctx)
  		return;
@@ -10170,7 +10178,7 @@ index 1b49e35..eb43b86 100644
  	avcodec_free_context(&d->ctx);
  	live_decoders--;
  	say_decoders("closed", handle);
-@@ -357,8 +882,10 @@ void *video_symbol(const char *name)
+@@ -357,8 +891,10 @@ void *video_symbol(const char *name)
  		void *fn;
  	} ours[] = {
  		{ "gx_video_available", gx_video_available }, { "gx_video_open", gx_video_open },
