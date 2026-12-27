@@ -6147,10 +6147,10 @@ index 199fbf4..1fa8d90 100644
  	} else {
  		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1predraw_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016w64x\n", have_listeners, signal_handle);
 diff --git a/src/api-impl-jni/views/android_view_WindowManagerImpl.c b/src/api-impl-jni/views/android_view_WindowManagerImpl.c
-index 560084b..86e7a94 100644
+index 560084b..7bc1d50 100644
 --- a/src/api-impl-jni/views/android_view_WindowManagerImpl.c
 +++ b/src/api-impl-jni/views/android_view_WindowManagerImpl.c
-@@ -10,17 +10,23 @@
+@@ -10,18 +10,24 @@
  
  extern GtkWindow *window;
  
@@ -6167,15 +6167,26 @@ index 560084b..86e7a94 100644
  	gtk_popover_set_child(popover, gtk_widget_get_parent(widget));
  	printf("::: x=%d, y=%d, width=%d, height=%d\n", x, y, width, height);
  	gtk_popover_set_autohide(popover, FALSE);
+-	gtk_popover_set_pointing_to(popover, &(GdkRectangle){.x = x, .y = y});
 +	gtk_popover_set_has_arrow(popover, FALSE);
 +	gtk_widget_add_css_class(GTK_WIDGET(popover), "ATL-popup");
 +	if (raised)
 +		gtk_widget_add_css_class(GTK_WIDGET(popover), "ATL-raised");
-+	/* x and y are where its corner goes */
++	/* x and y are where its corner goes, which GTK puts below a place that it takes to be a dot high */
 +	gtk_widget_set_halign(GTK_WIDGET(popover), GTK_ALIGN_START);
- 	gtk_popover_set_pointing_to(popover, &(GdkRectangle){.x = x, .y = y});
++	gtk_popover_set_pointing_to(popover, &(GdkRectangle){.x = x, .y = y - 1});
  	GtkStack *stack = GTK_STACK(gtk_window_get_child(window));
  	GtkWidget *decor_view = gtk_stack_get_visible_child(stack);
+ 	gtk_widget_insert_before(GTK_WIDGET(popover), decor_view, NULL);
+@@ -34,7 +40,7 @@ JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1updateViewLay
+ {
+ 	GtkPopover *popover = GTK_POPOVER(gtk_widget_get_parent(gtk_widget_get_parent(gtk_widget_get_parent(GTK_WIDGET(_PTR(widget_ptr))))));
+ 	printf("updateViewLayout::: x=%d, y=%d, width=%d, height=%d\n", x, y, width, height);
+-	gtk_popover_set_pointing_to(popover, &(GdkRectangle){.x = x, .y = y});
++	gtk_popover_set_pointing_to(popover, &(GdkRectangle){.x = x, .y = y - 1});
+ }
+ 
+ JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1removeView(JNIEnv *env, jclass clazz, jlong widget_ptr)
 diff --git a/src/api-impl-jni/views/android_view_inputmethod_InputMethodManager.c b/src/api-impl-jni/views/android_view_inputmethod_InputMethodManager.c
 index 236158c..f113a09 100644
 --- a/src/api-impl-jni/views/android_view_inputmethod_InputMethodManager.c
