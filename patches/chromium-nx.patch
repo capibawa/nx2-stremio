@@ -1760,7 +1760,7 @@ index 0000000..4909722
 +
 +#endif
 diff --git a/gx/host_nx.c b/gx/host_nx.c
-index f4c6472..0193742 100644
+index f4c6472..157ee7e 100644
 --- a/gx/host_nx.c
 +++ b/gx/host_nx.c
 @@ -1,3 +1,4 @@
@@ -2787,7 +2787,7 @@ index f4c6472..0193742 100644
  	ret = __real___syscall_thread_create(thread, library_thread_start, t, stack_addr, stack_size);
  	if (ret)
  		free(t);
-@@ -1852,6 +2233,183 @@ void __wrap_diagAbortWithResult(Result res)
+@@ -1852,6 +2233,187 @@ void __wrap_diagAbortWithResult(Result res)
  	__real_diagAbortWithResult(res);
  }
  
@@ -2918,6 +2918,7 @@ index f4c6472..0193742 100644
 +	return rc;
 +}
 +
++static NX_NORETURN void stop_here(void);
 +void __real_svcExitProcess(void) __attribute__((noreturn));
 +void __real_svcBreak(u32 reason, uintptr_t address, uintptr_t size);
 +void __wrap_svcBreak(u32 reason, uintptr_t address, uintptr_t size)
@@ -2928,7 +2929,10 @@ index f4c6472..0193742 100644
 +	say_last_words(what, __builtin_return_address(0));
 +	if (ending)
 +		__real_svcExitProcess();   /* on the way out anyway: not as a crash */
-+	__real_svcBreak(reason, address, size);
++	if (reason & BreakReason_NotificationOnlyFlag)
++		__real_svcBreak(reason, address, size);
++	else
++		stop_here();   /* not as a crash either: the system would report it */
 +}
 +
 +void __wrap_svcExitProcess(void)
@@ -2971,11 +2975,10 @@ index f4c6472..0193742 100644
  void __real_exit(int code) __attribute__((noreturn));
  void __wrap_exit(int code)
  {
-@@ -1951,7 +2509,15 @@ void host_exit(int code)
+@@ -1951,6 +2513,14 @@ void host_exit(int code)
  	host_log("\ngx: the program exited with code %d. Press + to quit.\n", code);
  	sync_log();
  	finished = 1;
--	/* Other guest threads are left alone: Horizon cannot stop them, and
 +	/* With a window its last picture stays on the screen, as if it hung:
 +	 * out, or the error dialog first. */
 +	if (wayland) {
@@ -2984,11 +2987,10 @@ index f4c6472..0193742 100644
 +		else
 +			__atomic_store_n(&quit_wanted, 1, __ATOMIC_SEQ_CST);
 +	}
-+	/* Other guest threads are left alone: Horizon cannot stop them, and
+ 	/* Other guest threads are left alone: Horizon cannot stop them, and
  	 * quitting ends the whole process. */
  	for (;;)
- 		svcSleepThread(1000000000ULL);
-@@ -1998,8 +2564,11 @@ uint64_t host_now_ns(void) { return armTicksToNs(armGetSystemTick()); }
+@@ -1998,8 +2568,11 @@ uint64_t host_now_ns(void) { return armTicksToNs(armGetSystemTick()); }
  
  uint64_t host_hwcap(int which)
  {
@@ -3002,7 +3004,7 @@ index f4c6472..0193742 100644
  }
  
  /* ---------- host functions for the guest: EGL and GLES ---------- */
-@@ -2166,8 +2735,6 @@ static void *gl_screen(void *dpy, void *config)
+@@ -2166,8 +2739,6 @@ static void *gl_screen(void *dpy, void *config)
  static volatile unsigned gl_gaps50, gl_gaps100;
  static volatile uint64_t gl_gap_max, gl_last_ns;
  
@@ -3011,7 +3013,7 @@ index f4c6472..0193742 100644
  static void gl_presented(void *dpy, void *screen)
  {
  	uint64_t now = host_now_ns(), gap = gl_last_ns ? now - gl_last_ns : 0;
-@@ -2468,15 +3035,18 @@ static void gl_tex_image_2d(GLenum target, GLint level, GLint internal, GLsizei
+@@ -2468,15 +3039,18 @@ static void gl_tex_image_2d(GLenum target, GLint level, GLint internal, GLsizei
  /* ---------- the processor's speed ---------- */
  
  /*
@@ -3035,7 +3037,7 @@ index f4c6472..0193742 100644
  
  /* A page loaded ends the start's boost too: the browser has started. */
  void host_busy(int on)
-@@ -2492,7 +3062,8 @@ static void boost_tick(void)
+@@ -2492,7 +3066,8 @@ static void boost_tick(void)
  {
  	static int boosted, broken;
  	u64 now = host_now_ns();
@@ -3045,15 +3047,15 @@ index f4c6472..0193742 100644
  
  	if (broken || want == boosted)
  		return;
-@@ -2504,13 +3075,89 @@ static void boost_tick(void)
+@@ -2504,13 +3079,89 @@ static void boost_tick(void)
  		return;
  	}
  	boosted = want;
 -	host_log("gx: processor %s\n", want ? "boosted" : "at its usual speed");
 +	host_log("gx: processor %s (it took %lu us)\n", want ? "boosted" : "at its usual speed",
 +		 (unsigned long)((host_now_ns() - now) / 1000));
-+}
-+
+ }
+ 
 +/* How fast the processor goes, which the system does not say: additions that
 + * each need the one before take a cycle each. The best of a few, for a thread
 + * may be made to wait. */
@@ -3101,8 +3103,8 @@ index f4c6472..0193742 100644
 +	svcSetThreadCoreMask(CUR_THREAD_HANDLE, preferred, allowed);
 +	svcSetThreadPriority(CUR_THREAD_HANDLE, GUEST_PRIO);
 +	host_log("gx: processor: %u MHz, cores busy:%s\n", processor_mhz(), busy);
- }
- 
++}
++
 +/*
 + * While sound is heard or a video moves, the system is told media is playing:
 + * it then neither dims the screen nor goes to sleep for want of buttons
@@ -3136,7 +3138,7 @@ index f4c6472..0193742 100644
  }
  
  /* What runs now and then without a thread of its own: from host_input(),
-@@ -2527,6 +3174,7 @@ static void host_tick(void)
+@@ -2527,6 +3178,7 @@ static void host_tick(void)
  	if (now - last_boost > 200000000ULL) {
  		last_boost = now;
  		boost_tick();
@@ -3144,7 +3146,7 @@ index f4c6472..0193742 100644
  	}
  }
  
-@@ -2535,9 +3183,9 @@ static void host_tick(void)
+@@ -2535,9 +3187,9 @@ static void host_tick(void)
  /*
   * What the guest's libasound (guest/asound.c) plays goes to the console's
   * audio output: 48000 frames a second of two samples of 16 bits, which is
@@ -3157,7 +3159,7 @@ index f4c6472..0193742 100644
   */
  #define AUDIO_RING 16384                /* frames: a third of a second, each stream */
  #define AUDIO_CHUNK 1024                /* frames: a page of memory, as the system wants */
-@@ -2552,61 +3200,177 @@ static void host_tick(void)
+@@ -2552,61 +3204,177 @@ static void host_tick(void)
  #define AUDIO_STREAMS 8
  
  static Mutex audio_lock;
@@ -3365,7 +3367,7 @@ index f4c6472..0193742 100644
  		/* A whole chunk, or what there is when nothing else is left to
  		 * play (the end of a sound). */
  		if (!out || !(have >= AUDIO_CHUNK || (have && !audio_pending))) {
-@@ -2614,66 +3378,70 @@ static void audio_feed(void *arg)
+@@ -2614,66 +3382,70 @@ static void audio_feed(void *arg)
  			svcSleepThread(2000000ULL);
  			continue;
  		}
@@ -3466,7 +3468,7 @@ index f4c6472..0193742 100644
  		host_log("gx: audio: %ld Hz on %ld channels is not what the console plays\n", rate, channels);
  		return -1;
  	}
-@@ -2694,6 +3462,8 @@ static long gx_audio_stream_open(long rate, long channels)
+@@ -2694,6 +3466,8 @@ static long gx_audio_stream_open(long rate, long channels)
  	for (int s = 0; s < AUDIO_STREAMS && audio_started && id < 0; s++)
  		if (!audio_streams[s].used) {
  			audio_streams[s].used = 1;
@@ -3475,7 +3477,7 @@ index f4c6472..0193742 100644
  			audio_streams[s].written = audio_streams[s].taken = 0;
  			id = s;
  		}
-@@ -2703,12 +3473,13 @@ static long gx_audio_stream_open(long rate, long channels)
+@@ -2703,12 +3477,13 @@ static long gx_audio_stream_open(long rate, long channels)
  	else if (id < 0)
  		host_log("gx: audio: no stream left (%d playing)\n", AUDIO_STREAMS);
  	else
@@ -3491,7 +3493,7 @@ index f4c6472..0193742 100644
  	struct audio_stream *st;
  	u64 room;
  
-@@ -2720,13 +3491,14 @@ static long gx_audio_stream_write(long id, const s16 *frames, long count)
+@@ -2720,13 +3495,14 @@ static long gx_audio_stream_write(long id, const s16 *frames, long count)
  	if ((u64)count > room)
  		count = room;
  	for (long i = 0; i < count; i++)
@@ -3508,7 +3510,7 @@ index f4c6472..0193742 100644
  {
  	long queued;
  
-@@ -2740,7 +3512,7 @@ static long gx_audio_stream_queued(long id)
+@@ -2740,7 +3516,7 @@ static long gx_audio_stream_queued(long id)
  
  /* What is not played yet is not to be: the ring is emptied, the chunks the
   * system has are short enough to let them go. */
@@ -3517,7 +3519,7 @@ index f4c6472..0193742 100644
  {
  	if (id < 0 || id >= AUDIO_STREAMS)
  		return;
-@@ -2749,7 +3521,17 @@ static void gx_audio_stream_drop(long id)
+@@ -2749,7 +3525,17 @@ static void gx_audio_stream_drop(long id)
  	mutexUnlock(&audio_lock);
  }
  
@@ -3536,7 +3538,7 @@ index f4c6472..0193742 100644
  {
  	if (id < 0 || id >= AUDIO_STREAMS)
  		return;
-@@ -2830,6 +3612,10 @@ static void *host_symbol_find(const char *name)
+@@ -2830,6 +3616,10 @@ static void *host_symbol_find(const char *name)
  #endif
  	};
  
@@ -3547,7 +3549,7 @@ index f4c6472..0193742 100644
  	if (!strcmp(name, "gx_audio_stream_open"))
  		return gx_audio_stream_open;
  	if (!strcmp(name, "gx_audio_stream_write"))
-@@ -2838,6 +3624,8 @@ static void *host_symbol_find(const char *name)
+@@ -2838,6 +3628,8 @@ static void *host_symbol_find(const char *name)
  		return gx_audio_stream_queued;
  	if (!strcmp(name, "gx_audio_stream_drop"))
  		return gx_audio_stream_drop;
@@ -3556,7 +3558,7 @@ index f4c6472..0193742 100644
  	if (!strcmp(name, "gx_audio_stream_close"))
  		return gx_audio_stream_close;
  	if (!strcmp(name, "gx_audio_open"))
-@@ -2852,6 +3640,8 @@ static void *host_symbol_find(const char *name)
+@@ -2852,6 +3644,8 @@ static void *host_symbol_find(const char *name)
  		return gx_audio_close;
  	if (!strncmp(name, "gx_video_", 9))
  		return video_symbol(name);
@@ -3565,7 +3567,7 @@ index f4c6472..0193742 100644
  	if (strncmp(name, "egl", 3) && strncmp(name, "gl", 2))
  		return NULL;
  	glwin_init(&gl_host);
-@@ -2937,7 +3727,7 @@ static int net_add(void)
+@@ -2937,7 +3731,7 @@ static int net_add(void)
  	struct lkl_netdev_args args;
  	struct lkl_netdev *nd;
  	static uint8_t mac[6];
@@ -3574,7 +3576,7 @@ index f4c6472..0193742 100644
  
  	{
  		/* More room than libnx asks for by default: the system gives
-@@ -2952,7 +3742,7 @@ static int net_add(void)
+@@ -2952,7 +3746,7 @@ static int net_add(void)
  		config.tcp_tx_buf_size = 0x4000;
  		config.tcp_rx_buf_size = 0x8000;
  		config.tcp_tx_buf_max_size = 0x100000;
@@ -3583,7 +3585,7 @@ index f4c6472..0193742 100644
  		config.sb_efficiency = 8;
  		rc = socketInitialize(&config);
  		if (R_FAILED(rc)) {
-@@ -2968,15 +3758,16 @@ static int net_add(void)
+@@ -2968,15 +3762,16 @@ static int net_add(void)
  		nifmGetCurrentIpConfigInfo(&addr, &mask, &gateway, &dns, &dns2);
  		nifmExit();
  	}
@@ -3603,7 +3605,7 @@ index f4c6472..0193742 100644
  	return id;
  }
  
-@@ -2996,8 +3787,6 @@ static void net_up(int id)
+@@ -2996,8 +3791,6 @@ static void net_up(int id)
  
  /* ---------- crash report ---------- */
  
@@ -3612,7 +3614,7 @@ index f4c6472..0193742 100644
  alignas(16) u8 __nx_exception_stack[0x8000];
  u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
  
-@@ -3124,7 +3913,7 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
+@@ -3124,7 +3917,7 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
  				if (gx_tp_tab[i].guest_tp != ~0UL && gx_tp_tab[i].thread &&
  				    gx_tp_tab[i].thread->host_id == me)
  					name = gx_tp_tab[i].thread->name;
@@ -3621,7 +3623,7 @@ index f4c6472..0193742 100644
  				if (known[i].handle == me && name[0] == 't')
  					name = known[i].what;
  			if (self_thread)
-@@ -3154,24 +3943,27 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
+@@ -3154,24 +3947,27 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
  
  /* ---------- the root filesystem ---------- */
  
@@ -3665,7 +3667,7 @@ index f4c6472..0193742 100644
  static int profile_mounted;
  /* Once the kernel has started: nothing may ask it anything before (the
   * watchdog did, while a first profile was being unpacked, and crashed on the
-@@ -3180,123 +3972,71 @@ static volatile int kernel_running;
+@@ -3180,123 +3976,71 @@ static volatile int kernel_running;
  
  static int image_capacity(struct lkl_disk disk, unsigned long long *res)
  {
@@ -3844,7 +3846,7 @@ index f4c6472..0193742 100644
  static void mount_home(int disk)
  {
  	int err = -1;
-@@ -3313,33 +4053,41 @@ static void mount_home(int disk)
+@@ -3313,33 +4057,41 @@ static void mount_home(int disk)
  		args[3] = dev;
  		if (!err)
  			err = lkl_syscall(__lkl__NR_mknodat, args);
@@ -3897,7 +3899,7 @@ index f4c6472..0193742 100644
  }
  
  /*
-@@ -3451,6 +4199,7 @@ static void populate_root(void)
+@@ -3451,6 +4203,7 @@ static void populate_root(void)
  	lkl_sys_mkdir("/dev/shm", 01777);
  	for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
  		lkl_sys_mknod(nodes[i].path, LKL_S_IFCHR | 0666, 1 << 8 | nodes[i].minor);
@@ -3905,7 +3907,7 @@ index f4c6472..0193742 100644
  }
  
  /* ---------- files out of the guest ---------- */
-@@ -3464,31 +4213,451 @@ static void populate_root(void)
+@@ -3464,31 +4217,451 @@ static void populate_root(void)
   */
  static EGLDisplay screen_display;
  static EGLSurface screen_surface;
@@ -4364,7 +4366,7 @@ index f4c6472..0193742 100644
  
  	screen_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
  	if (!eglInitialize(screen_display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API) ||
-@@ -3496,6 +4665,12 @@ static int screen_open(void)
+@@ -3496,6 +4669,12 @@ static int screen_open(void)
  		host_log("gx: no EGL for the screen (%#x)\n", eglGetError());
  		return -1;
  	}
@@ -4377,7 +4379,7 @@ index f4c6472..0193742 100644
  	screen_surface = eglCreateWindowSurface(screen_display, config, nwindowGetDefault(), NULL);
  	context = eglCreateContext(screen_display, config, EGL_NO_CONTEXT, context_attribs);
  	if (screen_surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT ||
-@@ -3504,54 +4679,209 @@ static int screen_open(void)
+@@ -3504,54 +4683,209 @@ static int screen_open(void)
  		return -1;
  	}
  
@@ -4621,7 +4623,7 @@ index f4c6472..0193742 100644
  }
  
  /* Puts a PNG on the screen in place of the console: the page a headless
-@@ -3573,7 +4903,7 @@ static void show_picture(const char *path)
+@@ -3573,7 +4907,7 @@ static void show_picture(const char *path)
  	}
  	host_log("gx: showing %s (%ux%u); the rest is in the log\n", path, image.width, image.height);
  	sync_log();
@@ -4630,7 +4632,7 @@ index f4c6472..0193742 100644
  	host_log("gx: shown (GL error %#x)\n", glGetError());
  	free(pixels);
  }
-@@ -3629,39 +4959,208 @@ void host_frame(const uint8_t *jpeg, size_t len)
+@@ -3629,39 +4963,208 @@ void host_frame(const uint8_t *jpeg, size_t len)
  		room = width * height * 4;
  		pixels = malloc(room);
  	}
@@ -4865,7 +4867,7 @@ index f4c6472..0193742 100644
  
  /*
   * The user: a finger on the screen is a finger on the page; the sticks
-@@ -3688,10 +5187,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
+@@ -3688,10 +5191,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
  	return R_SUCCEEDED(rc) && out[0];
  }
  
@@ -4878,7 +4880,7 @@ index f4c6472..0193742 100644
  static int tv_mode;
  static int start_full_screen;   /* -F */
  static int stay_720p;           /* -l */
-@@ -3739,7 +5237,6 @@ int host_ask_text(char *text, size_t room)
+@@ -3739,7 +5241,6 @@ int host_ask_text(char *text, size_t room)
  #define QUEUED 64
  static struct cdp_input queued[QUEUED];
  static int queue_head, queue_count;
@@ -4886,7 +4888,7 @@ index f4c6472..0193742 100644
  static int to_launcher;   /* and the launcher after (the overlay's Launcher) */
  
  static void push(int type, int x, int y)
-@@ -4426,11 +5923,81 @@ static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
+@@ -4426,11 +5927,81 @@ static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
  	return overlay_cursor(width, height);
  }
  
@@ -4970,7 +4972,7 @@ index f4c6472..0193742 100644
  	HidTouchScreenState touch = { 0 };
  	HidAnalogStickState left, right;
  	u64 down, now = armGetSystemTick();
-@@ -4438,11 +6005,19 @@ static int poll_input(struct cdp_input *in)
+@@ -4438,11 +6009,19 @@ static int poll_input(struct cdp_input *in)
  
  	if (!ready) {
  		padInitializeAny(&pad);
@@ -4991,7 +4993,7 @@ index f4c6472..0193742 100644
  		/* A page wants a file: the picker (overlay.c), over anything. */
  		if (cdp_file_wanted()) {
  			overlay_close();
-@@ -4470,22 +6045,19 @@ static int poll_input(struct cdp_input *in)
+@@ -4470,22 +6049,19 @@ static int poll_input(struct cdp_input *in)
  			xs[i] = touch.touches[i].x;
  			ys[i] = touch.touches[i].y;
  #ifdef __SWITCH2__
@@ -5025,7 +5027,7 @@ index f4c6472..0193742 100644
  			}
  #endif
  			/* Portrait: the picture's top is on the screen's left (gl_screen()). */
-@@ -4555,9 +6127,11 @@ static int poll_input(struct cdp_input *in)
+@@ -4555,9 +6131,11 @@ static int poll_input(struct cdp_input *in)
  		keyboard_poll();
  	padUpdate(&pad);
  	down = padGetButtonsDown(&pad);
@@ -5038,7 +5040,7 @@ index f4c6472..0193742 100644
  	    (overlay_mode() == OVERLAY_CONTROLLER ? gamepad_plus(&pad, down) :!!(down & HidNpadButton_Plus))) {
  		game_release();
  		gamepad_input(&pad, 1);
-@@ -4573,6 +6147,10 @@ static int poll_input(struct cdp_input *in)
+@@ -4573,6 +6151,10 @@ static int poll_input(struct cdp_input *in)
  	if (wayland && overlay_mode() != OVERLAY_CONTROLLER && joycon_mouse(&pad, now))
  		down &= ~(HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR);
  #endif
@@ -5049,7 +5051,7 @@ index f4c6472..0193742 100644
  	if (wayland && overlay_mode() == OVERLAY_KEYBOARD_MOUSE) {
  		game_input(&pad);
  		return 0;
-@@ -4605,6 +6183,10 @@ static int poll_input(struct cdp_input *in)
+@@ -4605,6 +6187,10 @@ static int poll_input(struct cdp_input *in)
  			zr_is_click = 1;
  			cursor_moved = now;
  		}
@@ -5060,7 +5062,7 @@ index f4c6472..0193742 100644
  		if (zr_is_click && (up & HidNpadButton_ZR)) {
  			push(CDP_BUTTON, 0x111, 0);
  			zr_is_click = 0;
-@@ -4612,10 +6194,7 @@ static int poll_input(struct cdp_input *in)
+@@ -4612,10 +6198,7 @@ static int poll_input(struct cdp_input *in)
  		if (down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right))
  			cursor_hide(now);
  	}
@@ -5072,7 +5074,7 @@ index f4c6472..0193742 100644
  		in->type = CDP_BACK;
  	} else if (down & HidNpadButton_X) {
  		in->type = CDP_RELOAD;
-@@ -4628,20 +6207,24 @@ static int poll_input(struct cdp_input *in)
+@@ -4628,20 +6211,24 @@ static int poll_input(struct cdp_input *in)
  		 * pressed, and text gets the keyboard. */
  		in->type = CDP_ACTIVATE;
  	} else if (wayland && (down & HidNpadButton_Y)) {
@@ -5104,7 +5106,16 @@ index f4c6472..0193742 100644
  	} else if (wayland && (down & (HidNpadButton_B | HidNpadButton_X))) {
  		/* Nothing: the window has buttons of its own for those. */
  	} else if (down & HidNpadButton_Y) {
-@@ -4734,7 +6317,7 @@ void diagAbortWithResult(Result res)
+@@ -4719,7 +6306,7 @@ extern char _start[];
+ static void report_kernel_use(void);
+ 
+ /* Only the thread that aborted stops: the others may still say something. */
+-static void stop_here(void)
++static NX_NORETURN void stop_here(void)
+ {
+ 	report_kernel_use();
+ 	host_log("This thread stops here. Press + to quit.\n");
+@@ -4734,7 +6321,7 @@ void diagAbortWithResult(Result res)
  	/* Not on the screen if it is the console that fails: this very thread
  	 * is the one that would have shown it. */
  	if (res == MAKERESULT(Module_Libnx, LibnxError_BadGfxDequeueBuffer))
@@ -5113,7 +5124,7 @@ index f4c6472..0193742 100644
  	host_log("\ngx: the host aborted with result %#x (module %u, description %u), called from %p"
  		 " (gx is at %p)\n",
  		 res, R_MODULE(res), R_DESCRIPTION(res), __builtin_return_address(0), _start);
-@@ -4803,9 +6386,7 @@ static int import_tree(const char *host, const char *guest)
+@@ -4803,9 +6390,7 @@ static int import_tree(const char *host, const char *guest)
  static char commands[MAX_COMMANDS][4096];
  static const char *root_image_name;   /* @<image>: an ext4 image next to the program as the root */
  static const char *profile_name;      /* =<image>: one that is the guest's /root, and written */
@@ -5123,7 +5134,7 @@ index f4c6472..0193742 100644
  static const char *experiment = "";   /* -x<letters>: b no kernel priority, h the kernel tickless */
  static int command_count;
  static char *guest_argv[MAX_ARGS + 1];
-@@ -4849,13 +6430,15 @@ static void read_commands(void)
+@@ -4849,13 +6434,15 @@ static void read_commands(void)
  static void say_crashed(void)
  {
  	ErrorApplicationConfig c;
@@ -5144,7 +5155,7 @@ index f4c6472..0193742 100644
  		return;
  	errorApplicationShow(&c);
  }
-@@ -4870,7 +6453,7 @@ static int menu(PadState *pad)
+@@ -4870,7 +6457,7 @@ static int menu(PadState *pad)
  
  		if (drawn != choice) {
  			consoleClear();
@@ -5153,7 +5164,7 @@ index f4c6472..0193742 100644
  			for (int i = 0; i < command_count; i++) {
  				/* "[label] command" shows as its label. */
  				char *end = commands[i][0] == '[' ? strchr(commands[i], ']') : NULL;
-@@ -4984,18 +6567,9 @@ static void bench_pingpong(void)
+@@ -4984,18 +6571,9 @@ static void bench_pingpong(void)
  		 (unsigned long)((host_now_ns() - t0) / n / 2));
  }
  
@@ -5173,7 +5184,7 @@ index f4c6472..0193742 100644
  }
  
  static void bench_syscalls(void)
-@@ -5043,20 +6617,62 @@ static void bench_syscalls(void)
+@@ -5043,20 +6621,62 @@ static void bench_syscalls(void)
  	host_in_kernel(0);
  }
  
@@ -5243,7 +5254,7 @@ index f4c6472..0193742 100644
  	host_log("gx: starting the kernel (%s)\n", strchr(experiment, 'h') ? KERNEL_ARGS_NOHZ : KERNEL_ARGS);
  	/* Where LKL's virtio devices tell the kernel they exist. */
  	lkl_host_ops.virtio_devices = lkl_virtio_devs;
-@@ -5074,35 +6690,29 @@ static void run(void *arg)
+@@ -5074,35 +6694,29 @@ static void run(void *arg)
  		char path[512];
  
  		snprintf(path, sizeof(path), GX_DIR "/%s", root_image_name);
@@ -5292,7 +5303,7 @@ index f4c6472..0193742 100644
  			profile_id = lkl_disk_add(&profile_disk);
  		}
  		if (profile_id < 0)
-@@ -5135,7 +6745,7 @@ static void run(void *arg)
+@@ -5135,7 +6749,7 @@ static void run(void *arg)
  		if (!ret)
  			ret = lkl_sys_mkdir(mnt, 0755);
  		if (!ret)
@@ -5301,7 +5312,7 @@ index f4c6472..0193742 100644
  		/* Before the root is the root: its /root is where the profile
  		 * goes, and nothing can be made on a root that is read-only. */
  		if (!ret)
-@@ -5155,25 +6765,26 @@ static void run(void *arg)
+@@ -5155,25 +6769,26 @@ static void run(void *arg)
  			host_exit(1);
  	}
  	populate_root();
@@ -5335,7 +5346,7 @@ index f4c6472..0193742 100644
  	if (cpu_count)
  		gx_set_cpus(cpu_count);
  	if (profiling)
-@@ -5183,7 +6794,7 @@ static void run(void *arg)
+@@ -5183,7 +6798,7 @@ static void run(void *arg)
  	for (int i = 0; i < 3; i++)
  		lkl_sys_open("/tmp/.stdio", LKL_O_RDWR | LKL_O_CREAT, 0644);
  
@@ -5344,7 +5355,7 @@ index f4c6472..0193742 100644
  		host_log("gx: cannot set up the guest address space\n");
  		host_exit(1);
  	}
-@@ -5192,9 +6803,6 @@ static void run(void *arg)
+@@ -5192,9 +6807,6 @@ static void run(void *arg)
  		host_log("gx: cannot set up the pipe to Chromium\n");
  	if (wayland && wl_start())
  		host_log("gx: cannot open the Wayland display\n");
@@ -5354,7 +5365,7 @@ index f4c6472..0193742 100644
  	host_log("gx: running %s\n\n", guest_argv[0]);
  	gx_exec(guest_argv[0], guest_argc, guest_argv, guest_env);
  	host_exit(1);
-@@ -5205,44 +6813,18 @@ static void run(void *arg)
+@@ -5205,44 +6817,18 @@ static void run(void *arg)
   * and things start failing (IPC first) when the store runs dry. */
  static void report_kernel_use(void)
  {
@@ -5403,7 +5414,7 @@ index f4c6472..0193742 100644
  	{
  		/* What the host itself uses of the heap it kept (HEAP_KEPT):
  		 * all in use but the pool and the kernel's memory. */
-@@ -5306,7 +6888,7 @@ static void report_stuck(void)
+@@ -5306,7 +6892,7 @@ static void report_stuck(void)
  	Handle self = threadGetCurHandle();
  
  	host_log("gx: where the threads are (gx is loaded at %p):\n", _start);
@@ -5412,7 +5423,7 @@ index f4c6472..0193742 100644
  		if (known[i].handle && known[i].handle != self)
  			report_where(known[i].handle, known[i].what);
  	host_log("gx: that was all of them\n");
-@@ -5323,7 +6905,7 @@ static void kernel_probe(void *arg)
+@@ -5323,7 +6909,7 @@ static void kernel_probe(void *arg)
  	for (;;) {
  		if (kernel_asked) {
  			if (kernel_running)
@@ -5421,7 +5432,7 @@ index f4c6472..0193742 100644
  			kernel_asked = 0;
  		}
  		if (leaving && !left) {
-@@ -5465,17 +7047,29 @@ static void watchdog(void *arg)
+@@ -5465,17 +7051,29 @@ static void watchdog(void *arg)
  			int stage = print_stage;
  
  			mutexInit(&print_lock);
@@ -5456,7 +5467,7 @@ index f4c6472..0193742 100644
  		if (gl_swaps != swaps) {
  			host_log("gx: gl: %u pictures in 10 s; %u gaps over 50 ms, %u over 100, "
  				 "the longest %lu ms\n", gl_swaps - swaps, gl_gaps50, gl_gaps100,
-@@ -5484,11 +7078,6 @@ static void watchdog(void *arg)
+@@ -5484,11 +7082,6 @@ static void watchdog(void *arg)
  			gl_gaps50 = gl_gaps100 = 0;
  			gl_gap_max = 0;
  		}
@@ -5468,7 +5479,7 @@ index f4c6472..0193742 100644
  		hostfs_nx_flush();   /* what the profile gathered: on the card within 10 s */
  		if (kernel_asked) {
  			host_log("gx: the kernel has not answered for 10 s\n");
-@@ -5526,11 +7115,20 @@ static void beacon(void *arg)
+@@ -5526,11 +7119,20 @@ static void beacon(void *arg)
  static void display(void *arg)
  {
  	for (;;) {
@@ -5491,7 +5502,7 @@ index f4c6472..0193742 100644
  	}
  }
  
-@@ -5553,10 +7151,329 @@ static void NX_NORETURN leave(void)
+@@ -5553,10 +7155,329 @@ static void NX_NORETURN leave(void)
  	__builtin_unreachable();
  }
  
@@ -5825,7 +5836,7 @@ index f4c6472..0193742 100644
  static int enough_addresses(PadState *pad)
  {
  	u64 size = 0;
-@@ -5564,63 +7481,130 @@ static int enough_addresses(PadState *pad)
+@@ -5564,63 +7485,130 @@ static int enough_addresses(PadState *pad)
  	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
  	if (size >= (256ULL << 30))
  		return 1;
@@ -5987,7 +5998,7 @@ index f4c6472..0193742 100644
  	host_log("gx: %d cores (mask %#lx)\n", core_count, (unsigned long)cores);
  #ifdef __SWITCH2__
  	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
-@@ -5706,12 +7690,16 @@ int main(int argc, char **argv)
+@@ -5706,12 +7694,16 @@ int main(int argc, char **argv)
  		else
  			guest_argv[guest_argc++] = word;
  	}
@@ -6005,7 +6016,7 @@ index f4c6472..0193742 100644
  		ColorSetId theme = ColorSetId_Light;
  
  		if (R_SUCCEEDED(setsysInitialize())) {
-@@ -5730,7 +7718,7 @@ int main(int argc, char **argv)
+@@ -5730,7 +7722,7 @@ int main(int argc, char **argv)
  		tv_screen();
  	if (start_full_screen && !tv_mode && guest_argc < MAX_ARGS)
  		guest_argv[guest_argc++] = "--start-fullscreen";
@@ -6014,7 +6025,7 @@ index f4c6472..0193742 100644
  		static char features[1024];
  
  		/* Nor does it say what Chromium it is in other headers (client
-@@ -5753,11 +7741,6 @@ int main(int argc, char **argv)
+@@ -5753,11 +7745,6 @@ int main(int argc, char **argv)
  	 * threadGetSelf() is not what LKL needs it to be (see nro/source/main.c). */
  	free_cores(CUR_THREAD_HANDLE);
  	know_thread(envGetMainThreadHandle(), "main");
@@ -6026,7 +6037,7 @@ index f4c6472..0193742 100644
  	/* These two at the guest's priority, the lowest: what they do every ten
  	 * seconds (asking the kernel about every block of memory, writing the
  	 * log to the card) took the processor from the guest's threads for as
-@@ -5796,13 +7779,16 @@ int main(int argc, char **argv)
+@@ -5796,13 +7783,16 @@ int main(int argc, char **argv)
  			threadStart(&profiler_thread);
  		}
  	}
@@ -6045,7 +6056,7 @@ index f4c6472..0193742 100644
  		/* With a window, + opens the overlay and Quit is in it. */
  		if (!wayland && (padGetButtonsDown(&pad) & HidNpadButton_Plus))
  			break;
-@@ -5818,8 +7804,10 @@ int main(int argc, char **argv)
+@@ -5818,8 +7808,10 @@ int main(int argc, char **argv)
  		}
  		svcSleepThread(16666666ULL);
  	}
@@ -6058,7 +6069,7 @@ index f4c6472..0193742 100644
  	/* A browser first: asked to close, it writes what it was keeping in
  	 * memory (cookies among it) and ends by itself. */
  	if (wayland) {
-@@ -5831,18 +7819,26 @@ int main(int argc, char **argv)
+@@ -5831,18 +7823,26 @@ int main(int argc, char **argv)
  	leaving = 1;
  	for (int i = 0; i < 500 && profile_mounted && !left; i++)
  		svcSleepThread(10000000ULL);   /* five seconds at most: the kernel may be stuck */
