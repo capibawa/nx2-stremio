@@ -9475,6 +9475,586 @@ index c4b02a6..86a7fb0 100644
  	protected native void native_drawPath(long snapshot, long path, int fill_rule, long paint);
  	protected native void native_translate(long snapshot, float dx, float dy);
  	protected native void native_rotate(long snapshot, float degrees);
+diff --git a/src/api-impl/android/atl/net/https/Connection.java b/src/api-impl/android/atl/net/https/Connection.java
+new file mode 100644
+index 0000000..884bac4
+--- /dev/null
++++ b/src/api-impl/android/atl/net/https/Connection.java
+@@ -0,0 +1,112 @@
++package android.atl.net.https;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.ProtocolException;
++import java.net.URL;
++import java.security.Permission;
++import java.security.Principal;
++import java.security.cert.Certificate;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import javax.net.ssl.HostnameVerifier;
++import javax.net.ssl.HttpsURLConnection;
++import javax.net.ssl.SSLPeerUnverifiedException;
++import javax.net.ssl.SSLSocketFactory;
++
++/** Android's connection, but for the stream that it gives (PartsStream). */
++final class Connection extends HttpsURLConnection {
++	private final HttpsURLConnection base;
++	private final Map<String, String> headers = new LinkedHashMap<>();   // the base does not tell them once it is connected
++	private InputStream in;
++
++	Connection(URL url, HttpsURLConnection base) {
++		super(url);
++		this.base = base;
++	}
++
++	@Override
++	public InputStream getInputStream() throws IOException {
++		if (in == null)
++			in = PartsStream.of(base, url, headers, base.getInputStream());
++		return in;
++	}
++
++	@Override
++	public void setRequestProperty(String field, String value) {
++		base.setRequestProperty(field, value);
++		headers.put(field, value);
++	}
++
++	@Override
++	public void addRequestProperty(String field, String value) {
++		base.addRequestProperty(field, value);
++		String before = headers.get(field);
++		headers.put(field, before == null ? value : before + ", " + value);
++	}
++
++	// All others are the base's.
++
++	@Override public void connect() throws IOException { base.connect(); }
++	@Override public void disconnect() { base.disconnect(); }
++	@Override public boolean usingProxy() { return base.usingProxy(); }
++	@Override public String getCipherSuite() { return base.getCipherSuite(); }
++	@Override public Certificate[] getLocalCertificates() { return base.getLocalCertificates(); }
++	@Override public Certificate[] getServerCertificates() throws SSLPeerUnverifiedException { return base.getServerCertificates(); }
++	@Override public Principal getPeerPrincipal() throws SSLPeerUnverifiedException { return base.getPeerPrincipal(); }
++	@Override public Principal getLocalPrincipal() { return base.getLocalPrincipal(); }
++	@Override public void setHostnameVerifier(HostnameVerifier verifier) { base.setHostnameVerifier(verifier); }
++	@Override public HostnameVerifier getHostnameVerifier() { return base.getHostnameVerifier(); }
++	@Override public void setSSLSocketFactory(SSLSocketFactory factory) { base.setSSLSocketFactory(factory); }
++	@Override public SSLSocketFactory getSSLSocketFactory() { return base.getSSLSocketFactory(); }
++	@Override public void setFixedLengthStreamingMode(int length) { base.setFixedLengthStreamingMode(length); }
++	@Override public void setFixedLengthStreamingMode(long length) { base.setFixedLengthStreamingMode(length); }
++	@Override public void setChunkedStreamingMode(int length) { base.setChunkedStreamingMode(length); }
++	@Override public void setInstanceFollowRedirects(boolean follow) { base.setInstanceFollowRedirects(follow); }
++	@Override public boolean getInstanceFollowRedirects() { return base.getInstanceFollowRedirects(); }
++	@Override public void setRequestMethod(String method) throws ProtocolException { base.setRequestMethod(method); }
++	@Override public String getRequestMethod() { return base.getRequestMethod(); }
++	@Override public int getResponseCode() throws IOException { return base.getResponseCode(); }
++	@Override public String getResponseMessage() throws IOException { return base.getResponseMessage(); }
++	@Override public Permission getPermission() throws IOException { return base.getPermission(); }
++	@Override public InputStream getErrorStream() { return base.getErrorStream(); }
++	@Override public OutputStream getOutputStream() throws IOException { return base.getOutputStream(); }
++	@Override public String getHeaderField(int n) { return base.getHeaderField(n); }
++	@Override public String getHeaderField(String name) { return base.getHeaderField(name); }
++	@Override public String getHeaderFieldKey(int n) { return base.getHeaderFieldKey(n); }
++	@Override public long getHeaderFieldDate(String name, long otherwise) { return base.getHeaderFieldDate(name, otherwise); }
++	@Override public int getHeaderFieldInt(String name, int otherwise) { return base.getHeaderFieldInt(name, otherwise); }
++	@Override public long getHeaderFieldLong(String name, long otherwise) { return base.getHeaderFieldLong(name, otherwise); }
++	@Override public Map<String, List<String>> getHeaderFields() { return base.getHeaderFields(); }
++	@Override public void setConnectTimeout(int ms) { base.setConnectTimeout(ms); }
++	@Override public int getConnectTimeout() { return base.getConnectTimeout(); }
++	@Override public void setReadTimeout(int ms) { base.setReadTimeout(ms); }
++	@Override public int getReadTimeout() { return base.getReadTimeout(); }
++	@Override public URL getURL() { return base.getURL(); }
++	@Override public int getContentLength() { return base.getContentLength(); }
++	@Override public long getContentLengthLong() { return base.getContentLengthLong(); }
++	@Override public String getContentType() { return base.getContentType(); }
++	@Override public String getContentEncoding() { return base.getContentEncoding(); }
++	@Override public long getExpiration() { return base.getExpiration(); }
++	@Override public long getDate() { return base.getDate(); }
++	@Override public long getLastModified() { return base.getLastModified(); }
++	@Override public Object getContent() throws IOException { return base.getContent(); }
++	@Override public Object getContent(Class[] classes) throws IOException { return base.getContent(classes); }
++	@Override public void setDoInput(boolean on) { base.setDoInput(on); }
++	@Override public boolean getDoInput() { return base.getDoInput(); }
++	@Override public void setDoOutput(boolean on) { base.setDoOutput(on); }
++	@Override public boolean getDoOutput() { return base.getDoOutput(); }
++	@Override public void setAllowUserInteraction(boolean on) { base.setAllowUserInteraction(on); }
++	@Override public boolean getAllowUserInteraction() { return base.getAllowUserInteraction(); }
++	@Override public void setUseCaches(boolean on) { base.setUseCaches(on); }
++	@Override public boolean getUseCaches() { return base.getUseCaches(); }
++	@Override public void setIfModifiedSince(long time) { base.setIfModifiedSince(time); }
++	@Override public long getIfModifiedSince() { return base.getIfModifiedSince(); }
++	@Override public void setDefaultUseCaches(boolean on) { base.setDefaultUseCaches(on); }
++	@Override public boolean getDefaultUseCaches() { return base.getDefaultUseCaches(); }
++	@Override public String getRequestProperty(String field) { return base.getRequestProperty(field); }
++	@Override public Map<String, List<String>> getRequestProperties() { return base.getRequestProperties(); }
++	@Override public String toString() { return base.toString(); }
++}
+diff --git a/src/api-impl/android/atl/net/https/Handler.java b/src/api-impl/android/atl/net/https/Handler.java
+new file mode 100644
+index 0000000..270e0c2
+--- /dev/null
++++ b/src/api-impl/android/atl/net/https/Handler.java
+@@ -0,0 +1,44 @@
++package android.atl.net.https;
++
++import java.io.IOException;
++import java.net.Proxy;
++import java.net.URL;
++import java.net.URLConnection;
++import java.net.URLStreamHandler;
++import javax.net.ssl.HttpsURLConnection;
++
++/**
++ * Connections for "https" addresses: java.net.URL finds this class through the property java.protocol.handler.pkgs
++ * (Context.createApplication()). They are Android's, but for large files see PartsStream.
++ */
++public final class Handler extends URLStreamHandler {
++	private static final URLStreamHandler ANDROIDS = androids();
++
++	private static URLStreamHandler androids() {
++		try {
++			return (URLStreamHandler)Class.forName("com.android.okhttp.HttpsHandler").newInstance();   // as URL.java does
++		} catch (ReflectiveOperationException e) {
++			throw new AssertionError(e);
++		}
++	}
++
++	/** Android's own connection. */
++	static HttpsURLConnection open(URL url) throws IOException {
++		return (HttpsURLConnection)new URL(null, url.toString(), ANDROIDS).openConnection();
++	}
++
++	@Override
++	protected URLConnection openConnection(URL url) throws IOException {
++		return new Connection(url, open(url));
++	}
++
++	@Override
++	protected URLConnection openConnection(URL url, Proxy proxy) throws IOException {
++		return new URL(null, url.toString(), ANDROIDS).openConnection(proxy);
++	}
++
++	@Override
++	protected int getDefaultPort() {
++		return 443;
++	}
++}
+diff --git a/src/api-impl/android/atl/net/https/PartsStream.java b/src/api-impl/android/atl/net/https/PartsStream.java
+new file mode 100644
+index 0000000..a21d4a0
+--- /dev/null
++++ b/src/api-impl/android/atl/net/https/PartsStream.java
+@@ -0,0 +1,406 @@
++package android.atl.net.https;
++
++import android.util.Log;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.InterruptedIOException;
++import java.net.HttpURLConnection;
++import java.net.SocketTimeoutException;
++import java.net.URL;
++import java.util.ArrayDeque;
++import java.util.Collections;
++import java.util.Map;
++import java.util.Set;
++import java.util.TreeMap;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.ThreadFactory;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++import javax.net.ssl.HttpsURLConnection;
++
++/**
++ * A large file's bytes, over two connections once one turns out to be too slow. The console lets a server send 256 KB for each
++ * round trip and connection: 5 MB/s from 50 ms away, and a film in 4K can need 10.
++ *
++ * It begins as the connection's own stream. When its reader has waited for the network most of WATCHED_NS, the rest is fetched in
++ * parts, two at a time. They are large, and there are no more than two, because a server can take many requests or connections for
++ * an attack: one of TorBox's shut out a whole home after a minute with four connections and parts of 2 MB. After any failure the
++ * server gets one connection, until the next start.
++ *
++ * The first connection goes on until the first part has shown that it helps. Where the home's own line is the limit, both share it:
++ * the bytes that are wanted now would come at half the speed, and a film stop that one connection can play.
++ */
++final class PartsStream extends InputStream {
++	private static final String TAG = "PartsStream";
++	private static final Pattern CONTENT_RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
++	private static final int PART = 16 << 20;
++	private static final int AT_ONCE = 2;
++	private static final int KEPT = 3;               // parts that are there or on their way: 48 MB
++	private static final long WORTH_IT = 64 << 20;   // so much has to be left
++	private static final long WATCHED_NS = 5000000000L;
++	private static final long WATCHED_AGAIN_NS = 1000000000L;   // on a host where two were better: after a jump in a film
++	private static final long COMPARED_NS = 2000000000L;
++	private static final long WATCHED_LATER_NS = 60000000000L;  // after a second connection that did not help
++	private static final long FAST = 12 << 20;       // bytes in a second that are enough for any film
++
++	private static final ExecutorService threads = Executors.newCachedThreadPool(new ThreadFactory() {
++		@Override
++		public Thread newThread(Runnable task) {
++			Thread thread = new Thread(task, TAG);
++			thread.setDaemon(true);
++			return thread;
++		}
++	});
++
++	private static final Map<String, Long> helped = new ConcurrentHashMap<>();   // hosts where two were better: the rate of one
++	private static final Set<String> failed = Collections.newSetFromMap(new ConcurrentHashMap<>());   // hosts that get one connection
++
++	private final URL url;
++	private final Map<String, String> headers;
++	private final String version;
++	private final HttpsURLConnection like;   // for its settings
++	private final long end;
++
++	private InputStream in;                  // of the only connection; null while the parts are read
++	private long inEnd;                      // where the parts begin
++	private long position;                   // in the file
++	private boolean closed;
++	private final ArrayDeque<Part> parts = new ArrayDeque<>();
++	private final ArrayDeque<byte[]> spare = new ArrayDeque<>();   // of parts that were read
++	private long planned;                    // where the next part begins
++
++	private long watchedNs, watchedSince, waited, read;   // for one connection
++	private long lateSince, lateRead;        // a part of that time: a server can be fast at first and slow then
++	private long rate;                       // its bytes in a ms, before there were two
++
++	/** The stream `in` of a connection to url (before redirects), whose request had these headers: as it is, or a PartsStream. */
++	static InputStream of(HttpsURLConnection connection, URL url, Map<String, String> headers, InputStream in) throws IOException {
++		int code = connection.getResponseCode();
++		long start = 0;
++		long total = connection.getContentLengthLong();
++		if (code == HttpURLConnection.HTTP_PARTIAL) {
++			Matcher range = CONTENT_RANGE.matcher(String.valueOf(connection.getHeaderField("Content-Range")));
++			if (!range.matches())
++				return in;
++			start = Long.parseLong(range.group(1));
++			total = Long.parseLong(range.group(3));
++			if (Long.parseLong(range.group(2)) != total - 1)
++				return in;
++		} else if (code != HttpURLConnection.HTTP_OK || !"bytes".equals(connection.getHeaderField("Accept-Ranges"))) {
++			return in;
++		}
++		if (total - start < WORTH_IT || !"GET".equals(connection.getRequestMethod()) || connection.getContentEncoding() != null ||
++		    failed.contains(connection.getURL().getHost()))
++			return in;
++		return new PartsStream(connection, url, headers, in, start, total);
++	}
++
++	private PartsStream(HttpsURLConnection connection, URL url, Map<String, String> headers, InputStream in, long start, long end) {
++		like = connection;
++		this.in = in;
++		this.url = connection.getURL();
++		this.headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
++		this.headers.putAll(headers);
++		if (!this.url.getHost().equals(url.getHost()))
++			this.headers.remove("Authorization");   // OkHttp does so too
++		this.headers.putIfAbsent("Accept-Encoding", "identity");
++		this.end = inEnd = end;
++		position = start;
++		version = version(connection);
++		Long before = helped.get(this.url.getHost());
++		watchedNs = before != null ? WATCHED_AGAIN_NS : WATCHED_NS;
++		rate = before != null ? before : 0;      // 1 s after a jump says little about the line
++		watchFrom(System.nanoTime());
++	}
++
++	private static String version(HttpURLConnection connection) {
++		String tag = connection.getHeaderField("ETag");
++		return tag != null ? tag : connection.getHeaderField("Last-Modified");
++	}
++
++	/** A connection that brings the bytes from start to before end. */
++	private HttpsURLConnection request(long start, long end) throws IOException {
++		HttpsURLConnection c = Handler.open(url);
++		c.setConnectTimeout(like.getConnectTimeout());
++		c.setReadTimeout(like.getReadTimeout());
++		c.setSSLSocketFactory(like.getSSLSocketFactory());
++		c.setHostnameVerifier(like.getHostnameVerifier());
++		c.setInstanceFollowRedirects(false);
++		for (Map.Entry<String, String> header : headers.entrySet())
++			c.setRequestProperty(header.getKey(), header.getValue());
++		c.setRequestProperty("Range", "bytes=" + start + "-" + (end - 1));
++		return c;
++	}
++
++	/** Its answer, if it is what was asked for. */
++	private InputStream answer(HttpsURLConnection c, long start, long end) throws IOException {
++		int code = c.getResponseCode();
++		if (code != HttpURLConnection.HTTP_PARTIAL)
++			throw new IOException("answer " + code);
++		if (!("bytes " + start + "-" + (end - 1) + "/" + this.end).equals(c.getHeaderField("Content-Range")))
++			throw new IOException("another range");
++		if (version != null && !version.equals(version(c)))
++			throw new IOException("another file");
++		return c.getInputStream();
++	}
++
++	/** Bytes that are fetched on a thread of their own. All but `bytes` is guarded by this. */
++	private final class Part implements Runnable {
++		final long start;
++		final byte[] bytes;
++		private HttpsURLConnection connection;
++		private int filled;
++		private boolean over;   // complete, failed or cancelled
++		private IOException failure;
++
++		Part(long start, byte[] bytes) {
++			this.start = start;
++			this.bytes = bytes;
++		}
++
++		@Override
++		public void run() {
++			HttpsURLConnection c = null;
++			IOException why = null;
++			try {
++				c = request(start, start + bytes.length);
++				synchronized (this) {
++					if (over)
++						return;
++					connection = c;
++				}
++				try (InputStream in = answer(c, start, start + bytes.length)) {
++					for (int at = 0; at < bytes.length;) {
++						int n = in.read(bytes, at, bytes.length - at);
++						if (n < 0)
++							throw new IOException("too short");
++						at += n;
++						synchronized (this) {
++							if (over)
++								return;
++							filled = at;
++							notifyAll();
++						}
++					}
++				}
++			} catch (IOException e) {
++				why = e;
++				if (c != null)
++					c.disconnect();
++			}
++			synchronized (this) {
++				if (why != null && !over)
++					failed.add(url.getHost());
++				connection = null;
++				over = true;
++				failure = why;
++				notifyAll();
++			}
++		}
++
++		synchronized void cancel() {
++			if (!over && connection != null)
++				connection.disconnect();
++			over = true;
++			notifyAll();
++		}
++
++		synchronized boolean isOver() {
++			return over;
++		}
++
++		synchronized IOException failure() {
++			return failure;
++		}
++
++		synchronized int filled() {
++			return filled;
++		}
++
++		/** How many bytes are there from `at` on: waits for one. */
++		synchronized int available(int at) throws IOException {
++			try {
++				while (filled <= at && !over)
++					wait();
++			} catch (InterruptedException e) {
++				Thread.currentThread().interrupt();
++				throw new InterruptedIOException();
++			}
++			if (filled <= at)
++				throw failure;
++			return filled - at;
++		}
++	}
++
++	/** Asks for more parts, as far as they may be ahead. None after one that failed, which the reader has yet to come to. */
++	private void plan() {
++		int busy = in != null ? 1 : 0;
++		for (Part part : parts) {
++			if (part.failure() != null)
++				return;
++			busy += part.isOver() ? 0 : 1;
++		}
++		for (; busy < AT_ONCE && parts.size() < KEPT && planned < end; busy++) {
++			byte[] bytes = end - planned < PART ? new byte[(int)(end - planned)] : spare.isEmpty() ? new byte[PART] : spare.remove();
++			Part part = new Part(planned, bytes);
++			planned += bytes.length;
++			parts.add(part);
++			threads.execute(part);
++		}
++	}
++
++	private void cancelParts() {
++		for (Part part : parts)
++			part.cancel();
++		parts.clear();
++	}
++
++	private void watchFrom(long now) {
++		watchedSince = lateSince = now;
++		waited = read = lateRead = 0;
++	}
++
++	/** Whether the only connection is too slow. */
++	private void watch(long now) {
++		long time = now - watchedSince;
++		if (now - lateSince >= COMPARED_NS) {
++			rate = (read - lateRead) / ((now - lateSince) / 1000000);
++			lateSince = now;
++			lateRead = read;
++		}
++		if (time < watchedNs)
++			return;
++		if (waited > time / 5 * 4 && read / (time / 1000000) * 1000 < FAST && end - position >= WORTH_IT) {
++			Log.i(TAG, "one connection brought " + (read >> 10) + " KB in " + time / 1000000 + " ms: " + AT_ONCE + " from here");
++			inEnd = planned = position + PART;
++			plan();
++		}
++		watchFrom(now);
++	}
++
++	/** Whether the first part helps, while the first connection goes on to where it begins. */
++	private void compare(long now) {
++		Part part = parts.element();
++		int filled = part.filled();
++		long time = now - watchedSince;
++		if (part.failure() != null) {
++			giveUp(part.failure());
++		} else if (filled == 0) {
++			watchFrom(now);
++			if (position == inEnd)
++				giveUp(new IOException("no answer"));
++		} else if (!part.isOver() && time >= COMPARED_NS && waited > time / 5 * 4 && (read + filled) / (time / 1000000) < rate / 4 * 5) {
++			Log.i(TAG, AT_ONCE + " connections brought " + ((read + filled) >> 10) + " KB in " + time / 1000000 + " ms: one from here");
++			stayWithFirst();
++			watchedNs = watchedNs == WATCHED_AGAIN_NS ? WATCHED_NS : WATCHED_LATER_NS;   // the server can be slower than before
++			watchFrom(now);
++		}
++	}
++
++	private void stayWithFirst() {
++		cancelParts();
++		inEnd = end;
++	}
++
++	private int readParts(byte[] to, int offset, int count) throws IOException {
++		Part part = parts.element();
++		int at = (int)(position - part.start);
++		int n = Math.min(part.available(at), count);
++		System.arraycopy(part.bytes, at, to, offset, n);
++		position += n;
++		if (at + n == part.bytes.length) {
++			parts.remove();
++			if (part.bytes.length == PART)
++				spare.add(part.bytes);
++		}
++		plan();
++		return n;
++	}
++
++	@Override
++	public int read(byte[] to, int offset, int count) throws IOException {
++		if (closed)
++			throw new IOException("closed");
++		if (count == 0)
++			return 0;
++		if (position == end)
++			return -1;
++		if (position == inEnd && in != null) {
++			helped.put(url.getHost(), rate);
++			endOne();
++		}
++		try {
++			return in != null ? readOne(to, offset, count) : readParts(to, offset, count);
++		} catch (IOException e) {
++			boolean stopped = e instanceof InterruptedIOException && !(e instanceof SocketTimeoutException);   // OkHttp takes the thread's mark away
++			if (inEnd == end || stopped || Thread.currentThread().isInterrupted())
++				throw e;
++			goOnWithOne(e);
++			return readOne(to, offset, count);
++		}
++	}
++
++	private int readOne(byte[] to, int offset, int count) throws IOException {
++		long before = System.nanoTime();
++		int n = in.read(to, offset, (int)Math.min(count, inEnd - position));
++		long now = System.nanoTime();
++		if (n > 0)
++			position += n;
++		waited += now - before;
++		read += n;
++		if (inEnd != end)
++			compare(now);
++		else if (!failed.contains(url.getHost()))
++			watch(now);
++		return n;
++	}
++
++	/** No more parts from this server. */
++	private void giveUp(IOException why) {
++		boolean ours = why.getClass() == IOException.class;   // the message of others can have an address
++		Log.w(TAG, "a part failed (" + (ours ? why.getMessage() : why.getClass().getSimpleName()) + "): one connection from here");
++		failed.add(url.getHost());
++		stayWithFirst();
++	}
++
++	/** After a failure that the reader came to. */
++	private void goOnWithOne(IOException why) throws IOException {
++		giveUp(why);
++		if (in != null)
++			endOne();
++		HttpsURLConnection c = request(position, end);
++		try {
++			in = answer(c, position, end);
++		} catch (IOException e) {
++			c.disconnect();
++			closed = true;
++			throw e;
++		}
++	}
++
++	private void endOne() throws IOException {
++		in.close();
++		in = null;
++	}
++
++	@Override
++	public int read() throws IOException {
++		byte[] one = new byte[1];
++		return read(one, 0, 1) < 0 ? -1 : one[0] & 255;
++	}
++
++	@Override
++	public int available() throws IOException {
++		return in != null ? in.available() : 0;
++	}
++
++	@Override
++	public void close() throws IOException {
++		closed = true;
++		cancelParts();
++		if (in != null)
++			endOne();
++	}
++}
 diff --git a/src/api-impl/android/content/ActivityNotFoundException.java b/src/api-impl/android/content/ActivityNotFoundException.java
 index 1febd57..fa9faad 100644
 --- a/src/api-impl/android/content/ActivityNotFoundException.java
@@ -9622,7 +10202,7 @@ index 3e03f28..6adf547 100644
 +	void onTrimMemory(int level);
 +}
 diff --git a/src/api-impl/android/content/Context.java b/src/api-impl/android/content/Context.java
-index 88fed48..7b5bca9 100644
+index 88fed48..b565bff 100644
 --- a/src/api-impl/android/content/Context.java
 +++ b/src/api-impl/android/content/Context.java
 @@ -58,11 +58,14 @@ import android.util.DisplayMetrics;
@@ -9666,7 +10246,7 @@ index 88fed48..7b5bca9 100644
  		sys_config = new Configuration();
  		native_updateConfig(sys_config);
  		ATLLoadedApp primary_application = ATLLoadedApp.getPrimaryApplication();
-@@ -147,11 +153,30 @@ public abstract class Context {
+@@ -147,11 +153,31 @@ public abstract class Context {
  	private static native void nativeRegisterUnifiedPush(String token, String application);
  	protected static native void nativeStartExternalService(Intent service);
  
@@ -9694,10 +10274,11 @@ index 88fed48..7b5bca9 100644
 +			System.setProperty("java.io.tmpdir", cache.getPath()); // as Android does
 +			new CacheCleaner(cache).start();
 +		}
++		System.setProperty("java.protocol.handler.pkgs", "android.atl.net"); // for java.net.URL: https.Handler
  		return application;
  	}
  
-@@ -289,7 +314,7 @@ public abstract class Context {
+@@ -289,7 +315,7 @@ public abstract class Context {
  
  	public File getCacheDir() {
  		if (cache_dir == null) {
@@ -26420,10 +27001,20 @@ index 0000000..291a884
 +	}
 +}
 diff --git a/src/api-impl/meson.build b/src/api-impl/meson.build
-index a281dca..4d429e9 100644
+index a281dca..a2713a6 100644
 --- a/src/api-impl/meson.build
 +++ b/src/api-impl/meson.build
-@@ -112,6 +112,7 @@ srcs = [
+@@ -102,6 +102,9 @@ srcs = [
+ 	'android/atl/EarlyPackageParser.java',
+ 	'android/atl/annotation/Export.java',
+ 	'android/atl/GskCanvas.java',
++	'android/atl/net/https/Connection.java',
++	'android/atl/net/https/Handler.java',
++	'android/atl/net/https/PartsStream.java',
+ 	'android/atl/GVariantBuilderParcel.java',
+ 	'android/atl/GVariantIterParcel.java',
+ 	'android/bluetooth/BluetoothAdapter.java',
+@@ -112,6 +115,7 @@ srcs = [
  	'android/content/ActivityNotFoundException.java',
  	'android/content/AsyncQueryHandler.java',
  	'android/content/BroadcastReceiver.java',
@@ -26431,7 +27022,7 @@ index a281dca..4d429e9 100644
  	'android/content/ClipboardManager.java',
  	'android/content/ClipData.java',
  	'android/content/ClipDescription.java',
-@@ -367,6 +368,7 @@ srcs = [
+@@ -367,6 +371,7 @@ srcs = [
  	'android/media/MediaRecorder.java',
  	'android/media/MediaRouter.java',
  	'android/media/MediaScannerConnection.java',
@@ -26439,7 +27030,7 @@ index a281dca..4d429e9 100644
  	'android/media/Ringtone.java',
  	'android/media/RingtoneManager.java',
  	'android/media/SoundPool.java',
-@@ -490,11 +492,16 @@ srcs = [
+@@ -490,11 +495,16 @@ srcs = [
  	'android/provider/Settings.java',
  	'android/provider/Telephony.java',
  	'android/provider/UserDictionary.java',
@@ -26456,7 +27047,7 @@ index a281dca..4d429e9 100644
  	'android/speech/tts/TextToSpeech.java',
  	'android/speech/tts/UtteranceProgressListener.java',
  	'android/speech/tts/Voice.java',
-@@ -513,6 +520,7 @@ srcs = [
+@@ -513,6 +523,7 @@ srcs = [
  	'android/text/Editable.java',
  	'android/text/GetChars.java',
  	'android/text/Html.java',
@@ -26464,7 +27055,7 @@ index a281dca..4d429e9 100644
  	'android/text/InputFilter.java',
  	'android/text/Layout.java',
  	'android/text/NoCopySpan.java',
-@@ -575,10 +583,13 @@ srcs = [
+@@ -575,10 +586,13 @@ srcs = [
  	'android/text/util/Linkify.java',
  	'android/transition/AutoTransition.java',
  	'android/transition/ChangeBounds.java',
@@ -26478,7 +27069,7 @@ index a281dca..4d429e9 100644
  	'android/transition/TransitionSet.java',
  	'android/transition/Visibility.java',
  	'android/util/AndroidException.java',
-@@ -606,6 +617,7 @@ srcs = [
+@@ -606,6 +620,7 @@ srcs = [
  	'android/util/LongSparseArray.java',
  	'android/util/LruCache.java',
  	'android/util/MapCollections.java',
@@ -26486,7 +27077,7 @@ index a281dca..4d429e9 100644
  	'android/util/MathUtils.java',
  	'android/util/Pair.java',
  	'android/util/Patterns.java',
-@@ -613,6 +625,7 @@ srcs = [
+@@ -613,6 +628,7 @@ srcs = [
  	'android/util/PrefixPrinter.java',
  	'android/util/Printer.java',
  	'android/util/Property.java',
@@ -26494,7 +27085,7 @@ index a281dca..4d429e9 100644
  	'android/util/Rational.java',
  	'android/util/Size.java',
  	'android/util/SizeF.java',
-@@ -829,6 +842,7 @@ srcs = [
+@@ -829,6 +845,7 @@ srcs = [
  	'com/android/internal/util/FastXmlSerializer.java',
  	'com/android/internal/util/GrowingArrayUtils.java',
  	'com/android/internal/util/XmlUtils.java',
@@ -26502,7 +27093,7 @@ index a281dca..4d429e9 100644
  	'com/android/org/conscrypt/OpenSSLSocketFactoryImpl.java',
  	'com/android/org/conscrypt/OpenSSLSocketImpl.java',
  	'com/android/org/conscrypt/SSLParametersImpl.java',
-@@ -882,6 +896,7 @@ if ant.found()
+@@ -882,6 +899,7 @@ if ant.found()
  	                                 '-Djavaargs=' + ' '.join(java_args),
  	                        ],
  	                        depend_files: srcs + ['build.xml'],
