@@ -165,10 +165,265 @@ index 5954ac1..dac7d80 100644
  option('getopt_jar_path', type : 'string')
 +option('gx', type : 'string', description : 'the folder gx of chromium-nx')
 diff --git a/src/api-impl-jni/android_content_res_AssetManager.c b/src/api-impl-jni/android_content_res_AssetManager.c
-index 53c5dcf..884de9e 100644
+index 53c5dcf..1373bda 100644
 --- a/src/api-impl-jni/android_content_res_AssetManager.c
 +++ b/src/api-impl-jni/android_content_res_AssetManager.c
-@@ -585,6 +585,9 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_copyTheme(JNIEnv *e
+@@ -39,11 +39,21 @@ void _AssetManager_unlock(struct AssetManager **asset_manager)
+ 	AssetManager_lock(asset_manager); \
+ 	__attribute__((__cleanup__(_AssetManager_unlock))) struct AssetManager *_RESERVED_am = asset_manager;
+ 
++/* Looks for the field only once: each value of each view's style comes through here. */
++static struct AssetManager *native_manager(JNIEnv *env, jobject this)
++{
++	static jfieldID field;
++
++	if (!field)
++		field = _FIELD_ID(_CLASS(this), "mObject", "J");
++	return _PTR((*env)->GetLongField(env, this, field));
++}
++
+ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_openAsset(JNIEnv *env, jobject this, jstring _file_name, jint mode)
+ {
+ 	const char *file_name = _CSTRING(_file_name);
+ 
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	struct Asset *asset = AssetManager_openNonAsset(asset_manager, file_name, mode);
+ 	android_log_printf(ANDROID_LOG_VERBOSE, "[" __FILE__ "]", "AssetManager_openAsset(%p, %s, %d) returns %p\n", asset_manager, file_name, mode, asset);
+@@ -59,7 +69,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_openAssetFd(JNIEnv
+ 
+ 	const char *file_name = _CSTRING(_file_name);
+ 
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	struct Asset *asset = AssetManager_openNonAsset(asset_manager, file_name, mode);
+ 	android_log_printf(ANDROID_LOG_VERBOSE, "[" __FILE__ "]", "AssetManager_openAssetFd(%p, %s, %d, ...)\n", asset_manager, file_name, mode);
+@@ -79,7 +89,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_openAssetFd(JNIEnv
+ 
+ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_getAssetLength(JNIEnv *env, jobject this, jlong _asset)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	struct Asset *asset = _PTR(_asset);
+@@ -95,7 +105,7 @@ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_getAssetRemainingL
+ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_readAsset(JNIEnv *env, jobject this, jlong _asset, jbyteArray b, jlong offset, jlong length)
+ {
+ 	int ret;
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	struct Asset *asset = _PTR(_asset);
+@@ -110,7 +120,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_readAssetChar(JNIEn
+ {
+ 	int ret;
+ 	uint8_t byte;
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	struct Asset *asset = _PTR(_asset);
+@@ -120,7 +130,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_readAssetChar(JNIEn
+ 
+ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_seekAsset(JNIEnv *env, jobject this, jlong _asset, jlong offset, jint whence)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	struct Asset *asset = _PTR(_asset);
+@@ -129,7 +139,7 @@ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_seekAsset(JNIEnv *
+ 
+ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_destroyAsset(JNIEnv *env, jobject this, jlong _asset)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	struct Asset *asset = _PTR(_asset);
+@@ -149,7 +159,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_init(JNIEnv *env, j
+ 
+ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_native_1setApkAssets(JNIEnv *env, jobject this, jobjectArray paths, int num_assets)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	const struct ApkAssets *apk_assets[num_assets];
+ 	int actual_count = 0;
+@@ -175,7 +185,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_native_1setApkAsset
+ 
+ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadResourceValue(JNIEnv *env, jobject this, jint ident, jshort density, jobject outValue, jboolean resolve)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	uint32_t resId = ident;
+ 	struct Res_value value;
+@@ -208,7 +218,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadResourceValue(J
+ 
+ JNIEXPORT jobjectArray JNICALL Java_android_content_res_AssetManager_getArrayStringResource(JNIEnv *env, jobject this, jint ident)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	const struct ResolvedBag *bag = AssetManager_getBag(asset_manager, ident);
+ 	jobjectArray array = (*env)->NewObjectArray(env, bag->entry_count, _CACHED_CLASS(String), NULL);
+@@ -241,7 +251,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getResourceIdentifi
+ 	const char *package = "";
+ 	uint32_t ret;
+ 
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	if (name_jstr)
+ 		name = (*env)->GetStringUTFChars(env, name_jstr, NULL);
+@@ -262,7 +272,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getResourceIdentifi
+ 
+ JNIEXPORT jobject JNICALL Java_android_content_res_AssetManager_getPooledString(JNIEnv *env, jobject this, jint cookie, jint index)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	const struct ResStringPool *string_pool = AssetManager_getStringPoolForCookie(asset_manager, NATIVE_COOKIE(cookie));
+ 	size_t len;
+@@ -272,7 +282,7 @@ JNIEXPORT jobject JNICALL Java_android_content_res_AssetManager_getPooledString(
+ 
+ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_newTheme(JNIEnv *env, jobject this)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	struct Theme *theme = AssetManager_newTheme(asset_manager);
+ 	return _INTPTR(theme);
+@@ -280,7 +290,7 @@ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_newTheme(JNIEnv *e
+ 
+ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_deleteTheme(JNIEnv *env, jobject this, jlong theme_ptr)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	Theme_delete(_PTR(theme_ptr));
+@@ -288,7 +298,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_deleteTheme(JNIEnv
+ 
+ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_applyThemeStyle(JNIEnv *env, jobject this, jlong theme_ptr, jint styleRes, jboolean force)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	Theme_applyStyle(_PTR(theme_ptr), styleRes, force);
+@@ -296,7 +306,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_applyThemeStyle(JNI
+ 
+ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadThemeAttributeValue(JNIEnv *env, jobject this, jlong theme_ptr, jint ident, jobject outValue, jboolean resolve)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	struct Theme *theme = _PTR(theme_ptr);
+ 	struct Res_value value;
+@@ -333,7 +343,7 @@ JNIEXPORT jboolean JNICALL Java_android_content_res_AssetManager_resolveAttrs(JN
+                                                                               jintArray java_attrs, jintArray out_java_values,
+                                                                               jintArray out_java_indices)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	struct Theme *theme = _PTR(theme_ptr);
+@@ -405,7 +415,7 @@ JNIEXPORT jboolean JNICALL Java_android_content_res_AssetManager_retrieveAttribu
+                                                                                     jintArray java_attrs, jint attrs_len,
+                                                                                     jlong out_values, jlong out_indices)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	struct ResXMLParser *parser = (struct ResXMLParser *)_PTR(parser_ptr);
+ 
+@@ -424,7 +434,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_applyStyle(JNIEnv *
+                                                                         jintArray java_attrs, jint attrs_len,
+                                                                         jlong out_values, jlong out_indices)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	struct Theme *theme = _PTR(theme_ptr);
+@@ -439,7 +449,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_applyStyle(JNIEnv *
+ 
+ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getArraySize(JNIEnv *env, jobject this, jint ident)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	const struct ResolvedBag *bag = AssetManager_getBag(asset_manager, ident);
+ 	return bag->entry_count;
+@@ -447,7 +457,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getArraySize(JNIEnv
+ 
+ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_retrieveArray(JNIEnv *env, jobject this, jint ident, jintArray outArray)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	jint *array = (*env)->GetIntArrayElements(env, outArray, NULL);
+@@ -473,7 +483,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_retrieveArray(JNIEn
+ 
+ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceName(JNIEnv *env, jobject this, jint ident)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	struct resource_name res_name;
+ 	bool ret = AssetManager_getResourceName(asset_manager, ident, &res_name);
+@@ -497,7 +507,7 @@ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceName(
+ 
+ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourcePackageName(JNIEnv *env, jobject this, jint ident)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	struct resource_name res_name;
+ 	bool ret = AssetManager_getResourceName(asset_manager, ident, &res_name);
+@@ -506,7 +516,7 @@ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourcePacka
+ 
+ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceTypeName(JNIEnv *env, jobject this, jint ident)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	struct resource_name res_name;
+ 	bool ret = AssetManager_getResourceName(asset_manager, ident, &res_name);
+@@ -523,7 +533,7 @@ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceTypeN
+ 
+ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceEntryName(JNIEnv *env, jobject this, jint ident)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	struct resource_name res_name;
+ 	bool ret = AssetManager_getResourceName(asset_manager, ident, &res_name);
+@@ -540,7 +550,7 @@ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceEntry
+ 
+ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadResourceBagValue(JNIEnv *env, jobject this, jint ident, jint bagEntryId, jobject outValue, jboolean resolve)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	ApkAssetsCookie cookie = -1;
+ 
+@@ -579,12 +589,15 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadResourceBagValu
+ 
+ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_copyTheme(JNIEnv *env, jobject this, jlong dest, jlong src)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
  	Theme_setTo(_PTR(dest), _PTR(src));
  }
  
@@ -178,16 +433,19 @@ index 53c5dcf..884de9e 100644
  JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setConfiguration(
      JNIEnv *env, jobject this, jint mcc, jint mnc, jstring locale,
      jint orientation, jint touchscreen, jint density, jint keyboard,
-@@ -594,7 +597,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setConfiguration(
+@@ -592,9 +605,9 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setConfiguration(
+     jint smallestScreenWidthDp, jint screenWidthDp, jint screenHeightDp,
+     jint screenLayout, jint uiMode, jint majorVersion)
  {
- 	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
  	AM_SCOPEDLOCK(asset_manager)
 -	const struct ResTable_config config = {
 +	struct ResTable_config config = {
  		.mcc = mcc,
  		.mnc = mnc,
  		.orientation = orientation,
-@@ -611,6 +614,11 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setConfiguration(
+@@ -611,6 +624,11 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setConfiguration(
  		.uiMode = uiMode,
  		.sdkVersion = majorVersion
  	};
@@ -199,6 +457,33 @@ index 53c5dcf..884de9e 100644
  	AssetManager_setConfiguration(asset_manager, &config);
  }
  
+@@ -622,7 +640,7 @@ JNIEXPORT jobjectArray JNICALL Java_android_content_res_AssetManager_list(JNIEnv
+ 	if (!path_jstr)
+ 		return NULL;
+ 
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 
+ 	struct AssetDir *asset_dir = AssetManager_openDir(asset_manager, path);
+@@ -650,7 +668,7 @@ JNIEXPORT jobjectArray JNICALL Java_android_content_res_AssetManager_list(JNIEnv
+ 
+ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_openXmlAssetNative(JNIEnv *env, jobject this, jint cookie, jstring _file_name)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	const char *file_name = (*env)->GetStringUTFChars(env, _file_name, NULL);
+ 	struct Asset *asset = AssetManager_openNonAsset(asset_manager, file_name, ACCESS_BUFFER);
+@@ -664,7 +682,7 @@ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_openXmlAssetNative
+ 
+ JNIEXPORT jobjectArray JNICALL Java_android_content_res_AssetManager_getLocales(JNIEnv *env, jobject this)
+ {
+-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
++	struct AssetManager *asset_manager = native_manager(env, this);
+ 	AM_SCOPEDLOCK(asset_manager)
+ 	char **locales = AssetManager_getLocales(asset_manager, false, true);
+ 	int i = 0;
 diff --git a/src/api-impl-jni/android_os_MessageQueue.c b/src/api-impl-jni/android_os_MessageQueue.c
 index fcc5512..3956abd 100644
 --- a/src/api-impl-jni/android_os_MessageQueue.c
@@ -5117,7 +5402,7 @@ index 0000000..29a176b
 +	return frame_wanted;
 +}
 diff --git a/src/api-impl-jni/views/android_view_View.c b/src/api-impl-jni/views/android_view_View.c
-index 9275010..096440f 100644
+index 9275010..1f4e025 100644
 --- a/src/api-impl-jni/views/android_view_View.c
 +++ b/src/api-impl-jni/views/android_view_View.c
 @@ -34,6 +34,8 @@ enum {
@@ -5302,7 +5587,17 @@ index 9275010..096440f 100644
  
  	// HACK: replay last hover event to work around scrolling issues in composeUI apps
  	if (wrapper->hover_x && wrapper->hover_y)
-@@ -444,7 +494,6 @@ void _setOnTouchListener(JNIEnv *env, jobject this, GtkWidget *widget)
+@@ -426,8 +476,7 @@ void _setOnTouchListener(JNIEnv *env, jobject this, GtkWidget *widget)
+ 	g_object_set_data(G_OBJECT(widget), "on_touch_listener", controller);
+ 
+ 	WrapperWidget *wrapper = WRAPPER_WIDGET(widget);
+-	jmethodID onintercepttouchevent_method = _METHOD(_CLASS(this), "onInterceptTouchEvent", "(Landroid/view/MotionEvent;)Z");
+-	if (onintercepttouchevent_method != _CACHED_METHOD(View__onInterceptTouchEvent) || wrapper->custom_dispatch_touch) {
++	if ((own_methods(env, this) & OWN_INTERCEPT_TOUCH) || wrapper->custom_dispatch_touch) {
+ 		GtkEventController *old_controller = g_object_get_data(G_OBJECT(widget), "on_intercept_touch_listener");
+ 		if (old_controller)
+ 			gtk_widget_remove_controller(widget, old_controller);
+@@ -444,7 +493,6 @@ void _setOnTouchListener(JNIEnv *env, jobject this, GtkWidget *widget)
  		gtk_widget_size_allocate(GTK_WIDGET(wrapper), &(GtkAllocation){.x = 0, .y = 0, .width = wrapper->real_width, .height = wrapper->real_height}, 0);
  
  	wrapper->needs_allocation = true;
@@ -5310,8 +5605,45 @@ index 9275010..096440f 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_nativeSetOnTouchListener(JNIEnv *env, jobject this, jlong widget_ptr)
-@@ -585,7 +634,8 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setVisibility(JNIEnv *env,
+@@ -583,9 +631,45 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setVisibility(JNIEnv *env,
+ 	gtk_widget_set_sensitive(wrapper, (sensitive || JAVA_IS_WIDGET(widget)) && visibility != android_view_View_INVISIBLE && alpha != 0.0f);
+ }
  
++int own_methods(JNIEnv *env, jobject view)
++{
++	static jfieldID field;
++
++	if (!field)
++		field = _FIELD_ID(_CACHED_CLASS(View), "ownMethods", "I");
++	return (*env)->GetIntField(env, view, field);
++}
++
++JNIEXPORT jint JNICALL Java_android_view_View_native_1ownMethods(JNIEnv *env, jclass view_class, jclass class)
++{
++	jmethodID dispatch_touch = _METHOD(class, "dispatchTouchEvent", "(Landroid/view/MotionEvent;)Z");
++	jint own = 0;
++
++#define OWN(method, attrs) (_METHOD(class, #method, attrs) != _CACHED_METHOD(View__##method))
++	if (OWN(onDraw, "(Landroid/graphics/Canvas;)V") || OWN(draw, "(Landroid/graphics/Canvas;)V") || OWN(dispatchDraw, "(Landroid/graphics/Canvas;)V"))
++		own |= OWN_DRAW;
++	if (OWN(performClick, "()Z"))
++		own |= OWN_CLICK;
++	if (OWN(onTouchEvent, "(Landroid/view/MotionEvent;)Z"))
++		own |= OWN_TOUCH;
++	if (dispatch_touch != _CACHED_METHOD(View__dispatchTouchEvent) && dispatch_touch != _CACHED_METHOD(ViewGroup__dispatchTouchEvent))
++		own |= OWN_DISPATCH_TOUCH;
++	if (OWN(onInterceptTouchEvent, "(Landroid/view/MotionEvent;)Z"))
++		own |= OWN_INTERCEPT_TOUCH;
++	if (OWN(computeScroll, "()V"))
++		own |= OWN_COMPUTE_SCROLL;
++	if (OWN(onGenericMotionEvent, "(Landroid/view/MotionEvent;)Z") || OWN(dispatchGenericMotionEvent, "(Landroid/view/MotionEvent;)Z"))
++		own |= OWN_GENERIC_MOTION;
++	if (OWN(dispatchHoverEvent, "(Landroid/view/MotionEvent;)Z"))
++		own |= OWN_HOVER;
++#undef OWN
++	return own;
++}
++
  JNIEXPORT jlong JNICALL Java_android_view_View_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
  {
 -	WrapperWidget *wrapper = g_object_ref(WRAPPER_WIDGET(wrapper_widget_new()));
@@ -5320,7 +5652,25 @@ index 9275010..096440f 100644
  	GtkWidget *widget = g_object_new(java_widget_get_type(), NULL);
  	gtk_widget_set_layout_manager(widget, android_layout_new(this));
  	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), widget);
-@@ -625,7 +675,7 @@ JNIEXPORT void JNICALL Java_android_view_View_nativeInvalidate(JNIEnv *env, jcla
+@@ -597,14 +681,14 @@ JNIEXPORT jlong JNICALL Java_android_view_View_native_1constructor(JNIEnv *env,
+ 	gtk_widget_set_name(widget, name);
+ 	(*env)->ReleaseStringUTFChars(env, name_jstr, name);
+ 
+-	if (_METHOD(class, "onGenericMotionEvent", "(Landroid/view/MotionEvent;)Z") != _CACHED_METHOD(View__onGenericMotionEvent)
+-	    || _METHOD(class, "dispatchGenericMotionEvent", "(Landroid/view/MotionEvent;)Z") != _CACHED_METHOD(View__dispatchGenericMotionEvent)) {
++	int own = own_methods(env, this);
++	if (own & OWN_GENERIC_MOTION) {
+ 		GtkEventController *controller = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+ 
+ 		g_signal_connect(controller, "scroll", G_CALLBACK(scroll_cb), wrapper->jobj);
+ 		gtk_widget_add_controller(GTK_WIDGET(wrapper), controller);
+ 	}
+-	if (_METHOD(class, "dispatchHoverEvent", "(Landroid/view/MotionEvent;)Z") != _CACHED_METHOD(View__dispatchHoverEvent)) {
++	if (own & OWN_HOVER) {
+ 		GtkEventController *controller = gtk_event_controller_motion_new();
+ 
+ 		g_signal_connect(controller, "enter", G_CALLBACK(hover_enter_cb), wrapper);
+@@ -625,7 +709,7 @@ JNIEXPORT void JNICALL Java_android_view_View_nativeInvalidate(JNIEnv *env, jcla
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1destructor(JNIEnv *env, jobject this, jlong widget_ptr)
  {
@@ -5329,7 +5679,7 @@ index 9275010..096440f 100644
  }
  
  #define MEASURE_SPEC_UNSPECIFIED (0 << 30)
-@@ -677,30 +727,51 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1layout(JNIEnv *env, jobjec
+@@ -677,30 +761,51 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1layout(JNIEnv *env, jobjec
  {
  	GtkWidget *widget = gtk_widget_get_parent(GTK_WIDGET(_PTR(widget_ptr)));
  
@@ -5395,7 +5745,7 @@ index 9275010..096440f 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1requestLayout(JNIEnv *env, jobject this, jlong widget_ptr)
-@@ -713,28 +784,10 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1requestLayout(JNIEnv *env,
+@@ -713,28 +818,10 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1requestLayout(JNIEnv *env,
  /* we kinda need per-widget css */
  #pragma GCC diagnostic push
  #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -5426,7 +5776,7 @@ index 9275010..096440f 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1setBackgroundDrawable(JNIEnv *env, jobject this, jlong widget_ptr, jlong paintable_ptr)
-@@ -745,22 +798,15 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setBackgroundDrawable(JNIE
+@@ -745,22 +832,15 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setBackgroundDrawable(JNIE
  	GtkWidget *widget = GTK_WIDGET(_PTR(widget_ptr));
  	GdkPaintable *paintable = GDK_PAINTABLE(_PTR(paintable_ptr));
  	wrapper_widget_set_background(WRAPPER_WIDGET(gtk_widget_get_parent(widget)), paintable);
@@ -5458,7 +5808,7 @@ index 9275010..096440f 100644
  }
  #pragma GCC diagnostic pop
  
-@@ -798,8 +844,7 @@ static void on_long_click(GtkGestureLongPress *gesture, double x, double y, gpoi
+@@ -798,8 +878,7 @@ static void on_long_click(GtkGestureLongPress *gesture, double x, double y, gpoi
  
  	bool ret = J__View__performLongClick(env, wrapper->jobj, x, y);
  
@@ -5468,7 +5818,7 @@ index 9275010..096440f 100644
  
  	if (ret)
  		gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
-@@ -843,8 +888,13 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1drawBackground(JNIEnv *env
+@@ -843,8 +922,13 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1drawBackground(JNIEnv *env
  {
  	WrapperWidget *wrapper = WRAPPER_WIDGET(gtk_widget_get_parent(GTK_WIDGET(_PTR(widget_ptr))));
  	GdkSnapshot *snapshot = GDK_SNAPSHOT(_PTR(snapshot_ptr));
@@ -5484,7 +5834,7 @@ index 9275010..096440f 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1drawContent(JNIEnv *env, jobject this, jlong widget_ptr, jlong snapshot_ptr)
-@@ -937,31 +987,20 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1removeClasses(JNIEnv *env,
+@@ -937,31 +1021,20 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1removeClasses(JNIEnv *env,
  	}
  }
  
@@ -5499,23 +5849,23 @@ index 9275010..096440f 100644
  		gtk_widget_grab_focus(widget);
 -	else
 -		gtk_widget_grab_focus(wrapper);
--}
--
++	else if (root)
++		gtk_root_set_focus(root, NULL);
+ }
+ 
 -JNIEXPORT jboolean JNICALL Java_android_view_View_nativeHasFocus(JNIEnv *env, jclass class, jlong widget_ptr)
--{
++JNIEXPORT void JNICALL Java_android_view_View_native_1registerWindowRoot(JNIEnv *env, jobject this, jlong widget_ptr)
+ {
 -	GtkWidget *wrapper = gtk_widget_get_parent(GTK_WIDGET(_PTR(widget_ptr)));
 -	GtkRoot *root = gtk_widget_get_root(wrapper);
 -	if (!root)
 -		return FALSE;
 -	GtkWidget *focus = gtk_root_get_focus(root);
 -	return focus && (focus == wrapper || gtk_widget_is_ancestor(focus, wrapper));
-+	else if (root)
-+		gtk_root_set_focus(root, NULL);
- }
- 
+-}
+-
 -JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsFocused(JNIEnv *env, jobject this, jlong widget_ptr)
-+JNIEXPORT void JNICALL Java_android_view_View_native_1registerWindowRoot(JNIEnv *env, jobject this, jlong widget_ptr)
- {
+-{
 -	GtkWidget *widget = GTK_WIDGET(_PTR(widget_ptr));
 -	GtkWidget *wrapper = gtk_widget_get_parent(widget);
 -	return gtk_widget_has_focus(widget) || gtk_widget_has_focus(wrapper);
@@ -5523,7 +5873,7 @@ index 9275010..096440f 100644
  }
  
  JNIEXPORT void JNICALL Java_android_view_View_native_1keep_1screen_1on(JNIEnv *env, jobject this, jlong widget_ptr, jboolean enable)
-@@ -989,7 +1028,9 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsAttachedToWindow(JNIEn
+@@ -989,7 +1062,9 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsAttachedToWindow(JNIEn
  JNIEXPORT jobject JNICALL Java_android_view_View_native_1get_1window(JNIEnv *env, jobject this, jlong widget_ptr)
  {
  	GtkWidget *widget = GTK_WIDGET(_PTR(widget_ptr));
@@ -5860,7 +6210,7 @@ index 236158c..f113a09 100644
 +	return result > 0 ? _JSTRING(text) : NULL;
  }
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.c b/src/api-impl-jni/widgets/WrapperWidget.c
-index baa8d00..b09894e 100644
+index baa8d00..b428922 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.c
 +++ b/src/api-impl-jni/widgets/WrapperWidget.c
 @@ -1,10 +1,12 @@
@@ -6273,7 +6623,42 @@ index baa8d00..b09894e 100644
  	if (!root)
  		currently_unmapping = NULL;
  }
-@@ -489,15 +718,6 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
+@@ -460,16 +689,13 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
+ 	(*env)->GetJavaVM(env, &jvm);
+ 	wrapper->jvm = jvm;
+ 	wrapper->jobj = _WEAK_REF(jobj);
+-	jmethodID on_draw_method = _METHOD(_CLASS(jobj), "onDraw", "(Landroid/graphics/Canvas;)V");
+-	jmethodID dispatch_draw_method = _METHOD(_CLASS(jobj), "dispatchDraw", "(Landroid/graphics/Canvas;)V");
+-	jmethodID draw_method = _METHOD(_CLASS(jobj), "draw", "(Landroid/graphics/Canvas;)V");
+-	if (on_draw_method != _CACHED_METHOD(View__onDraw) || draw_method != _CACHED_METHOD(View__draw) || dispatch_draw_method != _CACHED_METHOD(View__dispatchDraw)) {
++	int own = own_methods(env, jobj);
++	if (own & OWN_DRAW) {
+ 		wrapper->have_custom_draw_method = true;
+ 		wrapper->canvas = _REF(J_new__GskCanvas(env, 0));
+ 	}
+ 
+-	jmethodID performClick_method = _METHOD(_CLASS(jobj), "performClick", "()Z");
+-	if (performClick_method != _CACHED_METHOD(View__performClick)) {
++	if (own & OWN_CLICK) {
+ 		GtkEventController *controller = GTK_EVENT_CONTROLLER(gtk_gesture_click_new());
+ 
+ 		g_signal_connect(controller, "released", G_CALLBACK(on_click), wrapper->jobj);
+@@ -477,27 +703,15 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
+ 		widget_set_needs_allocation(wrapper->child);
+ 	}
+ 
+-	jmethodID ontouchevent_method = _METHOD(_CLASS(jobj), "onTouchEvent", "(Landroid/view/MotionEvent;)Z");
+-	jmethodID dispatchtouchevent_method = _METHOD(_CLASS(jobj), "dispatchTouchEvent", "(Landroid/view/MotionEvent;)Z");
+-	wrapper->custom_dispatch_touch = (dispatchtouchevent_method != _CACHED_METHOD(View__dispatchTouchEvent) && dispatchtouchevent_method != _CACHED_METHOD(ViewGroup__dispatchTouchEvent));
+-	if (ontouchevent_method != _CACHED_METHOD(View__onTouchEvent) || wrapper->custom_dispatch_touch) {
++	wrapper->custom_dispatch_touch = (own & OWN_DISPATCH_TOUCH) != 0;
++	if (own & (OWN_TOUCH | OWN_DISPATCH_TOUCH)) {
+ 		_setOnTouchListener(env, jobj, GTK_WIDGET(wrapper));
+ 	}
+ 
+-	jmethodID computeScroll_method = _METHOD(_CLASS(jobj), "computeScroll", "()V");
+-	if (computeScroll_method != _CACHED_METHOD(View__computeScroll)) {
++	if (own & OWN_COMPUTE_SCROLL) {
  		wrapper->have_custom_computeScroll = true;
  	}
  
@@ -6289,7 +6674,7 @@ index baa8d00..b09894e 100644
  	g_signal_connect(wrapper, "notify::root", G_CALLBACK(root_changed_cb), NULL);
  }
  
-@@ -509,18 +729,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
+@@ -509,18 +723,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
  
  void wrapper_widget_set_background(WrapperWidget *wrapper, GdkPaintable *paintable)
  {
@@ -6326,7 +6711,7 @@ index baa8d00..b09894e 100644
  
  static gboolean on_touch_event_consume(GtkEventControllerLegacy *controller, GdkEvent *event)
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.h b/src/api-impl-jni/widgets/WrapperWidget.h
-index 0599b5d..b73597a 100644
+index 0599b5d..85c9703 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.h
 +++ b/src/api-impl-jni/widgets/WrapperWidget.h
 @@ -9,7 +9,10 @@ G_DECLARE_FINAL_TYPE(WrapperWidget, wrapper_widget, WRAPPER, WIDGET, GtkWidget)
@@ -6358,13 +6743,25 @@ index 0599b5d..b73597a 100644
  };
  
  struct _WrapperWidgetClass {
-@@ -34,14 +47,19 @@ struct _WrapperWidgetClass {
+@@ -34,14 +47,31 @@ struct _WrapperWidgetClass {
  extern GtkWidget *currently_unmapping;
  
  GtkWidget *wrapper_widget_new(void);
 +void wrapper_widget_set_window_root(WrapperWidget *wrapper);
  void wrapper_widget_set_child(WrapperWidget *parent, GtkWidget *child);
  void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject jobj);
++/* The methods that a view's class has in place of View's (View.ownMethods). */
++enum {
++	OWN_DRAW = 1,
++	OWN_CLICK = 2,
++	OWN_TOUCH = 4,
++	OWN_DISPATCH_TOUCH = 8,
++	OWN_INTERCEPT_TOUCH = 16,
++	OWN_COMPUTE_SCROLL = 32,
++	OWN_GENERIC_MOTION = 64,
++	OWN_HOVER = 128,
++};
++int own_methods(JNIEnv *env, jobject view);
  void wrapper_widget_queue_draw(WrapperWidget *wrapper);
  void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int height);
  void wrapper_widget_set_background(WrapperWidget *wrapper, GdkPaintable *paintable);
@@ -20988,7 +21385,7 @@ index be2ff15..d049e6d 100644
 +	}
  }
 diff --git a/src/api-impl/android/view/View.java b/src/api-impl/android/view/View.java
-index 1c32191..15bcfd3 100644
+index 1c32191..c9d1f27 100644
 --- a/src/api-impl/android/view/View.java
 +++ b/src/api-impl/android/view/View.java
 @@ -19,6 +19,7 @@ import android.graphics.Matrix;
@@ -21007,7 +21404,13 @@ index 1c32191..15bcfd3 100644
  import android.os.Parcelable;
  import android.os.SystemClock;
  import android.os.Vibrator;
-@@ -59,7 +61,7 @@ import java.util.concurrent.atomic.AtomicInteger;
+@@ -54,12 +56,13 @@ import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.Map;
+ import java.util.Objects;
++import java.util.concurrent.ConcurrentHashMap;
+ import java.util.concurrent.CopyOnWriteArrayList;
+ import java.util.concurrent.atomic.AtomicInteger;
  
  class WindowId {}
  
@@ -21016,7 +21419,7 @@ index 1c32191..15bcfd3 100644
  
  	// --- constants from android source
  
-@@ -96,17 +98,7 @@ public class View implements Drawable.Callback {
+@@ -96,17 +99,7 @@ public class View implements Drawable.Callback {
  	 */
  	private static boolean sIgnoreMeasureCache = false;
  
@@ -21034,7 +21437,7 @@ index 1c32191..15bcfd3 100644
  
  	/**
  	 * Mask for use with setFlags indicating bits used for focus.
-@@ -731,7 +723,7 @@ public class View implements Drawable.Callback {
+@@ -731,7 +724,7 @@ public class View implements Drawable.Callback {
  	}
  
  	public interface OnFocusChangeListener {
@@ -21043,7 +21446,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	public interface OnCreateContextMenuListener {
-@@ -745,7 +737,7 @@ public class View implements Drawable.Callback {
+@@ -745,7 +738,7 @@ public class View implements Drawable.Callback {
  		 *            context menu should be shown. This information will vary
  		 *            depending on the class of v.
  		 */
@@ -21052,7 +21455,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	public interface OnDragListener {}
-@@ -924,6 +916,8 @@ public class View implements Drawable.Callback {
+@@ -924,6 +917,8 @@ public class View implements Drawable.Callback {
  	// --- end of subclasses
  
  	public int id = NO_ID;
@@ -21061,7 +21464,7 @@ index 1c32191..15bcfd3 100644
  	private int system_ui_visibility = 0;
  	public ViewParent parent;
  	public AttributeSet attrs;
-@@ -933,6 +927,10 @@ public class View implements Drawable.Callback {
+@@ -933,6 +928,10 @@ public class View implements Drawable.Callback {
  	private Object tag;
  	int gravity = -1; // fallback gravity for layout children
  
@@ -21072,7 +21475,7 @@ index 1c32191..15bcfd3 100644
  	int measuredWidth = 0;
  	int measuredHeight = 0;
  
-@@ -943,6 +941,14 @@ public class View implements Drawable.Callback {
+@@ -943,6 +942,14 @@ public class View implements Drawable.Callback {
  
  	private float translationX = 0;
  	private float translationY = 0;
@@ -21087,7 +21490,7 @@ index 1c32191..15bcfd3 100644
  
  	private int scrollX = 0;
  	private int scrollY = 0;
-@@ -954,6 +960,8 @@ public class View implements Drawable.Callback {
+@@ -954,6 +961,8 @@ public class View implements Drawable.Callback {
  	private int oldWidthMeasureSpec = -1;
  	private int oldHeightMeasureSpec = -1;
  	private boolean layoutRequested = true;
@@ -21096,7 +21499,7 @@ index 1c32191..15bcfd3 100644
  	private int oldWidth;
  	private int oldHeight;
  	protected boolean haveCustomMeasure = true;
-@@ -971,7 +979,8 @@ public class View implements Drawable.Callback {
+@@ -971,7 +980,8 @@ public class View implements Drawable.Callback {
  	private boolean duplicateParentState = false;
  
  	private Drawable background;
@@ -21106,7 +21509,7 @@ index 1c32191..15bcfd3 100644
  	private int mForegroundGravity = Gravity.START | Gravity.TOP;
  
  	private int minWidth = 0;
-@@ -983,7 +992,6 @@ public class View implements Drawable.Callback {
+@@ -983,7 +993,6 @@ public class View implements Drawable.Callback {
  	protected int paddingBottom = 0;
  
  	private boolean atl_enabled = true;
@@ -21114,7 +21517,7 @@ index 1c32191..15bcfd3 100644
  
  	private Handler handler;
  
-@@ -1062,8 +1070,9 @@ public class View implements Drawable.Callback {
+@@ -1062,8 +1071,9 @@ public class View implements Drawable.Callback {
  
  		TypedArray a = context.obtainStyledAttributes(attrs, com.android.internal.R.styleable.View, defStyle, defStyleRes);
  		this.id = a.getResourceId(com.android.internal.R.styleable.View_id, View.NO_ID);
@@ -21125,7 +21528,7 @@ index 1c32191..15bcfd3 100644
  		if (a.hasValue(com.android.internal.R.styleable.View_background)) {
  			try {
  				Drawable background = a.getDrawable(com.android.internal.R.styleable.View_background);
-@@ -1076,8 +1085,18 @@ public class View implements Drawable.Callback {
+@@ -1076,8 +1086,18 @@ public class View implements Drawable.Callback {
  			}
  		}
  		if (a.hasValue(com.android.internal.R.styleable.View_focusable)) {
@@ -21146,7 +21549,7 @@ index 1c32191..15bcfd3 100644
  		if (a.hasValue(com.android.internal.R.styleable.View_visibility)) {
  			visibility = VISIBILITY_FLAGS[a.getInt(com.android.internal.R.styleable.View_visibility, 0)];
  			native_setVisibility(widget, visibility, alpha, atl_enabled);
-@@ -1110,16 +1129,16 @@ public class View implements Drawable.Callback {
+@@ -1110,16 +1130,16 @@ public class View implements Drawable.Callback {
  				paddingTop = paddingVertical;
  				paddingBottom = paddingVertical;
  			} else {
@@ -21167,7 +21570,7 @@ index 1c32191..15bcfd3 100644
  
  				if (paddingStart >= 0)
  					paddingLeft = paddingStart;
-@@ -1148,6 +1167,33 @@ public class View implements Drawable.Callback {
+@@ -1148,6 +1168,33 @@ public class View implements Drawable.Callback {
  			setStateListAnimator(AnimatorInflater.loadStateListAnimator(context, resId));
  		}
  		duplicateParentState = a.getBoolean(com.android.internal.R.styleable.View_duplicateParentState, false);
@@ -21201,7 +21604,7 @@ index 1c32191..15bcfd3 100644
  		a.recycle();
  	}
  
-@@ -1222,17 +1268,36 @@ public class View implements Drawable.Callback {
+@@ -1222,17 +1269,36 @@ public class View implements Drawable.Callback {
  			native_drawChildren(widget, ((GskCanvas)canvas).snapshot);
  	}
  
@@ -21239,7 +21642,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	public View(Context context) {
-@@ -1263,7 +1328,14 @@ public class View implements Drawable.Callback {
+@@ -1263,7 +1329,14 @@ public class View implements Drawable.Callback {
  
  		native_setLayoutParams(widget, params.width, params.height, leftMargin, topMargin, rightMargin, bottomMargin);
  
@@ -21254,7 +21657,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	public ViewGroup.LayoutParams getLayoutParams() {
-@@ -1304,6 +1376,8 @@ public class View implements Drawable.Callback {
+@@ -1304,6 +1377,8 @@ public class View implements Drawable.Callback {
  		@Override
  		public void run() {
  			long_click_done = performLongClick();
@@ -21263,7 +21666,7 @@ index 1c32191..15bcfd3 100644
  		}
  	}
  
-@@ -1312,8 +1386,11 @@ public class View implements Drawable.Callback {
+@@ -1312,8 +1387,11 @@ public class View implements Drawable.Callback {
  	@Export
  	public boolean onTouchEvent(MotionEvent event) {
  		if (isClickable() || isLongClickable()) {
@@ -21275,7 +21678,7 @@ index 1c32191..15bcfd3 100644
  					if (isLongClickable()) {
  						cancelLongPress();
  						pendingLongClick = new LongClickRunnable();
-@@ -1321,17 +1398,25 @@ public class View implements Drawable.Callback {
+@@ -1321,17 +1399,25 @@ public class View implements Drawable.Callback {
  					}
  					return true;
  				case MotionEvent.ACTION_MOVE:
@@ -21304,7 +21707,27 @@ index 1c32191..15bcfd3 100644
  					return true;
  			}
  		}
-@@ -1400,30 +1485,411 @@ public class View implements Drawable.Callback {
+@@ -1364,6 +1450,19 @@ public class View implements Drawable.Callback {
+ 		return bottom - top;
+ 	}
+ 
++	/* Which methods a class of views has of its own (OWN_... in WrapperWidget.h). Finding them by name takes most of
++	 * the time in which the native side of a view is made: once for each class. */
++	private static final Map<Class<?>, Integer> OWN_METHODS = new ConcurrentHashMap<>();
++	private final int ownMethods = ownMethods(getClass());
++
++	private static int ownMethods(Class<?> type) {
++		Integer known = OWN_METHODS.get(type);
++		if (known == null)
++			OWN_METHODS.put(type, known = native_ownMethods(type));
++		return known;
++	}
++
++	private static native int native_ownMethods(Class<?> type);
+ 	protected native long native_constructor(Context context, AttributeSet attrs); // will create a custom GtkWidget with a custom drawing function
+ 	public native void native_setLayoutParams(long widget, int width, int height, int leftMargin, int topMargin, int rightMargin, int bottomMargin);
+ 	protected native void native_destructor(long widget);
+@@ -1400,30 +1499,411 @@ public class View implements Drawable.Callback {
  		this.id = id;
  	}
  
@@ -21370,13 +21793,13 @@ index 1c32191..15bcfd3 100644
 +		} else if (parent != null && visibility == VISIBLE) {
 +			parent.focusableViewAvailable(this);
 +		}
-+	}
-+
-+	private boolean canTakeFocus() {
-+		return visibility == VISIBLE && isFocusable() && isEnabled() && (!laidOut || isLayoutRequested() || (right > left && bottom > top));
  	}
 -	public void setFocusable(int focusable) {}
 -	public void setFocusableInTouchMode(boolean focusableInTouchMode) {}
++
++	private boolean canTakeFocus() {
++		return visibility == VISIBLE && isFocusable() && isEnabled() && (!laidOut || isLayoutRequested() || (right > left && bottom > top));
++	}
 +
  	public final boolean requestFocus() {
  		return requestFocus(View.FOCUS_DOWN);
@@ -21674,7 +22097,7 @@ index 1c32191..15bcfd3 100644
 +		if (root.keyDispatcherState == null)
 +			root.keyDispatcherState = new KeyEvent.DispatcherState();
 +		return root.keyDispatcherState;
- 	}
++	}
 +
 +	@Export
 +	public boolean dispatchKeyEvent(KeyEvent event) {
@@ -21715,7 +22138,7 @@ index 1c32191..15bcfd3 100644
 +	@Override
 +	public boolean onKeyLongPress(int keyCode, KeyEvent event) {
 +		return false;
-+	}
+ 	}
 +
 +	@Override
 +	public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
@@ -21725,7 +22148,7 @@ index 1c32191..15bcfd3 100644
  	private native void nativeRequestFocus(long widget, int direction);
  
  	private native void nativeSetFullscreen(long widget, boolean fullscreen);
-@@ -1542,7 +2008,8 @@ public class View implements Drawable.Callback {
+@@ -1542,7 +2022,8 @@ public class View implements Drawable.Callback {
  				window.view_tree_observer = new ViewTreeObserver(window);
  			return window.view_tree_observer;
  		} else {
@@ -21735,7 +22158,7 @@ index 1c32191..15bcfd3 100644
  			return floating_observer;
  		}
  	}
-@@ -1551,6 +2018,8 @@ public class View implements Drawable.Callback {
+@@ -1551,6 +2032,8 @@ public class View implements Drawable.Callback {
  
  	public void invalidateDrawable(Drawable drawable) {
  		invalidate();
@@ -21744,7 +22167,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	public void scheduleDrawable(Drawable drawable, Runnable runnable, long time) {
-@@ -1582,10 +2051,8 @@ public class View implements Drawable.Callback {
+@@ -1582,10 +2065,8 @@ public class View implements Drawable.Callback {
  			child.parent.onDescendantInvalidated(child, this);
  	}
  
@@ -21756,7 +22179,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	native void native_setVisibility(long widget, int visibility, float alpha, boolean sensitive);
-@@ -1604,16 +2071,27 @@ public class View implements Drawable.Callback {
+@@ -1604,16 +2085,27 @@ public class View implements Drawable.Callback {
  			((ViewGroup)parent).requestLayout();
  		}
  		this.visibility = visibility;
@@ -21784,7 +22207,7 @@ index 1c32191..15bcfd3 100644
  	}
  	public native void native_setPadding(long widget, int left, int top, int right, int bottom);
  
-@@ -1719,7 +2197,7 @@ public class View implements Drawable.Callback {
+@@ -1719,7 +2211,7 @@ public class View implements Drawable.Callback {
  	}
  
  	public void addOnAttachStateChangeListener(OnAttachStateChangeListener l) {
@@ -21793,7 +22216,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	public Context getContext() {
-@@ -1732,7 +2210,6 @@ public class View implements Drawable.Callback {
+@@ -1732,7 +2224,6 @@ public class View implements Drawable.Callback {
  		drawableStateChanged();
  	}
  
@@ -21801,7 +22224,7 @@ index 1c32191..15bcfd3 100644
  
  	public void setAccessibilityDelegate(AccessibilityDelegate delegate) {}
  
-@@ -1745,7 +2222,9 @@ public class View implements Drawable.Callback {
+@@ -1745,7 +2236,9 @@ public class View implements Drawable.Callback {
  	}
  
  	public void setClickable(boolean clickable) {
@@ -21811,7 +22234,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	public void setEnabled(boolean enabled) {
-@@ -1764,10 +2243,9 @@ public class View implements Drawable.Callback {
+@@ -1764,10 +2257,9 @@ public class View implements Drawable.Callback {
  
  	@Export
  	public boolean performLongClick(float x, float y) {
@@ -21825,7 +22248,7 @@ index 1c32191..15bcfd3 100644
  	}
  	public boolean performLongClick() {
  		return performLongClick(Float.NaN, Float.NaN);
-@@ -1788,11 +2266,16 @@ public class View implements Drawable.Callback {
+@@ -1788,11 +2280,16 @@ public class View implements Drawable.Callback {
  
  	@Export
  	public final void measure(int widthMeasureSpec, int heightMeasureSpec) {
@@ -21845,7 +22268,7 @@ index 1c32191..15bcfd3 100644
  		}
  	}
  
-@@ -1806,12 +2289,12 @@ public class View implements Drawable.Callback {
+@@ -1806,12 +2303,12 @@ public class View implements Drawable.Callback {
  
  	@Export
  	protected int getSuggestedMinimumHeight() {
@@ -21860,7 +22283,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	/**
-@@ -1871,19 +2354,33 @@ public class View implements Drawable.Callback {
+@@ -1871,19 +2368,33 @@ public class View implements Drawable.Callback {
  
  	public void layout(int l, int t, int r, int b) {
  		this.layouted = true;
@@ -21897,7 +22320,7 @@ index 1c32191..15bcfd3 100644
  		in_layout = true;
  		// if the layout is triggered from a native widget, we might not have measured yet
  		if (!(parent instanceof ViewGroup) && (width != getMeasuredWidth() || height != getMeasuredHeight())) {
-@@ -1899,7 +2396,12 @@ public class View implements Drawable.Callback {
+@@ -1899,7 +2410,12 @@ public class View implements Drawable.Callback {
  			for (View child : ((ViewGroup)this).children)
  				child.layouted = false;
  		}
@@ -21911,7 +22334,7 @@ index 1c32191..15bcfd3 100644
  		// ReactViewGroup has onLayout implemented as no-op, so we need to walk children ourself in such cases
  		if (this instanceof ViewGroup) {
  			for (View child : ((ViewGroup)this).children) {
-@@ -1907,13 +2409,17 @@ public class View implements Drawable.Callback {
+@@ -1907,13 +2423,17 @@ public class View implements Drawable.Callback {
  					child.layout(child.left, child.top, child.right, child.bottom);
  			}
  		}
@@ -21930,7 +22353,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	/** Prefill the measureSpec cache, so that AndroidLayout can use it from native code if GTK measure spec is incomplete */
-@@ -1945,17 +2451,38 @@ public class View implements Drawable.Callback {
+@@ -1945,17 +2465,38 @@ public class View implements Drawable.Callback {
  	}
  
  	public void setBackgroundDrawable(Drawable backgroundDrawable) {
@@ -21979,7 +22402,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	public int getOverScrollMode() { return 0; }
-@@ -1967,21 +2494,62 @@ public class View implements Drawable.Callback {
+@@ -1967,21 +2508,62 @@ public class View implements Drawable.Callback {
  	public void setScrollContainer(boolean isScrollContainer) {}
  
  	public boolean removeCallbacks(Runnable action) {
@@ -22051,7 +22474,7 @@ index 1c32191..15bcfd3 100644
  
  	public void setOverScrollMode(int mode) {}
  
-@@ -2025,7 +2593,13 @@ public class View implements Drawable.Callback {
+@@ -2025,7 +2607,13 @@ public class View implements Drawable.Callback {
  		return true;
  	}
  
@@ -22066,7 +22489,7 @@ index 1c32191..15bcfd3 100644
  
  	public void setTag(int key, Object tag) {
  		tags.put(key, tag);
-@@ -2085,22 +2659,15 @@ public class View implements Drawable.Callback {
+@@ -2085,22 +2673,15 @@ public class View implements Drawable.Callback {
  		}
  	}
  
@@ -22092,7 +22515,7 @@ index 1c32191..15bcfd3 100644
  
  	public void clearAnimation() {}
  
-@@ -2120,16 +2687,26 @@ public class View implements Drawable.Callback {
+@@ -2120,17 +2701,27 @@ public class View implements Drawable.Callback {
  	}
  
  	public void setTranslationX(float translationX) {
@@ -22113,19 +22536,20 @@ index 1c32191..15bcfd3 100644
 +			this.translationY = translationY;
 +			transformChanged();
 +		}
-+	}
-+
+ 	}
+ 
 +	private void transformChanged() {
 +		// A layout on its way moves the view itself. None comes for a view alone: a RecyclerView leaves out a child
 +		// that is moving out of it, which would stand still if it asked for one, as its picture had arrived.
 +		boolean layoutComes = layoutRequested && !(parent instanceof View && !((View)parent).layoutRequested);
 +		native_setTransform(widget, translationX, translationY, scaleX, scaleY, rotation, pivotX, pivotY, layoutComes);
- 	}
++	}
 +	private native void native_setTransform(long widget, float translationX, float translationY, float scaleX, float scaleY, float rotation, float pivotX, float pivotY, boolean layoutComes);
- 
++
  	public void setX(float x) {
  		setTranslationX(x - left);
-@@ -2193,16 +2770,59 @@ public class View implements Drawable.Callback {
+ 	}
+@@ -2193,16 +2784,59 @@ public class View implements Drawable.Callback {
  	}
  
  	public static class BaseSavedState extends AbsSavedState {
@@ -22187,7 +22611,7 @@ index 1c32191..15bcfd3 100644
  
  	public void setDuplicateParentStateEnabled(boolean enabled) {
  		duplicateParentState = enabled;
-@@ -2220,15 +2840,45 @@ public class View implements Drawable.Callback {
+@@ -2220,15 +2854,45 @@ public class View implements Drawable.Callback {
  
  	public void jumpDrawablesToCurrentState() {}
  
@@ -22236,7 +22660,7 @@ index 1c32191..15bcfd3 100644
  
  	protected void onAnimationStart() {}
  
-@@ -2265,7 +2915,6 @@ public class View implements Drawable.Callback {
+@@ -2265,7 +2929,6 @@ public class View implements Drawable.Callback {
  
  	public void setOnApplyWindowInsetsListener(View.OnApplyWindowInsetsListener l) {}
  
@@ -22244,7 +22668,7 @@ index 1c32191..15bcfd3 100644
  	public boolean isClickable() { return clickable; }
  	public boolean isLongClickable() { return longclickable; }
  
-@@ -2283,16 +2932,14 @@ public class View implements Drawable.Callback {
+@@ -2283,16 +2946,14 @@ public class View implements Drawable.Callback {
  		return elevation;
  	}
  
@@ -22264,7 +22688,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	public void setHorizontalScrollBarEnabled(boolean enabled) {}
-@@ -2300,10 +2947,17 @@ public class View implements Drawable.Callback {
+@@ -2300,10 +2961,17 @@ public class View implements Drawable.Callback {
  	public void setVerticalScrollBarEnabled(boolean enabled) {}
  
  	public void postInvalidateOnAnimation() {
@@ -22284,7 +22708,7 @@ index 1c32191..15bcfd3 100644
  
  	private native boolean nativeIsAttachedToWindow(long widget);
  	public boolean isAttachedToWindow() {
-@@ -2326,14 +2980,18 @@ public class View implements Drawable.Callback {
+@@ -2326,14 +2994,18 @@ public class View implements Drawable.Callback {
  
  	public float getAlpha() { return alpha; }
  
@@ -22305,7 +22729,7 @@ index 1c32191..15bcfd3 100644
  
  	public boolean hasTransientState() { return false; }
  
-@@ -2341,8 +2999,14 @@ public class View implements Drawable.Callback {
+@@ -2341,8 +3013,14 @@ public class View implements Drawable.Callback {
  		cancelLongPress();
  	}
  
@@ -22322,7 +22746,7 @@ index 1c32191..15bcfd3 100644
  
  	public void setStateListAnimator(StateListAnimator stateListAnimator) {
  		if (stateListAnimator != null && stateListAnimator.enabledAnimator != null) {
-@@ -2377,7 +3041,25 @@ public class View implements Drawable.Callback {
+@@ -2377,7 +3055,25 @@ public class View implements Drawable.Callback {
  
  	public boolean isPaddingRelative() { return false; }
  
@@ -22349,7 +22773,7 @@ index 1c32191..15bcfd3 100644
  
  	public int getForegroundGravity() { return mForegroundGravity; }
  
-@@ -2390,7 +3072,7 @@ public class View implements Drawable.Callback {
+@@ -2390,7 +3086,7 @@ public class View implements Drawable.Callback {
  	public void stopNestedScroll() {}
  
  	public long getDrawingTime() {
@@ -22358,7 +22782,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	private boolean keepScreenOn = false;
-@@ -2407,22 +3089,21 @@ public class View implements Drawable.Callback {
+@@ -2407,22 +3103,21 @@ public class View implements Drawable.Callback {
  
  	@Export
  	protected void onAttachedToWindow() {
@@ -22388,7 +22812,7 @@ index 1c32191..15bcfd3 100644
  		if (keepScreenOn)
  			native_keep_screen_on(widget, false);
  	}
-@@ -2430,12 +3111,18 @@ public class View implements Drawable.Callback {
+@@ -2430,12 +3125,18 @@ public class View implements Drawable.Callback {
  	public void setLayerType(int layerType, Paint paint) {}
  
  	public float getZ() {
@@ -22409,7 +22833,7 @@ index 1c32191..15bcfd3 100644
  
  	protected int computeHorizontalScrollRange() {
  		return getWidth();
-@@ -2455,7 +3142,20 @@ public class View implements Drawable.Callback {
+@@ -2455,7 +3156,20 @@ public class View implements Drawable.Callback {
  
  	public void setAccessibilityLiveRegion(int mode) {}
  
@@ -22431,7 +22855,7 @@ index 1c32191..15bcfd3 100644
  
  	public int getMeasuredWidthAndState() {
  		return measuredWidth;
-@@ -2474,11 +3174,9 @@ public class View implements Drawable.Callback {
+@@ -2474,11 +3188,9 @@ public class View implements Drawable.Callback {
  		}
  	}
  
@@ -22445,7 +22869,7 @@ index 1c32191..15bcfd3 100644
  	}
  
  	@Export
-@@ -2503,25 +3201,14 @@ public class View implements Drawable.Callback {
+@@ -2503,25 +3215,14 @@ public class View implements Drawable.Callback {
  
  	public boolean hasOnClickListeners() { return false; }
  
@@ -22476,7 +22900,7 @@ index 1c32191..15bcfd3 100644
  	public void setHapticFeedbackEnabled(boolean hapticFeedbackEnabled) {}
  
  	public StateListAnimator getStateListAnimator() { return null; }
-@@ -2530,28 +3217,69 @@ public class View implements Drawable.Callback {
+@@ -2530,28 +3231,69 @@ public class View implements Drawable.Callback {
  
  	public native void getWindowVisibleDisplayFrame(Rect rect);
  
@@ -22501,9 +22925,7 @@ index 1c32191..15bcfd3 100644
 +			transformChanged();
 +		}
 +	}
- 
--	public float getScaleX() { return 1.f; }
--	public float getScaleY() { return 1.f; }
++
 +	public void setScaleY(float scaleY) {
 +		if (this.scaleY != scaleY) {
 +			this.scaleY = scaleY;
@@ -22525,7 +22947,9 @@ index 1c32191..15bcfd3 100644
 +			transformChanged();
 +		}
 +	}
-+
+ 
+-	public float getScaleX() { return 1.f; }
+-	public float getScaleY() { return 1.f; }
 +	public void setPivotY(float pivotY) {
 +		if (this.pivotY != pivotY) {
 +			this.pivotY = pivotY;
@@ -22557,7 +22981,7 @@ index 1c32191..15bcfd3 100644
  
  	public int getWindowSystemUiVisibility() {
  		return 0;
-@@ -2561,9 +3289,9 @@ public class View implements Drawable.Callback {
+@@ -2561,9 +3303,9 @@ public class View implements Drawable.Callback {
  
  	public void setLayoutDirection(int layoutDirection) {}
  
@@ -22569,7 +22993,7 @@ index 1c32191..15bcfd3 100644
  
  	public String getTransitionName() { return null; }
  
-@@ -2575,7 +3303,6 @@ public class View implements Drawable.Callback {
+@@ -2575,7 +3317,6 @@ public class View implements Drawable.Callback {
  
  	public void setTextDirection(int textDirection) {}
  
@@ -22577,7 +23001,7 @@ index 1c32191..15bcfd3 100644
  
  	public void setScrollbarFadingEnabled(boolean fadeEnabled) {}
  
-@@ -2602,7 +3329,11 @@ public class View implements Drawable.Callback {
+@@ -2602,7 +3343,11 @@ public class View implements Drawable.Callback {
  		pendingLongClick = null;
  	}
  
@@ -22590,7 +23014,7 @@ index 1c32191..15bcfd3 100644
  
  	public View findViewWithTag(Object tag) {
  		if (Objects.equals(tag, this.tag))
-@@ -2633,7 +3364,9 @@ public class View implements Drawable.Callback {
+@@ -2633,7 +3378,9 @@ public class View implements Drawable.Callback {
  
  	public void setClipBounds(Rect clipBounds) {}
  
@@ -22601,7 +23025,7 @@ index 1c32191..15bcfd3 100644
  
  	public void setLeft(int left) {
  		layout(left, top, right, bottom);
-@@ -2653,23 +3386,28 @@ public class View implements Drawable.Callback {
+@@ -2653,23 +3400,28 @@ public class View implements Drawable.Callback {
  
  	public void setCameraDistance(float distance) {}
  
@@ -22643,7 +23067,7 @@ index 1c32191..15bcfd3 100644
  	public WindowInsets getRootWindowInsets() { return new WindowInsets(); }
  
  	public PointerIcon getPointerIcon() { return null; }
-@@ -2714,7 +3452,22 @@ public class View implements Drawable.Callback {
+@@ -2714,7 +3466,22 @@ public class View implements Drawable.Callback {
  		return result;
  	}
  
@@ -22667,7 +23091,7 @@ index 1c32191..15bcfd3 100644
  
  	public void scrollBy(int x, int y) {
  		scrollTo(scrollX + x, scrollY + y);
-@@ -2728,15 +3481,14 @@ public class View implements Drawable.Callback {
+@@ -2728,15 +3495,14 @@ public class View implements Drawable.Callback {
  
  	public boolean isDuplicateParentStateEnabled() { return duplicateParentState; }
  
@@ -22687,7 +23111,7 @@ index 1c32191..15bcfd3 100644
  
  	public void setHasTransientState(boolean hasTransientState) {}
  
-@@ -2780,7 +3532,6 @@ public class View implements Drawable.Callback {
+@@ -2780,7 +3546,6 @@ public class View implements Drawable.Callback {
  
  	public ActionMode startActionMode(ActionMode.Callback callback) { return null; }
  
@@ -22695,7 +23119,7 @@ index 1c32191..15bcfd3 100644
  
  	/**
  	* An implementation of OnClickListener that attempts to lazily load a
-@@ -2870,7 +3621,6 @@ public class View implements Drawable.Callback {
+@@ -2870,7 +3635,6 @@ public class View implements Drawable.Callback {
  
  	public void setLabelFor(int id) {}
  
@@ -22703,7 +23127,7 @@ index 1c32191..15bcfd3 100644
  
  	public WindowInsets onApplyWindowInsets(WindowInsets insets) {
  		return insets;
-@@ -2884,7 +3634,6 @@ public class View implements Drawable.Callback {
+@@ -2884,7 +3648,6 @@ public class View implements Drawable.Callback {
  
  	public float getCameraDistance() { return 0; }
  
@@ -22711,7 +23135,7 @@ index 1c32191..15bcfd3 100644
  
  	public int getTextDirection() { return 0; /* TEXT_DIRECTION_INHERIT */ }
  
-@@ -2901,9 +3650,19 @@ public class View implements Drawable.Callback {
+@@ -2901,9 +3664,19 @@ public class View implements Drawable.Callback {
  		if (bg != null && bg.isStateful()) {
  			changed |= bg.setState(state);
  		}
