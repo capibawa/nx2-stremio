@@ -11360,7 +11360,7 @@ index 257bef6..aee06b3 100644
  
  	/**
 diff --git a/src/api-impl/android/content/res/Resources.java b/src/api-impl/android/content/res/Resources.java
-index 0f7091f..b40c054 100644
+index 0f7091f..a2b6ee7 100644
 --- a/src/api-impl/android/content/res/Resources.java
 +++ b/src/api-impl/android/content/res/Resources.java
 @@ -1,3 +1,4 @@
@@ -11378,7 +11378,7 @@ index 0f7091f..b40c054 100644
  import android.annotation.NonNull;
  import android.annotation.Nullable;
  import android.content.Context;
-@@ -1029,6 +1033,70 @@ public class Resources {
+@@ -1029,6 +1033,75 @@ public class Resources {
  		return loadXmlResourceParser(id, "xml");
  	}
  
@@ -11401,8 +11401,8 @@ index 0f7091f..b40c054 100644
 +	}
 +
 +	/**
-+	 * Loads all fonts of the app, to be done before a text is measured. Android's typefaces are files, here they are a family
-+	 * and a weight: Pango takes the nearest file it has, and a text got wider than its view once the right one was loaded.
++	 * Loads all fonts of the app, to be done before a text is measured: Pango forgets all it knows about fonts with each new
++	 * one, and for one loaded by another thread it takes the nearest it has until the main thread gets to that.
 +	 */
 +	public void loadFonts() {
 +		boolean found = false;
@@ -11429,14 +11429,19 @@ index 0f7091f..b40c054 100644
 +				for (int type; (type = parser.next()) != XmlPullParser.END_DOCUMENT;) {
 +					if (type != XmlPullParser.START_TAG || !parser.getName().equals("font"))
 +						continue;
++					int font = 0, weight = -1, italic = -1;
 +					// "android:font" or the support library's "app:font"
 +					for (int i = 0; i < parser.getAttributeCount(); i++) {
-+						if (parser.getAttributeName(i).equals("font"))
-+							family.addFont(openRawResource(parser.getAttributeResourceValue(i, 0)));
++						switch (parser.getAttributeName(i)) {
++							case "font": font = parser.getAttributeResourceValue(i, 0); break;
++							case "fontWeight": weight = parser.getAttributeIntValue(i, -1); break;
++							case "fontStyle": italic = parser.getAttributeIntValue(i, -1); break;
++						}
 +					}
++					family.addFont(openRawResource(font), weight, italic);
 +				}
 +			} else {
-+				family.addFont(openRawResource(id));
++				family.addFont(openRawResource(id), -1, -1);
 +			}
 +		} catch (IOException | XmlPullParserException e) {
 +			NotFoundException not_found = new NotFoundException("Font resource ID #0x" + Integer.toHexString(id));
@@ -11449,7 +11454,7 @@ index 0f7091f..b40c054 100644
  	/**
  	 * Open a data stream for reading a raw resource.  This can only be used
  	 * with resources whose value is the name of an asset files -- that is, it can be
-@@ -1704,13 +1772,6 @@ public class Resources {
+@@ -1704,13 +1777,6 @@ public class Resources {
  			}
  			mMetrics.scaledDensity = mMetrics.density * mConfiguration.fontScale;
  
@@ -11463,7 +11468,7 @@ index 0f7091f..b40c054 100644
  			int width, height;
  			if (mMetrics.widthPixels >= mMetrics.heightPixels) {
  				width = mMetrics.widthPixels;
-@@ -1726,7 +1787,7 @@ public class Resources {
+@@ -1726,7 +1792,7 @@ public class Resources {
  				keyboardHidden = Configuration.KEYBOARDHIDDEN_SOFT;
  			}
  			mAssets.setConfiguration(mConfiguration.mcc, mConfiguration.mnc,
@@ -11768,10 +11773,10 @@ index 2e67a5b..53cbd35 100644
 +	}
  }
 diff --git a/src/api-impl/android/graphics/FontFamily.java b/src/api-impl/android/graphics/FontFamily.java
-index f992d6f..c613bca 100644
+index f992d6f..1bfee82 100644
 --- a/src/api-impl/android/graphics/FontFamily.java
 +++ b/src/api-impl/android/graphics/FontFamily.java
-@@ -2,21 +2,53 @@ package android.graphics;
+@@ -2,21 +2,71 @@ package android.graphics;
  
  import android.content.res.AssetManager;
  import android.graphics.fonts.FontVariationAxis;
@@ -11780,27 +11785,45 @@ index f992d6f..c613bca 100644
 +import java.io.IOException;
 +import java.io.InputStream;
  import java.nio.ByteBuffer;
++import java.util.ArrayList;
  
  public class FontFamily {
-+	Typeface first;
++	/** A file: what Pango knows it by, and the weight and style that the app wants it for. */
++	static class Font {
++		final String name;
++		final int own_weight;
++		final boolean own_italic;
++		final int weight;
++		final boolean italic;
  
 -	public void addFontWeightStyle(String dummy, int dummy2, boolean dummy3) {}
-+	// The app takes false for a failure, and then loads the font again for every text view.
-+	private boolean add(byte[] font) {
-+		Typeface typeface = Typeface.load(font);
-+		if (first == null)
-+			first = typeface;
-+		return typeface != null;
++		private Font(String[] description, int weight, int italic) {
++			name = description[2];
++			own_weight = Integer.parseInt(description[0]);
++			own_italic = description[1].equals("1");
++			this.weight = weight > 0 ? weight : own_weight;
++			this.italic = italic < 0 ? own_italic : italic == 1;
++		}
 +	}
 +
-+	/** Not in Android; for fonts among the resources. */
-+	public boolean addFont(InputStream font) throws IOException {
-+		return add(Typeface.readAll(font));
++	final ArrayList<Font> fonts = new ArrayList<>();
++
++	// The app takes false for a failure, and then loads the font again for every text view.
++	private boolean add(byte[] font, int weight, int italic) {
++		String description = Typeface.native_load(font);
++		if (description != null)
++			fonts.add(new Font(description.split(" ", 3), weight, italic));
++		return description != null;
++	}
++
++	/** Not in Android; for fonts among the resources and in files. The weight and italic are the font's own if negative. */
++	public boolean addFont(InputStream font, int weight, int italic) throws IOException {
++		return add(Typeface.readAll(font), weight, italic);
 +	}
 +
 +	public boolean addFontWeightStyle(String path, int weight, boolean italic) {
 +		try {
-+			return addFont(new FileInputStream(path));
++			return addFont(new FileInputStream(path), weight, italic ? 1 : 0);
 +		} catch (IOException e) {
 +			Log.e("FontFamily", "can't read a font", e);
 +			return false;
@@ -11811,7 +11834,7 @@ index f992d6f..c613bca 100644
 -		return true;
 +	public boolean addFontFromAssetManager(AssetManager mgr, String path, int cookie, boolean isAsset, int ttcIndex, int weight, int isItalic, FontVariationAxis[] axes) {
 +		try {
-+			return addFont(isAsset ? mgr.open(path) : mgr.openNonAsset(cookie, path, AssetManager.ACCESS_STREAMING));
++			return addFont(isAsset ? mgr.open(path) : mgr.openNonAsset(cookie, path, AssetManager.ACCESS_STREAMING), weight, isItalic);
 +		} catch (IOException e) {
 +			Log.e("FontFamily", "can't read a font", e);
 +			return false;
@@ -11823,11 +11846,11 @@ index f992d6f..c613bca 100644
 +	public boolean addFontFromBuffer(ByteBuffer font, int ttcIndex, FontVariationAxis[] axes, int weight, int italic) {
 +		byte[] data = new byte[font.remaining()];
 +		font.duplicate().get(data);
-+		return add(data);
++		return add(data, weight, italic);
  	}
  
 -	public boolean freeze() { return true; }
-+	public boolean freeze() { return first != null; }
++	public boolean freeze() { return !fonts.isEmpty(); }
  
  	public void abortCreation() {}
  }
@@ -12296,10 +12319,10 @@ index 62b6d77..1186687 100644
 -	private static native long nativeCreate2(float x, float y, int color0, int color1);
  }
 diff --git a/src/api-impl/android/graphics/Typeface.java b/src/api-impl/android/graphics/Typeface.java
-index 462f767..1e0309c 100644
+index 462f767..d0d1bd7 100644
 --- a/src/api-impl/android/graphics/Typeface.java
 +++ b/src/api-impl/android/graphics/Typeface.java
-@@ -1,9 +1,22 @@
+@@ -1,9 +1,23 @@
  package android.graphics;
  
  import android.content.res.AssetManager;
@@ -12309,6 +12332,7 @@ index 462f767..1e0309c 100644
 +import java.io.FileInputStream;
 +import java.io.IOException;
 +import java.io.InputStream;
++import java.util.ArrayList;
 +import java.util.concurrent.atomic.AtomicLong;
  
  public class Typeface {
@@ -12322,7 +12346,7 @@ index 462f767..1e0309c 100644
  
  	/**
  	 * The default NORMAL typeface object
-@@ -14,7 +27,7 @@ public class Typeface {
+@@ -14,7 +28,7 @@ public class Typeface {
  	 * bold, depending on what fonts are installed. Call getStyle() to know
  	 * for sure.
  	 */
@@ -12331,7 +12355,7 @@ index 462f767..1e0309c 100644
  	/**
  	 * The NORMAL style of the default sans serif typeface.
  	 */
-@@ -22,47 +35,119 @@ public class Typeface {
+@@ -22,47 +36,141 @@ public class Typeface {
  	/**
  	 * The NORMAL style of the default serif typeface.
  	 */
@@ -12349,16 +12373,14 @@ index 462f767..1e0309c 100644
 +	final String family;
 +	final int weight;
 +	final boolean italic;
++	/** The app's own fonts to choose from; null for the system's, among which Pango chooses. */
++	private final ArrayList<FontFamily.Font> fonts;
 +	/** The weight that bold is added to. */
 +	private final int base_weight;
 +	private final int style;
 +
-+	private Typeface(String family, int base_weight, int style) {
-+		this.family = family;
-+		this.base_weight = base_weight;
-+		this.style = style;
-+		weight = (style & BOLD) != 0 ? Math.min(base_weight + 300, 1000) : base_weight;
-+		italic = (style & ITALIC) != 0;
++	private Typeface(String family, ArrayList<FontFamily.Font> fonts, int base_weight, int style) {
++		this(family, fonts, base_weight, style, (style & BOLD) != 0 ? Math.min(base_weight + 300, 1000) : base_weight, (style & ITALIC) != 0);
 +	}
  
 -	// Style
@@ -12366,21 +12388,34 @@ index 462f767..1e0309c 100644
 -	public static final int BOLD = 1;
 -	public static final int ITALIC = 2;
 -	public static final int BOLD_ITALIC = 3;
-+	private Typeface(String family, int weight, boolean italic) {
++	private Typeface(String family, ArrayList<FontFamily.Font> fonts, int base_weight, int style, int weight, boolean italic) {
++		this.fonts = fonts;
++		this.base_weight = base_weight;
++		this.style = style;
++		if (fonts != null) {
++			FontFamily.Font font = closest(fonts, weight, italic);
++			family = font.name;
++			// Fontconfig makes a light font bold and an upright one italic if it is asked for that (90-synthetic.conf)
++			weight = weight >= 600 && weight - font.weight >= 200 ? 700 : font.own_weight;
++			italic = font.own_italic || italic && !font.italic;
++		}
 +		this.family = family;
-+		this.base_weight = weight;
 +		this.weight = weight;
 +		this.italic = italic;
-+		style = (weight >= 600 ? BOLD : NORMAL) | (italic ? ITALIC : NORMAL);
 +	}
- 
--	public long native_instance = 0; // directly accessed by androidx
-+	static Typeface load(byte[] font) {
-+		String description = native_load(font);
-+		if (description == null)
-+			return null;
-+		String[] parts = description.split(" ", 3);
-+		return new Typeface(parts[2], Integer.parseInt(parts[0]), parts[1].equals("1"));
++
++	/** As Android's Minikin does. */
++	private static FontFamily.Font closest(ArrayList<FontFamily.Font> fonts, int weight, boolean italic) {
++		FontFamily.Font best = null;
++		int least = 0;
++		for (FontFamily.Font font : fonts) {
++			int distance = Math.abs(font.weight - weight) + (font.italic != italic ? 200 : 0);
++			if (best == null || distance < least) {
++				best = font;
++				least = distance;
++			}
++		}
++		return best;
 +	}
 +
 +	static byte[] readAll(InputStream in) throws IOException {
@@ -12393,22 +12428,28 @@ index 462f767..1e0309c 100644
 +		}
 +	}
  
+-	public long native_instance = 0; // directly accessed by androidx
++	/** Default if it is not a font. */
++	private static Typeface load(InputStream font) throws IOException {
++		FontFamily family = new FontFamily();
++		family.addFont(font, -1, -1);
++		return createFromFamiliesWithDefault(new FontFamily[] {family});
++	}
+ 
  	public static Typeface createFromAsset(AssetManager mgr, String path) {
 -		return DEFAULT;
-+		Typeface typeface;
 +		try {
-+			typeface = load(readAll(mgr.open(path)));
++			return load(mgr.open(path));
 +		} catch (IOException e) {
 +			throw new RuntimeException("Font asset not found " + path, e);
 +		}
-+		return typeface != null ? typeface : DEFAULT;
  	}
  
  	public static Typeface create(String family_name, int style) {
 -		Typeface ret = new Typeface();
 -		return ret;
 +		if (family_name == null || family_name.equals("sans-serif"))
-+			return new Typeface((String)null, 400, style);
++			return new Typeface(null, null, 400, style);
 +		int weight = 400;
 +		for (Object[] variant : new Object[][] {{"-thin", 100}, {"-light", 300}, {"-medium", 500}, {"-black", 900}}) {
 +			if (family_name.startsWith("sans-serif") && family_name.endsWith((String)variant[0])) {
@@ -12417,21 +12458,27 @@ index 462f767..1e0309c 100644
 +			}
 +		}
 +		if (family_name.equals("sans-serif-condensed"))
-+			return new Typeface("Roboto Condensed", weight, style);
-+		return new Typeface(family_name.equals("sans-serif") ? null : family_name, weight, style);
++			return new Typeface("Roboto Condensed", null, weight, style);
++		return new Typeface(family_name.equals("sans-serif") ? null : family_name, null, weight, style);
  	}
  
  	public static Typeface create(Typeface typeface, int style) {
 -		return typeface != null ? typeface : DEFAULT;
 +		if (typeface == null)
 +			typeface = DEFAULT;
-+		return typeface.style == style ? typeface : new Typeface(typeface.family, typeface.base_weight, style);
++		return typeface.style == style ? typeface : new Typeface(typeface.family, typeface.fonts, typeface.base_weight, style);
++	}
++
++	public static Typeface create(Typeface typeface, int weight, boolean italic) {
++		if (typeface == null)
++			typeface = DEFAULT;
++		return new Typeface(typeface.family, typeface.fonts, weight, styleOf(weight, italic), weight, italic);
  	}
  
 -	public static Typeface create(Typeface typeface, int style, boolean italic) {
 -		return typeface != null ? typeface : DEFAULT;
-+	public static Typeface create(Typeface typeface, int weight, boolean italic) {
-+		return new Typeface(typeface != null ? typeface.family : null, weight, italic);
++	private static int styleOf(int weight, boolean italic) {
++		return (weight >= 600 ? BOLD : NORMAL) | (italic ? ITALIC : NORMAL);
  	}
  
  	public static Typeface createFromFile(String path) {
@@ -12441,13 +12488,12 @@ index 462f767..1e0309c 100644
  
  	public static Typeface createFromFile(File file) {
 -		return DEFAULT;
-+		Typeface typeface = null;
 +		try {
-+			typeface = load(readAll(new FileInputStream(file)));
++			return load(new FileInputStream(file));
 +		} catch (IOException e) {
 +			Log.e("Typeface", "can't read a font", e);
++			return DEFAULT;
 +		}
-+		return typeface != null ? typeface : DEFAULT;
  	}
  
  	public int getStyle() {
@@ -12468,31 +12514,34 @@ index 462f767..1e0309c 100644
  	}
  
  	public static Typeface defaultFromStyle(int style) {
-@@ -70,22 +155,37 @@ public class Typeface {
+@@ -70,22 +178,40 @@ public class Typeface {
  	}
  
  	public static Typeface createFromFamiliesWithDefault(FontFamily[] families) {
 +		for (FontFamily family : families) {
-+			if (family.first != null)
-+				return family.first;
++			if (!family.fonts.isEmpty()) {
++				FontFamily.Font first = closest(family.fonts, 400, false);
++				return new Typeface(null, family.fonts, 400, styleOf(first.weight, first.italic));
++			}
 +		}
  		return DEFAULT;
  	}
  
 -	public static Typeface createFromFamiliesWithDefault(FontFamily[] families, int dummy1, int dummy2) {
 -		return createFromFamiliesWithDefault(families);
++	/** The weight and italic are the first font's if negative. */
 +	public static Typeface createFromFamiliesWithDefault(FontFamily[] families, int weight, int italic) {
 +		Typeface typeface = createFromFamiliesWithDefault(families);
-+		return weight < 0 && italic < 0 ? typeface : create(typeface, weight < 0 ? typeface.weight : weight, italic < 0 ? typeface.italic : italic == 1);
++		return weight < 0 && italic < 0 ? typeface : create(typeface, weight < 0 ? typeface.weight : weight, italic < 0 ? typeface.isItalic() : italic == 1);
  	}
  
  	public static class Builder {
 -		public Builder(AssetManager mgr, String path) {}
-+		private byte[] font;
++		private Typeface typeface;
 +
 +		public Builder(AssetManager mgr, String path) {
 +			try {
-+				font = readAll(mgr.open(path));
++				typeface = load(mgr.open(path));
 +			} catch (IOException e) {
 +				Log.e("Typeface", "can't read a font", e);
 +			}
@@ -12504,11 +12553,11 @@ index 462f767..1e0309c 100644
  
  		public Typeface build() {
 -			return DEFAULT;
-+			return font != null ? load(font) : null;
++			return typeface;
  		}
  	}
 +
-+	private static native String native_load(byte[] font);
++	static native String native_load(byte[] font);
  }
 diff --git a/src/api-impl/android/graphics/drawable/BitmapDrawable.java b/src/api-impl/android/graphics/drawable/BitmapDrawable.java
 index 50fd3f1..504d904 100644
