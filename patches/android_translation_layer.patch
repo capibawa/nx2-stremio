@@ -2221,7 +2221,7 @@ index 71bd89c..cf1c976 100644
  	return _INTPTR(texture);
  }
 diff --git a/src/api-impl-jni/graphics/android_graphics_Paint.c b/src/api-impl-jni/graphics/android_graphics_Paint.c
-index b7a12a3..a30b13f 100644
+index b7a12a3..0c60092 100644
 --- a/src/api-impl-jni/graphics/android_graphics_Paint.c
 +++ b/src/api-impl-jni/graphics/android_graphics_Paint.c
 @@ -1,8 +1,11 @@
@@ -2307,7 +2307,7 @@ index b7a12a3..a30b13f 100644
  	rect.y -= (float)pango_layout_get_baseline(layout) / PANGO_SCALE;
  	if (paint->alignment == PANGO_ALIGN_CENTER)
  		rect.x -= rect.width / 2.f;
-@@ -183,40 +192,151 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1align(JNIE
+@@ -183,40 +192,152 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1align(JNIE
  	paint->alignment = align;
  }
  
@@ -2334,16 +2334,17 @@ index b7a12a3..a30b13f 100644
 -	float height = (float)pango_font_metrics_get_height(font_metrics) / PANGO_SCALE;
 +	float size = (float)pango_font_description_get_size(paint->font) / PANGO_SCALE;
 +	PangoFont *font = pango_context_load_font(context, paint->font);
-+	PangoFontMetrics *font_metrics = pango_font_get_metrics(font, NULL);
++	hb_font_extents_t extents;
 +	float above = 0, below = 0;
 +
-+	metrics->ascent = -(float)pango_font_metrics_get_ascent(font_metrics) / PANGO_SCALE;
-+	metrics->descent = (float)pango_font_metrics_get_descent(font_metrics) / PANGO_SCALE;
-+	metrics->leading = MAX(0, (float)pango_font_metrics_get_height(font_metrics) / PANGO_SCALE - metrics->descent + metrics->ascent);
++	/* not Pango's own metrics: cairo rounds those up */
++	hb_font_get_h_extents(pango_font_get_hb_font(font), &extents);
++	metrics->ascent = -(float)extents.ascender / PANGO_SCALE;
++	metrics->descent = -(float)extents.descender / PANGO_SCALE;
++	metrics->leading = (float)extents.line_gap / PANGO_SCALE;
 +	get_bounding_box(font, &above, &below);
 +	metrics->top = MIN(metrics->ascent, -above * size);
 +	metrics->bottom = MAX(metrics->descent, below * size);
-+	pango_font_metrics_unref(font_metrics);
 +	g_object_unref(font);
 +}
 +
@@ -2391,9 +2392,7 @@ index b7a12a3..a30b13f 100644
 -		_SET_INT_FIELD(metrics, "leading", height - ascent - descent);
 +		_SET_INT_FIELD(metrics, "bottom", (int)ceilf(m.bottom));
 +		_SET_INT_FIELD(metrics, "leading", leading);
- 	}
--	pango_font_metrics_unref(font_metrics);
--	return height;
++	}
 +	return descent - ascent + leading;
 +}
 +
@@ -2406,7 +2405,9 @@ index b7a12a3..a30b13f 100644
 +		(*env)->ReleaseStringUTFChars(env, family_jstr, family);
 +	} else {
 +		pango_font_description_unset_fields(paint->font, PANGO_FONT_MASK_FAMILY);
-+	}
+ 	}
+-	pango_font_metrics_unref(font_metrics);
+-	return height;
 +	pango_font_description_set_weight(paint->font, weight);
 +	pango_font_description_set_style(paint->font, italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
 +}
