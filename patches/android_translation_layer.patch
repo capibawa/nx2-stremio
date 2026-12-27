@@ -2718,18 +2718,19 @@ index 915bb93..2fc8d75 100644
  	return _INTPTR(stub_node);
 diff --git a/src/api-impl-jni/graphics/painting.c b/src/api-impl-jni/graphics/painting.c
 new file mode 100644
-index 0000000..88d99c7
+index 0000000..45025d6
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.c
-@@ -0,0 +1,1054 @@
+@@ -0,0 +1,1181 @@
 +/*
 + * GTK's cairo renderer copies every picture out of its texture each time it is
 + * drawn. Here a texture keeps a cairo surface over its own pixels. GTK has no
 + * public way to do this, so the function is replaced in the node's class, whose
 + * layout is private: painting_init() leaves GTK alone if it isn't the version
 + * that this was written for.
-+ * Painting with several threads was tried and was no faster: cairo allocates all
-+ * the time, and musl's allocator lets one thread in at a time.
++ * Painting everything with several threads was tried and was no faster: cairo
++ * allocates all the time, and musl's allocator lets one thread in at a time. Only
++ * the longest loops over pixels are shared out, see in_rows().
 + */
 +#include <cairo.h>
 +#include <gtk/gtk.h>
@@ -2755,6 +2756,83 @@ index 0000000..88d99c7
 +static draw_fn gtk_draw_texture, gtk_draw_text, gtk_draw_clip, gtk_draw_rounded_clip, gtk_draw_mask, gtk_draw_opacity, gtk_draw_color_matrix, gtk_draw_radial_gradient;
 +
 +#define CAIRO_MAX_SIZE 16384
++
++/*
++ * A background that fills the screen is enlarged and begins to fade in one
++ * picture of an animation. Three threads take about half the time for it.
++ */
++enum { HELPERS = 2, ROWS = 32, WORTH_IT = 256 * 1024 /* pixels */ };
++struct rows {
++	void (*paint)(gpointer data, int from, int to);
++	gpointer data;
++	int next, end; /* the rows that nobody has taken */
++	int left; /* not painted yet */
++	int users;
++	GMutex lock;
++	GCond painted;
++};
++
++static void leave_rows(struct rows *rows) /* locked */
++{
++	gboolean last = !--rows->users;
++	g_mutex_unlock(&rows->lock);
++	if (!last)
++		return;
++	g_mutex_clear(&rows->lock);
++	g_cond_clear(&rows->painted);
++	g_free(rows);
++}
++
++static void paint_rows(struct rows *rows) /* locked */
++{
++	while (rows->next < rows->end) {
++		int from = rows->next, to = rows->next = MIN(from + ROWS, rows->end);
++		g_mutex_unlock(&rows->lock);
++		rows->paint(rows->data, from, to);
++		g_mutex_lock(&rows->lock);
++		rows->left -= to - from;
++	}
++	if (!rows->left)
++		g_cond_signal(&rows->painted);
++}
++
++static void help(gpointer data, gpointer unused)
++{
++	struct rows *rows = data;
++	g_mutex_lock(&rows->lock);
++	paint_rows(rows);
++	leave_rows(rows);
++}
++
++/* paint() for all rows from..end-1, in parts, on more than one thread if there are many pixels. A helper that comes late finds nothing left to do. */
++static void in_rows(void (*paint)(gpointer data, int from, int to), gpointer data, int from, int end, int width)
++{
++	static GThreadPool *helpers;
++	if ((gint64)(end - from) * width < WORTH_IT) {
++		paint(data, from, end);
++		return;
++	}
++	if (g_once_init_enter_pointer(&helpers)) {
++		GError *error = NULL;
++		GThreadPool *pool = g_thread_pool_new(help, NULL, HELPERS, TRUE, &error);
++		if (error) {
++			g_warning("painting: no thread to help: %s", error->message);
++			g_error_free(error);
++		}
++		g_once_init_leave_pointer(&helpers, pool);
++	}
++	struct rows *rows = g_new0(struct rows, 1);
++	*rows = (struct rows){ .paint = paint, .data = data, .next = from, .end = end, .left = end - from, .users = HELPERS + 1 };
++	g_mutex_init(&rows->lock);
++	g_cond_init(&rows->painted);
++	for (int i = 0; i < HELPERS; i++)
++		g_thread_pool_push(helpers, rows, NULL);
++	g_mutex_lock(&rows->lock);
++	paint_rows(rows);
++	while (rows->left)
++		g_cond_wait(&rows->painted, &rows->lock);
++	leave_rows(rows);
++}
 +
 +/* how something lies on the pixels */
 +struct place {
@@ -2905,6 +2983,44 @@ index 0000000..88d99c7
 +	entry->used = ++painted_clock;
 +}
 +
++struct fit {
++	cairo_surface_t *picture;
++	cairo_pattern_t *pattern; /* how the picture lies */
++	cairo_surface_t *to;
++	const cairo_matrix_t *to_pixels;
++};
++
++/* another surface over the same pixels: cairo's own are for one thread */
++static cairo_surface_t *same_pixels(cairo_surface_t *surface)
++{
++	return cairo_image_surface_create_for_data(cairo_image_surface_get_data(surface), cairo_image_surface_get_format(surface),
++	                                           cairo_image_surface_get_width(surface), cairo_image_surface_get_height(surface), cairo_image_surface_get_stride(surface));
++}
++
++static void fit_rows(gpointer data, int from, int to)
++{
++	struct fit *fit = data;
++	cairo_surface_t *picture = same_pixels(fit->picture), *surface = same_pixels(fit->to);
++	cairo_pattern_t *pattern = cairo_pattern_create_for_surface(picture);
++	cairo_t *cr = cairo_create(surface);
++	cairo_matrix_t matrix;
++
++	cairo_pattern_get_matrix(fit->pattern, &matrix);
++	cairo_pattern_set_matrix(pattern, &matrix);
++	cairo_pattern_set_filter(pattern, cairo_pattern_get_filter(fit->pattern));
++	cairo_pattern_set_extend(pattern, cairo_pattern_get_extend(fit->pattern));
++	cairo_rectangle(cr, 0, from, cairo_image_surface_get_width(surface), to - from);
++	cairo_clip(cr);
++	cairo_set_matrix(cr, fit->to_pixels);
++	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++	cairo_set_source(cr, pattern);
++	cairo_paint(cr);
++	cairo_destroy(cr);
++	cairo_pattern_destroy(pattern);
++	cairo_surface_destroy(surface);
++	cairo_surface_destroy(picture);
++}
++
 +/* the picture in the size of the screen, if it is drawn there for the second time, or at once */
 +static gboolean set_fitted_source(cairo_t *cr, struct kept_surface *kept, cairo_pattern_t *pattern, const graphene_rect_t *bounds, gboolean at_once)
 +{
@@ -2925,12 +3041,9 @@ index 0000000..88d99c7
 +	    && (found = new_painted(CAIRO_FORMAT_ARGB32, ceil(place.x + place.width * place.scale_x), ceil(place.y + place.height * place.scale_y)))) {
 +		found->picture = kept;
 +		found->place = place;
-+		cairo_t *fit = cairo_create(found->surface);
-+		cairo_set_matrix(fit, &to_pixels);
-+		cairo_set_operator(fit, CAIRO_OPERATOR_SOURCE);
-+		cairo_set_source(fit, pattern);
-+		cairo_paint(fit);
-+		cairo_destroy(fit);
++		struct fit fit = { kept->surface, pattern, found->surface, &to_pixels };
++		in_rows(fit_rows, &fit, 0, cairo_image_surface_get_height(found->surface), cairo_image_surface_get_width(found->surface));
++		cairo_surface_mark_dirty(found->surface);
 +	}
 +	kept->last = place;
 +	if (found)
@@ -3507,6 +3620,20 @@ index 0000000..88d99c7
 +	}
 +}
 +
++struct fade {
++	guint8 *to; /* the target's first pixel */
++	int stride, x, width;
++	const struct layer *mask, *pictures;
++	int count;
++};
++
++static void fade_rows(gpointer data, int from, int to)
++{
++	struct fade *fade = data;
++	for (int y = from; y < to; y++)
++		fade_row(fade->to + (gsize)y * fade->stride + fade->x * 4, fade->mask, fade->pictures, fade->count, fade->x, y, fade->width);
++}
++
 +/* Pictures that fade into each other behind masks, or one alone, in one go over the pixels: the home page's background, while the rows move too.
 + * There are more than two when the next one comes before the last fade is over. FALSE for anything else. */
 +static gboolean draw_fade(GskRenderNode *node, cairo_t *cr, cairo_pattern_t *masks, struct cairo_data *data)
@@ -3574,9 +3701,9 @@ index 0000000..88d99c7
 +	if (fits) {
 +		cairo_surface_flush(target);
 +		for (int i = 0; i < parts->num_rectangles; i++) {
-+			int x = parts->rectangles[i].x, y = parts->rectangles[i].y;
-+			for (int end = y + parts->rectangles[i].height; y < end; y++)
-+				fade_row(cairo_image_surface_get_data(target) + (gsize)y * cairo_image_surface_get_stride(target) + x * 4, &mask, layers, n, x, y, parts->rectangles[i].width);
++			cairo_rectangle_t *part = &parts->rectangles[i];
++			struct fade fade = { cairo_image_surface_get_data(target), cairo_image_surface_get_stride(target), part->x, part->width, &mask, layers, n };
++			in_rows(fade_rows, &fade, part->y, part->y + part->height, part->width);
 +		}
 +		cairo_surface_mark_dirty(target);
 +	}
