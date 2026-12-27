@@ -10383,10 +10383,10 @@ index 5a78a8b..070057a 100644
  #endif
 diff --git a/gx/video_nx2.c b/gx/video_nx2.c
 new file mode 100644
-index 0000000..e00db41
+index 0000000..5bccef1
 --- /dev/null
 +++ b/gx/video_nx2.c
-@@ -0,0 +1,509 @@
+@@ -0,0 +1,506 @@
 +/*
 + * video_nx2 - the Switch 2's own video decoder, through libounce.
 + *
@@ -10482,23 +10482,20 @@ index 0000000..e00db41
 +Result __wrap_viddecDecoderInitialize(ViddecDecoder *d, const ViddecDecoderConfig *config, void *work, u64 work_size,
 +				      const void *codec_config, size_t size)
 +{
++	VideoDecoder *whole = (VideoDecoder *)((char *)d - offsetof(VideoDecoder, decoder));
 +	ViddecDecoderConfig ours = *config;
 +	Result rc = 0;
 +
-+	/* libounce's sizes are for 8 bits, and those for more than 1080p were too
-+	 * small for VP9 and for H.264 with B-frames: 0xfa66f in place of the
-+	 * first picture. With twice as much all came. */
-+	if (ten_bits || config->width * config->height > 1920 * 1088) {
-+		VideoDecoder *whole = (VideoDecoder *)((char *)d - offsetof(VideoDecoder, decoder));
-+
-+		free(work);
-+		whole->work_size = work_size *= 2;
-+		whole->work = work = aligned_alloc(0x1000, work_size);
-+		if (work)
-+			armDCacheFlush(work, work_size);
-+		else
-+			rc = MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
-+	}
++	/* libounce's sizes were too small in 4K and for 10 bits: 0xfa66f in place
++	 * of the first picture, and with twice as much all came. Smaller films
++	 * have hardly more room for each picture they refer to. */
++	free(work);
++	whole->work_size = work_size *= 2;
++	whole->work = work = aligned_alloc(0x1000, work_size);
++	if (work)
++		armDCacheFlush(work, work_size);
++	else
++		rc = MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
 +	if (ten_bits)
 +		ours.output_format = ViddecOutputFormat_RgbaHdr;
 +	if (R_SUCCEEDED(rc))
