@@ -12,8 +12,7 @@ The build runs in containers with fixed versions of all tools and packages, so t
 
 | Folder | Contents |
 | --- | --- |
-| `projects/` | chromium-nx (the Linux layer), the Android Translation Layer, art_standalone (Android's runtime) and FFmpeg. `make` downloads and patches them |
-| `patches/` | The changes to these projects. Edit `projects/`, not the patches: the next `make` updates them |
+| `projects/` | chromium-nx (the Linux layer), the Android Translation Layer, art_standalone (Android's runtime) and FFmpeg, with our changes |
 | `src/` | The port's own programs, such as `start.c`, which downloads and launches Stremio |
 | `image/` | Configuration files for the image |
 | `build/` | Build scripts and containers |
@@ -69,7 +68,7 @@ In a pull request, describe the problem, the change and how you tested it. Read 
 
 GPL-2.0-or-later (`LICENSE`), except for:
 
-- `patches/`: see `patches/README.md`
+- `projects/`: see `projects/README.md`
 - `build/containers/console/install.sh` and `image/keymap.xkb`: MIT
 - `src/hevc10/`: LGPL-2.1-or-later
 - `test/drawing/recorder.patch`: GPL-3.0

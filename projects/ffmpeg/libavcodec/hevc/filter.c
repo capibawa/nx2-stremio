@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * HEVC video decoder
  *
@@ -772,6 +773,10 @@ void ff_hevc_deblocking_boundary_strengths(HEVCLocalContext *lc, const HEVCLayer
                            (x0 >> log2_min_pu_size)].pred_flag == PF_INTRA;
     int boundary_upper, boundary_left;
     int i, j, bs;
+
+    /* Only ff_hevc_hls_filter() reads them. */
+    if (s->avctx->skip_loop_filter >= AVDISCARD_ALL)
+        return;
 
     boundary_upper = y0 > 0 && !(y0 & 7);
     if (boundary_upper &&

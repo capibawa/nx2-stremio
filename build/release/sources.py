@@ -1,5 +1,5 @@
-# sources.py INSTALLED IMAGE OUT: the source, for the archive beside a release (GPL-2 3, LGPL-2.1 4 and 6), of what our patches and scripts do not carry themselves:
-# the projects we changed, at the versions that build/sources.sh and build/downloads.sh use, and Alpine's packages (apk's database INSTALLED) in the folder IMAGE whose licence asks for it, with Alpine's build instructions
+# sources.py INSTALLED IMAGE OUT: the source, for the archive beside a release (GPL-2 3, LGPL-2.1 4 and 6), of what this repository does not have itself:
+# what build/downloads.sh fetches, and Alpine's packages (apk's database INSTALLED) in the folder IMAGE whose licence asks for it, with Alpine's build instructions
 import hashlib,os,re,subprocess,sys
 import licences
 installed,image,out=sys.argv[1:]
@@ -19,7 +19,7 @@ def save(path,data,digest=None):
 os.makedirs(out,exist_ok=True)
 for p,url,commit in UPSTREAM:
     subprocess.run(['git','init','-q','--bare',f'{out}/{p}.git'],check=True); subprocess.run(['git','-C',f'{out}/{p}.git','fetch','-q','--depth','1',url,commit],check=True)
-for name,folder,commit in ('lkl-linux','out/gx/linux','HEAD'),*((p,f'projects/{p}','base') for p in ('ffmpeg',)),*((p,f'{out}/{p}.git','FETCH_HEAD') for p,_,_ in UPSTREAM):
+for name,folder,commit in ('lkl-linux','out/gx/linux','HEAD'),*((p,f'{out}/{p}.git','FETCH_HEAD') for p,_,_ in UPSTREAM):
     subprocess.run(['bash','-o','pipefail','-c','git -C "$0" archive --prefix="$1/" "$3" | xz -T0 > "$2/$1.tar.xz"',folder,name,out,commit],check=True); print(name,flush=True)
 save(f'{out}/wolfssl.tar.gz',open('out/downloads/wolfssl.tar.gz','rb').read())
 for origin,p in sorted({p['o']:p for p in licences.shipped(installed,image) if asks(p)}.items()):

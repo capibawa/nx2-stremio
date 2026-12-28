@@ -1,3 +1,4 @@
+# Changed in December 2026 to run Stremio on the Switch 2.
 # subsystems
 OBJS-$(CONFIG_AC3DSP)                   += aarch64/ac3dsp_init_aarch64.o
 OBJS-$(CONFIG_FDCTDSP)                  += aarch64/fdctdsp_init_aarch64.o
@@ -86,6 +87,7 @@ NEON-OBJS-$(CONFIG_HEVC_DECODER)        += aarch64/hevcdsp_deblock_neon.o      \
                                            aarch64/hevcdsp_dequant_neon.o      \
                                            aarch64/hevcdsp_idct_neon.o         \
                                            aarch64/hevcdsp_init_aarch64.o      \
+                                           aarch64/hevcdsp_inter_10_neon.o     \
                                            aarch64/hevcpred_neon.o             \
                                            aarch64/hevcpred_init_aarch64.o     \
                                            aarch64/h26x/epel_neon.o            \

@@ -7,10 +7,7 @@ export LC_ALL := C.UTF-8
 .SUFFIXES:
 %: %.sh   # else make would write projects/chromium-nx/gx/lkl/config from config.sh
 
-ready := $(shell mkdir -p out/log && bash build/sources.sh >&2)
-ifneq ($(.SHELLSTATUS),0)
-$(error stopped)
-endif
+$(shell mkdir -p out/log)
 # The console program has a date in it, by which it knows whether a trial that failed was its own. It is the commit's, so that a commit gives the same file
 # anywhere, or the time of the build as long as there are changes that are not committed
 commit := $(shell [ -n "$$(git status --porcelain)" ] || git log -1 --format=%ct)
@@ -36,7 +33,7 @@ release: all; bash build/in.sh tools 'bash build/release.sh'
 .SECONDARY:
 $L/container-%: build/containers/%/image; @docker image inspect $$(cat $<) > /dev/null 2>&1 || docker pull $$(cat $<) && touch $@
 
-# downloads, libraries and compilers. FFmpeg's patch is newer than what is made of it after each change in projects/ffmpeg (sources.sh)
+# downloads, libraries and compilers
 $L/downloads: $L/container-tools build/downloads.sh build/console/font.py image/app; $(call in,tools,bash build/downloads.sh)
 $L/fonts: $L/container-tools build/fonts.sh build/image/unhint.py; $(call in,tools,bash build/fonts.sh)
 $L/icu: $L/downloads build/icu.sh build/image/icudata.py; $(call in,tools,bash build/icu.sh)
@@ -45,8 +42,8 @@ $L/wolfssl: $L/downloads build/wolfssl.sh $(call files,projects/art_standalone/e
 $L/start: $L/wolfssl build/start.sh src/start.c $(GX)/gxhost.h $(GX)/guest/gxhost.c; $(call in,tools,bash build/start.sh)
 $L/dex2oat: $L/downloads build/dex2oat.sh $(call files,projects/art_standalone/art); $(call in,tools,bash build/dex2oat.sh dex2oat)
 $L/artcore: $L/dex2oat src/artcore.cc; $(call in,tools,bash build/dex2oat.sh hook)
-$L/ffmpeg-console: $L/container-console build/ffmpeg.sh patches/ffmpeg.patch $(call files,src/hevc10); $(call in,console,bash build/ffmpeg.sh console)
-$L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh patches/ffmpeg.patch $(call files,src/hevc10); $(call in,tests,bash build/ffmpeg.sh pc)
+$L/ffmpeg-console: $L/container-console build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,console,bash build/ffmpeg.sh console)
+$L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,tests,bash build/ffmpeg.sh pc)
 
 # the Android layer: its Java, its C, and its compiled Java and that of the core library
 $L/layer-java: $L/downloads build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)

@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (c) 2020 Reimar Döffinger
  * Copyright (c) 2023 xu fulong <839789740@qq.com>
@@ -78,12 +79,16 @@ void ff_hevc_add_residual_32x32_12_neon(uint8_t *_dst, const int16_t *coeffs,
                                         ptrdiff_t stride);
 void ff_hevc_idct_4x4_8_neon(int16_t *coeffs, int col_limit);
 void ff_hevc_idct_4x4_10_neon(int16_t *coeffs, int col_limit);
+void ff_hevc_idct_4x4_12_neon(int16_t *coeffs, int col_limit);
 void ff_hevc_idct_8x8_8_neon(int16_t *coeffs, int col_limit);
 void ff_hevc_idct_8x8_10_neon(int16_t *coeffs, int col_limit);
+void ff_hevc_idct_8x8_12_neon(int16_t *coeffs, int col_limit);
 void ff_hevc_idct_16x16_8_neon(int16_t *coeffs, int col_limit);
 void ff_hevc_idct_16x16_10_neon(int16_t *coeffs, int col_limit);
+void ff_hevc_idct_16x16_12_neon(int16_t *coeffs, int col_limit);
 void ff_hevc_idct_32x32_8_neon(int16_t *coeffs, int col_limit);
 void ff_hevc_idct_32x32_10_neon(int16_t *coeffs, int col_limit);
+void ff_hevc_idct_32x32_12_neon(int16_t *coeffs, int col_limit);
 void ff_hevc_idct_4x4_dc_8_neon(int16_t *coeffs);
 void ff_hevc_idct_8x8_dc_8_neon(int16_t *coeffs);
 void ff_hevc_idct_16x16_dc_8_neon(int16_t *coeffs);
@@ -212,6 +217,8 @@ static void hevc_dequant_12_neon(int16_t *coeffs, int16_t log2_size)
         member[8][0][1] =                                        \
         member[9][0][1] = ff_hevc_put_hevc_##fn##_h32_8_neon;
 
+void ff_hevc_inter_init_high_neon(HEVCDSPContext *c, int bit_depth);
+
 av_cold void ff_hevc_dsp_init_aarch64(HEVCDSPContext *c, const int bit_depth)
 {
     int cpu_flags = av_get_cpu_flags();
@@ -321,6 +328,7 @@ av_cold void ff_hevc_dsp_init_aarch64(HEVCDSPContext *c, const int bit_depth)
 
     }
     if (bit_depth == 10) {
+        ff_hevc_inter_init_high_neon(c, 10);
         c->hevc_h_loop_filter_luma     = ff_hevc_h_loop_filter_luma_10_neon;
         c->hevc_v_loop_filter_luma     = ff_hevc_v_loop_filter_luma_10_neon;
         c->hevc_h_loop_filter_chroma   = ff_hevc_h_loop_filter_chroma_10_neon;
@@ -353,6 +361,11 @@ av_cold void ff_hevc_dsp_init_aarch64(HEVCDSPContext *c, const int bit_depth)
         c->add_residual[1]             = ff_hevc_add_residual_8x8_12_neon;
         c->add_residual[2]             = ff_hevc_add_residual_16x16_12_neon;
         c->add_residual[3]             = ff_hevc_add_residual_32x32_12_neon;
+        ff_hevc_inter_init_high_neon(c, 12);
+        c->idct[0]                     = ff_hevc_idct_4x4_12_neon;
+        c->idct[1]                     = ff_hevc_idct_8x8_12_neon;
+        c->idct[2]                     = ff_hevc_idct_16x16_12_neon;
+        c->idct[3]                     = ff_hevc_idct_32x32_12_neon;
         c->idct_dc[0]                  = ff_hevc_idct_4x4_dc_12_neon;
         c->idct_dc[1]                  = ff_hevc_idct_8x8_dc_12_neon;
         c->idct_dc[2]                  = ff_hevc_idct_16x16_dc_12_neon;

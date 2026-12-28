@@ -13,8 +13,8 @@ cmp -s $P/licences.md licences/README.md || { cp $P/licences.md licences/README.
 	echo "Alpine's packages are not those of the last release: look at licences/, commit it and make the release again"; exit 1; }
 git archive HEAD | tar -x -C $R; cp -r $R/licences $D/; sed '/^<img /,/^Films shown/d' $R/README.md | cat -s > $D/README.md   # without the pictures, which are not in the zip
 
-# sources.py takes a while: again only with another list of packages, or another commit or version of what we changed
-cat $R/licences/README.md $R/build/{sources,downloads}.sh > $P/list; S=out/sources
+# sources.py takes a while: again only with another list of packages, or another version of what is fetched
+cat $R/licences/README.md $R/build/{release/sources.py,downloads.sh} > $P/list; S=out/sources
 cmp -s $P/list $S/list || { rm -rf $S; python3 build/release/sources.py ${packages[@]} $S; cp $P/list $S/list; }
 cp -al $S $P/$N-source/upstream; rm $P/$N-source/upstream/list
 

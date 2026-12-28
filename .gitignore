@@ -1,6 +1,5 @@
 # what the build makes
 /out/
-/projects/ffmpeg/
 /nx2-stremio.nro
 /nx2-stremio.img
 __pycache__/

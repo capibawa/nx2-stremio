@@ -23,3 +23,6 @@ OBJS-$(CONFIG_HEVCPARSE) += \
 
 OBJS-$(CONFIG_HEVC_SEI) +=  \
     hevc/sei.o              \
+
+# Changed in December 2026 to run Stremio on the Switch 2: pictures of 10 bits have no other fast code for this.
+$(SUBDIR)hevc/pred.o: CFLAGS += -ftree-vectorize
