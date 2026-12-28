@@ -15,5 +15,5 @@ $S/configure --prefix=$O --enable-cross-compile --arch=aarch64 --enable-pic "${t
 	--disable-programs --disable-debug --disable-doc --disable-autodetect --disable-everything --disable-network \
 	--disable-avdevice --disable-avfilter --disable-avformat --disable-swscale --disable-swresample --enable-pthreads --enable-libdav1d \
 	--enable-decoder=h264,hevc,mpeg4,vp8,vp9,libdav1d --enable-parser=av1 --enable-bsf=vp9_superframe_split || { tail -40 ffbuild/config.log; exit 1; }
-make -j$(nproc) install REVISION=$(cat $S/RELEASE)   # else the version is asked of git
+make -j$(nproc) install-libs install-headers REVISION=$(cat $S/RELEASE)   # else the version is asked of git
 ls -la $O/lib

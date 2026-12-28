@@ -1,12 +1,12 @@
 # Projects
 
-These projects come from others and are maintained here, with changes to run Stremio on the Switch 2. All changes have been made since December 2026.
+These projects come from others and are maintained here, with changes to run Stremio on the Switch 2 and only the files that the port uses. All changes have been made since December 2026.
 
 | Folder | From | Version | Licence |
 | --- | --- | --- | --- |
-| `chromium-nx` | [shodowlo/chromium-nx](https://github.com/shodowlo/chromium-nx), only the files that the port uses | b76cc0a | GPL-2.0, except for `gxhost.h` and `gxhost.c` (GPL-2.0-or-later) |
+| `chromium-nx` | [shodowlo/chromium-nx](https://github.com/shodowlo/chromium-nx) | b76cc0a | GPL-2.0, except for `gxhost.h` and `gxhost.c` (GPL-2.0-or-later) |
 | `android_translation_layer` | [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer) | 2db8158 | GPL-3.0, except for Project Nayuki's QR code generator (MIT) and the files from the Android Open Source Project (Apache-2.0) |
 | `art_standalone` | [art_standalone](https://gitlab.com/android_translation_layer/art_standalone) | a1edfc40 | Apache-2.0, except for `libcore/ojluni` (GPL-2.0 with Classpath exception) and `external/wolfssljni` (GPL-2.0-or-later) |
 | `ffmpeg` | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | 9.1 | LGPL-2.1-or-later |
 
-Each project was added unchanged first, in the commit `chore: add NAME VERSION`. To see the changes since, run `git diff COMMIT HEAD -- projects/NAME` with that commit.
+Each project was added unchanged first, in the commit `chore: add NAME VERSION`. To see the changes since, run `git diff --diff-filter=d COMMIT HEAD -- projects/NAME` with that commit. Without `--diff-filter=d`, it also shows the files that were removed.

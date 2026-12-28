@@ -6,7 +6,7 @@ F="-std=gnu++17 -fno-rtti -O2 -fPIC -fstrict-aliasing -fvisibility=protected -w 
  -DART_DEFAULT_GC_TYPE_IS_CMS -DIMT_SIZE=64 -DART_FRAME_SIZE_LIMIT=1736 -DART_DEFAULT_COMPACT_DEX_LEVEL=none -DART_BASE_ADDRESS=0x60000000 -DART_BASE_ADDRESS_MIN_DELTA=-0x1000000 -DART_BASE_ADDRESS_MAX_DELTA=0x1000000
  -DART_DEFAULT_INSTRUCTION_SET_FEATURES=default -DART_ENABLE_CODEGEN_arm64 -DVIXL_INCLUDE_TARGET_A64 -DVIXL_CODE_BUFFER_MALLOC"
 for a in arm arm64 x86 x86_64; do F="$F -DART_STACK_OVERFLOW_GAP_$a=8192"; done; for a in mips mips64; do F="$F -DART_STACK_OVERFLOW_GAP_$a=16384"; done
-for i in art art/libelffile art/libartbase art/libdexfile art/libartpalette/include art/libprofile art/cmdline art/disassembler art/runtime art/compiler art/dex2oat art/dex2oat/include art/dexlayout art/tools/cpp-define-generator art/sigchainlib libbase/include libnativehelper/include libnativehelper/include/nativehelper libnativehelper/include_jni libnativehelper/platform_include libnativehelper/header_only_include libziparchive/include system/core/include system/core/liblog/include system/core/libcutils/include external; do [ -d $i ] && F="$F -I$R/$i"; done
+for i in art art/lib{elffile,artbase,dexfile,artpalette/include,profile} art/{cmdline,disassembler,runtime,compiler,dex2oat,dex2oat/include,dexlayout,tools/cpp-define-generator} libbase/include libnativehelper/include{,/nativehelper}; do F="$F -I$R/$i"; done
 F="$F -I$O/gen -isystem $V"
 for w in "$@"; do case $w in
  dex2oat) operators() { for h in "${@:2}"; do python3 art/tools/generate_operator_out.py $1 $1/$h > $O/gen/$(basename $h).cc; done; }
