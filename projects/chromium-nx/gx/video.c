@@ -13,7 +13,6 @@
 #include <string.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/dovi_meta.h>
-#include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
 #include <malloc.h>
 #include "gx.h"
@@ -52,8 +51,7 @@ struct decoder {
 	AVFrame *waiting[MAX_WAITING];         /* decoded, not asked for yet */
 	int head, count;
 	AVFrame *current;                      /* the one last handed out */
-	AVFrame *plain;                        /* it, out of the hardware's memory */
-	int hardware, drained;
+	int drained;
 	long pictures;
 	struct gx_colours said, colours;       /* gx_video_describe(); of the picture last handed out */
 	int turned;                            /* in quarters */
@@ -160,22 +158,17 @@ static int open_ffmpeg(struct decoder *d)
 	/* On the processor, a picture of 1080p took 26 to 30 ms on one core
 	 * while the app ran beside it: a 30 frames a second video
 	 * fell behind. Pictures decoded on several at once (a few pictures'
-	 * delay, which the queue of waiting pictures takes up). Not with the
-	 * hardware (the Switch 1's): it needs none, they are four threads of
-	 * the 96 the process has, and its pictures went wrong with them (a
-	 * crash in av_buffer_ref()). */
-	if (!d->hardware && d->codec->id != AV_CODEC_ID_MPEG4) {   /* DivX's packed B-frames do not go with them */
+	 * delay, which the queue of waiting pictures takes up). */
+	if (d->codec->id != AV_CODEC_ID_MPEG4) {   /* DivX's packed B-frames do not go with them */
 		d->ctx->thread_count = FFMPEG_THREADS;
 		d->ctx->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
 		d->ctx->thread_type = FF_THREAD_FRAME;
 	}
-	d->plain = av_frame_alloc();
-	if (!d->plain || avcodec_open2(d->ctx, d->codec, NULL) < 0) {
+	if (avcodec_open2(d->ctx, d->codec, NULL) < 0) {
 		host_log("gx: video: the host's %s decoder does not open\n", d->codec->name);
 		return -1;
 	}
-	host_log("gx: video: %s is decoded by the host%s\n", d->codec->name,
-		 d->hardware ? ", in hardware" : " on the processor");
+	host_log("gx: video: %s is decoded by the host on the processor\n", d->codec->name);
 	return 0;
 }
 
@@ -248,7 +241,7 @@ static int decode(struct decoder *d, const AVPacket *packet)
 	decode_ns += took;
 	if (took > slowest_decode_ns)
 		slowest_decode_ns = took;
-	if (!d->hardware && (int64_t)d->ctx->width * d->ctx->height > 1920 * 1088)
+	if ((int64_t)d->ctx->width * d->ctx->height > 1920 * 1088)
 		__atomic_store_n(&large_at, start, __ATOMIC_RELAXED);
 	if (ret < 0)
 		complain(ret == AVERROR(EAGAIN) ? "the decoder takes no more packets" : "a packet was refused", ret);
@@ -326,7 +319,6 @@ static void free_decoder(struct decoder *d)
 	AVCodecContext *ctx = d->ctx;
 
 	forget_pictures(d);
-	av_frame_free(&d->plain);
 	avcodec_free_context(&ctx);
 	host_lock_acquire(lock);
 	d->ctx = NULL;
@@ -372,11 +364,8 @@ static void work(void *arg)
 	host_thread_exit();
 }
 
-/* Not with the hardware, which is quick and has a delay of its own. */
 static int start_work(struct decoder *d)
 {
-	if (d->hardware)
-		return 0;
 	d->thread = WORKING;
 	if (!host_thread_start(work, d))
 		return 0;
@@ -664,23 +653,6 @@ long gx_video_receive(long handle, struct gx_video_frame *out)
 	return 1;
 }
 
-/* The picture last received, where the processor can read it. */
-static const AVFrame *plain_picture(struct decoder *d)
-{
-	int ret;
-
-	if (!d || !d->current || !d->current->hw_frames_ctx)
-		return d ? d->current : NULL;
-	/* Out of the decoder's memory first. */
-	av_frame_unref(d->plain);
-	ret = av_hwframe_transfer_data(d->plain, d->current, 0);
-	if (ret < 0) {
-		complain("a picture could not be taken out of the decoder", ret);
-		return NULL;
-	}
-	return d->plain;
-}
-
 static void count_copy(uint64_t start)
 {
 	uint64_t took = host_now_ns() - start;
@@ -706,9 +678,9 @@ static int decoded_picture(struct decoder *d, struct gx_picture *out, int *bits)
 		return 0;
 	}
 #endif
-	frame = plain_picture(d);
-	if (!frame)
+	if (!d || !d->current)
 		return -1;
+	frame = d->current;
 	kind = av_pix_fmt_desc_get(frame->format);
 	if (kind->nb_components < 3 || kind->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_HWACCEL)) {
 		complain("a picture is of a kind that is not handled", AVERROR(ENOSYS));

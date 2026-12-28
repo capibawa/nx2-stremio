@@ -8,8 +8,7 @@
 #define THREAD_STACK (2UL << 20)
 
 /* The cores our threads may run on: those the system gives the program
- * (svcGetInfo), which on the Switch 1 are three and on the Switch 2 more;
- * three had been written in, which left the Switch 2's others idle. */
+ * (svcGetInfo). */
 u64 nx_cores = 0x7;
 int nx_core_list[64] = { 0, 1, 2 }, nx_core_count = 3;
 

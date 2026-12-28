@@ -80,7 +80,6 @@ static int set_page(size_t p, uint32_t src, uint8_t flags)
 static uint8_t *pool, *pool_used;
 size_t nx_pool_pages, nx_pool_free;
 static size_t pool_hint;
-static Handle self;
 
 /*
  * The code mapping syscalls. On the Switch 2, homebrew runs in a game's
@@ -116,131 +115,10 @@ static Result ro_call3(u32 cmd, u64 a, u64 b, u64 c)
 	return serviceDispatchIn(&ro, cmd, in, .in_send_pid = true);
 }
 
-/*
- * Where the arena goes. The address space of the process is 512 GB with a
- * Homebrew Loader that asks for 39 bits (64 GB otherwise), but the kernel puts
- * the regions it keeps for the heap, the stacks and its aliases anywhere in
- * it, and things are mapped here and there: no single free run is sure to be
- * large enough for a program like this. So the arena is a window of the
- * address space, the one with the most free addresses in it, and what is not
- * free in the window is reported to the core as holes.
- */
-#define MAX_SPANS 64
+/* The arena is a window of the process's addresses over two regions that are
+ * apart: one for data, one for programs and libraries (see "the Switch 2's guest
+ * memory" below). What is between them is a hole in it, which gx is told of. */
 #define SPAN_MARGIN (16UL << 20)   /* left free around what others mapped */
-#define SPAN_MIN (256UL << 20)
-
-static struct span {
-	u64 start, end;
-} spans[MAX_SPANS];                /* the free runs of the window, in order */
-static int span_count;
-static u64 window_start, window_end;
-
-/* Lists the free runs of the address space where code memory may go. */
-static __attribute__((unused)) void find_spans(void)
-{
-	enum { ALIAS, HEAP, STACK, ASLR, REGIONS };
-	static const InfoType types[REGIONS][2] = {
-		{ InfoType_AliasRegionAddress, InfoType_AliasRegionSize },
-		{ InfoType_HeapRegionAddress, InfoType_HeapRegionSize },
-		{ InfoType_StackRegionAddress, InfoType_StackRegionSize },
-		{ InfoType_AslrRegionAddress, InfoType_AslrRegionSize },
-	};
-	u64 start[REGIONS] = { 0 }, len[REGIONS] = { 0 };
-	u64 addr, end;
-
-	for (int i = 0; i < REGIONS; i++) {
-		svcGetInfo(&start[i], types[i][0], CUR_PROCESS_HANDLE, 0);
-		svcGetInfo(&len[i], types[i][1], CUR_PROCESS_HANDLE, 0);
-	}
-	addr = start[ASLR];
-	end = start[ASLR] + len[ASLR];
-	while (addr < end) {
-		MemoryInfo info;
-		u32 page_info;
-		u64 from, to;
-
-		if (R_FAILED(svcQueryMemory(&info, &page_info, addr)) || !info.size)
-			break;
-		from = addr;
-		to = info.addr + info.size < end ? info.addr + info.size : end;
-		addr = info.addr + info.size;
-		if (info.type != MemType_Unmapped)
-			continue;
-		/* The free block, cut at each region it runs into. */
-		while (from < to) {
-			u64 stop = to, next = to, lo, hi;
-
-			for (int i = 0; i < ASLR; i++) {
-				if (from >= start[i] && from < start[i] + len[i]) {
-					stop = from;              /* inside one: skip it */
-					next = start[i] + len[i];
-				} else if (start[i] > from && start[i] < stop) {
-					stop = start[i];
-					next = start[i] + len[i];
-				}
-			}
-			lo = (from + SPAN_MARGIN + 0x1fffff) & ~0x1fffffUL;
-			hi = stop > SPAN_MARGIN ? (stop - SPAN_MARGIN) & ~0x1fffffUL : 0;
-			if (hi > lo && hi - lo >= SPAN_MIN && span_count < MAX_SPANS) {
-				spans[span_count].start = lo;
-				spans[span_count].end = hi;
-				span_count++;
-			}
-			from = next > from ? next : to;
-		}
-	}
-}
-
-/* Keeps the window of at most len bytes with the most free addresses. */
-static __attribute__((unused)) void choose_window(u64 len)
-{
-	u64 best = 0, best_start = 0, total = 0;
-	int kept = 0;
-
-	for (int i = 0; i < span_count; i++) {
-		u64 free_bytes = 0;
-
-		for (int k = i; k < span_count && spans[k].start < spans[i].start + len; k++)
-			free_bytes += (spans[k].end < spans[i].start + len ? spans[k].end
-									   : spans[i].start + len) -
-				      spans[k].start;
-		if (free_bytes > best) {
-			best = free_bytes;
-			best_start = spans[i].start;
-		}
-	}
-	window_start = best_start;
-	window_end = best_start;
-	for (int i = 0; i < span_count; i++) {
-		if (spans[i].start < best_start || spans[i].start >= best_start + len)
-			continue;
-		spans[kept] = spans[i];
-		if (spans[kept].end > best_start + len)
-			spans[kept].end = best_start + len;
-		window_end = spans[kept].end;
-		total += spans[kept].end - spans[kept].start;
-		kept++;
-	}
-	span_count = kept;
-	host_log("gx: %lu GB of addresses free in %d runs, between %#lx and %#lx\n",
-		 (unsigned long)(total >> 30), span_count, (unsigned long)window_start,
-		 (unsigned long)window_end);
-	/* Each: a guest wants some large ones in one piece (the heaps of
-	 * V8, which Node.js runs on, are gigabytes, aligned). */
-	for (int i = 0; i < span_count; i++)
-		host_log("gx:   run %d: %#lx, %lu MB\n", i, (unsigned long)spans[i].start,
-			 (unsigned long)((spans[i].end - spans[i].start) >> 20));
-}
-
-/* The holes are what lies between the free runs of the window. */
-int host_reserved_hole(int index, void **addr, size_t *len)
-{
-	if (index + 1 >= span_count)
-		return 0;
-	*addr = (void *)spans[index].end;
-	*len = spans[index + 1].start - spans[index].end;
-	return 1;
-}
 
 static size_t page_of(void *addr) { return ((uint8_t *)addr - arena) / GX_PAGE; }
 
@@ -724,9 +602,20 @@ void nx_images_reserve(void)
 	virtmemUnlock();
 }
 
+int host_reserved_hole(int index, void **addr, size_t *len)
+{
+	u64 from = image_lo < alias_lo ? image_hi : alias_hi, to = image_lo < alias_lo ? alias_lo : image_lo;
+
+	if (index)
+		return 0;
+	*addr = (void *)from;
+	*len = to - from;
+	return 1;
+}
+
 void *host_reserve(size_t *len)
 {
-	u64 alias = 0, alias_size = 0, run, total, size;
+	u64 alias = 0, alias_size = 0, run, total, size, start, end;
 
 	if (ro_open())
 		return NULL;
@@ -743,22 +632,18 @@ void *host_reserve(size_t *len)
 			 (unsigned long)(run >> 20));
 		return NULL;
 	}
-	/* The window: both, and what is between them is a hole. */
-	span_count = 2;
-	spans[image_lo < alias_lo ? 0 : 1] = (struct span){ image_lo, image_hi };
-	spans[image_lo < alias_lo ? 1 : 0] = (struct span){ alias_lo, alias_hi };
-	window_start = spans[0].start;
-	window_end = spans[1].end;
-	if (window_end - window_start > *len) {
+	start = image_lo < alias_lo ? image_lo : alias_lo;
+	end = image_lo < alias_lo ? alias_hi : image_hi;
+	if (end - start > *len) {
 		host_log("gx: the stack and alias regions are %lu GB apart, more than the arena's %lu GB\n",
-			 (unsigned long)((window_end - window_start) >> 30), (unsigned long)(*len >> 30));
+			 (unsigned long)((end - start) >> 30), (unsigned long)(*len >> 30));
 		return NULL;
 	}
 	virtmemLock();
 	virtmemAddReservation((void *)alias_lo, alias_hi - alias_lo);
 	virtmemUnlock();
-	arena = (uint8_t *)window_start;
-	*len = window_end - window_start;
+	arena = (uint8_t *)start;
+	*len = end - start;
 	leaves = calloc(*len / GX_PAGE / LEAF_PAGES + 1, sizeof(*leaves));
 
 	/* The pool behind the images. */
@@ -774,7 +659,6 @@ void *host_reserve(size_t *len)
 	pool_used = calloc(nx_pool_pages, 1);
 	if (!pool_used)
 		return NULL;
-	self = envGetOwnProcessHandle();
 	{
 		extern char *fake_heap_start, *fake_heap_end;
 		u64 total = 0, used = 0;
