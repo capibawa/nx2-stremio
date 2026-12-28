@@ -5119,10 +5119,10 @@ index 7aa5fe4..d8253e9 100644
  {
  	return getpriority(PRIO_PROCESS, tid);
 diff --git a/src/api-impl-jni/text/android_text_Layout.c b/src/api-impl-jni/text/android_text_Layout.c
-index 98e33a9..d7a7148 100644
+index 98e33a9..7505876 100644
 --- a/src/api-impl-jni/text/android_text_Layout.c
 +++ b/src/api-impl-jni/text/android_text_Layout.c
-@@ -6,225 +6,303 @@
+@@ -6,225 +6,320 @@
  #include "../generated_headers/android_text_Layout.h"
  #include "../graphics/AndroidPaint.h"
  
@@ -5408,19 +5408,25 @@ index 98e33a9..d7a7148 100644
  }
  
 -JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1ellipsize(JNIEnv *env, jobject object, jlong layout, jint ellipsize_mode, jfloat ellipsize_width)
-+/* The dots stand for the first letter that is left out, so they are on the side to which it is read, as on Android.
-+ * Pango takes the direction of all that is left out: a full stop at the end puts them at the wrong end of an English line in Arabic. */
-+static const char *direction_mark(PangoLayoutLine *line, const char *left_out)
++/* The dots stand for the first letter that is left out, so they are read to its side, as on Android: they get its level in the
++ * whole paragraph. On their own they would have the direction of the line. */
++static void append_dots(GString *shown, PangoLayoutLine *line, const char *text)
  {
 -	PangoLayout *pango_layout = _PTR(layout);
 -	pango_layout_set_ellipsize(pango_layout, (PangoEllipsizeMode)ellipsize_mode);
 -	pango_layout_set_width(pango_layout, ellipsize_width * PANGO_SCALE);
-+	if (*left_out == '\n') /* that is read as its paragraph is */
-+		return "";
-+	PangoDirection direction = pango_find_base_dir(left_out, -1);
-+	if (direction == PANGO_DIRECTION_NEUTRAL || direction == pango_layout_line_get_resolved_direction(line))
-+		return "";
-+	return direction == PANGO_DIRECTION_RTL ? "\u200F" : "\u200E";
++	const char *left_out = text + shown->len;
++	if (*left_out != '\n') { /* that is read as its paragraph is */
++		for (const char *next; (next = strchr(text, '\n')) && next < left_out;)
++			text = next + 1;
++		PangoDirection direction = pango_layout_line_get_resolved_direction(line);
++		guint8 *levels = pango_log2vis_get_embedding_levels(text, strcspn(text, "\n"), &direction);
++		int level = levels[g_utf8_pointer_to_offset(text, left_out)];
++		g_free(levels);
++		for (int i = direction == PANGO_DIRECTION_RTL; i < level; i++)
++			g_string_append(shown, i % 2 ? "\u202D" : "\u202E\u200F"); /* odd levels are read from right to left; the mark is for signs before a number */
++	}
++	g_string_append(shown, "\u2026");
  }
  
 -JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1ellipsis_1count(JNIEnv *env, jobject object, jlong layout, jint line)
@@ -5431,34 +5437,45 @@ index 98e33a9..d7a7148 100644
 -	return pango_layout_is_ellipsized(pango_layout);
 +	pango_layout_set_ellipsize(pango_layout, (PangoEllipsizeMode)ellipsize_mode);
 +	pango_layout_set_height(pango_layout, -max_lines);
-+	const char *text = pango_layout_get_text(pango_layout);
-+	const char *mark = "";
-+	int end = -1;
-+	/* Pango counts the lines of each paragraph, Android those of the text */
-+	bool more_lines = pango_layout_get_line_count(pango_layout) > max_lines;
-+	if (more_lines) {
-+		PangoLayoutLine *line = pango_layout_get_line_readonly(pango_layout, max_lines - 1);
-+		end = pango_layout_line_get_start_index(line) + pango_layout_line_get_length(line);
-+		mark = direction_mark(line, text + end);
-+	} else if (!pango_layout_is_ellipsized(pango_layout)) {
++	if (pango_layout_get_line_count(pango_layout) <= max_lines && !pango_layout_is_ellipsized(pango_layout))
 +		return FALSE;
-+	} else if (ellipsize_mode == PANGO_ELLIPSIZE_END) {
-+		PangoLayoutLine *line = pango_layout_get_line_readonly(pango_layout, pango_layout_get_line_count(pango_layout) - 1);
-+		for (GSList *l = line->runs; l; l = l->next) {
-+			PangoItem *item = ((PangoLayoutRun *)l->data)->item;
-+			if (item->analysis.flags & PANGO_ANALYSIS_FLAG_IS_ELLIPSIS) {
-+				end = item->offset;
-+				mark = direction_mark(line, text + end);
++
++	/*
++	 * Pango counts the lines of each paragraph, Android those of the text. And Pango's own dots take no line height,
++	 * so the last line would sink by a pixel. Hence the dots become part of the text, which is cut again if they don't fit.
++	 */
++	char *text = g_strdup(pango_layout_get_text(pango_layout));
++	int length = strlen(text), end = length, last;
++	do {
++		last = end;
++		int lines = pango_layout_get_line_count(pango_layout);
++		PangoLayoutLine *line = pango_layout_get_line_readonly(pango_layout, MIN(lines, max_lines) - 1);
++		if (lines > max_lines) {
++			if (end == length) {
++				end = pango_layout_line_get_start_index(line) + pango_layout_line_get_length(line);
++			} else {
++				const PangoLogAttr *shown = pango_layout_get_log_attrs_readonly(pango_layout, NULL);
++				do
++					end = g_utf8_prev_char(text + end) - text;
++				while (!shown[g_utf8_pointer_to_offset(text, text + end)].is_cursor_position);
++			}
++			while (end > 0 && g_ascii_isspace(text[end - 1]))
++				end--;
++		} else if (ellipsize_mode == PANGO_ELLIPSIZE_END) {
++			for (GSList *l = line->runs; l; l = l->next) {
++				PangoItem *item = ((PangoLayoutRun *)l->data)->item;
++				if (item->analysis.flags & PANGO_ANALYSIS_FLAG_IS_ELLIPSIS)
++					end = item->offset;
 +			}
 +		}
-+	}
-+	if (more_lines || *mark) {
-+		char *shown = g_strndup(text, end);
-+		char *shortened = g_strconcat(more_lines ? g_strchomp(shown) : shown, "\u2026", mark, NULL);
-+		pango_layout_set_text(pango_layout, shortened, -1);
-+		g_free(shortened);
-+		g_free(shown);
-+	}
++		if (end < last) {
++			GString *shown = g_string_new_len(text, end);
++			append_dots(shown, line, text);
++			pango_layout_set_text(pango_layout, shown->str, shown->len);
++			g_string_free(shown, TRUE);
++		}
++	} while (end < last);
++	g_free(text);
 +	return TRUE;
  }
  
@@ -5472,8 +5489,11 @@ index 98e33a9..d7a7148 100644
 +	float y = baseline - (float)pango_layout_get_baseline(pango_layout) / PANGO_SCALE;
  
 -	gtk_snapshot_append_layout(snapshot, pango_layout, &android_paint->color);
--}
--
++	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, y));
++	android_paint_draw_layout(android_paint, snapshot, pango_layout, &android_paint->color);
++	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, -y));
+ }
+ 
 -JNIEXPORT void JNICALL Java_android_text_Layout_native_1draw_1custom_1canvas(JNIEnv *env, jobject object, jlong layout, jobject canvas, jobject paint)
 -{
 -	PangoLayout *pango_layout = PANGO_LAYOUT(_PTR(layout));
@@ -5493,11 +5513,8 @@ index 98e33a9..d7a7148 100644
 -	} while (pango_layout_iter_next_line(pango_iter));
 -
 -	pango_layout_iter_free(pango_iter);
-+	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, y));
-+	android_paint_draw_layout(android_paint, snapshot, pango_layout, &android_paint->color);
-+	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, -y));
- }
- 
+-}
+-
 -JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1for_1offset(JNIEnv *env, jclass class, jlong layout, jint offset)
 +JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1for_1offset(JNIEnv *env, jclass clazz, jlong layout, jint offset)
  {
@@ -5547,7 +5564,7 @@ index 98e33a9..d7a7148 100644
  {
  	PangoLayout *pango_layout = _PTR(layout);
  	int width;
-@@ -232,8 +310,7 @@ JNIEXPORT jfloat JNICALL Java_android_text_Layout_native_1get_1desired_1width(JN
+@@ -232,8 +327,7 @@ JNIEXPORT jfloat JNICALL Java_android_text_Layout_native_1get_1desired_1width(JN
  	return (jfloat)width / PANGO_SCALE;
  }
  
@@ -18762,7 +18779,7 @@ index 0000000..d7feb78
 +	}
 +}
 diff --git a/src/api-impl/android/text/Layout.java b/src/api-impl/android/text/Layout.java
-index ccc543a..ac2a693 100644
+index ccc543a..a87b2dd 100644
 --- a/src/api-impl/android/text/Layout.java
 +++ b/src/api-impl/android/text/Layout.java
 @@ -4,6 +4,9 @@ import android.atl.GskCanvas;
@@ -18775,7 +18792,7 @@ index ccc543a..ac2a693 100644
  import android.text.style.ReplacementSpan;
  
  public class Layout {
-@@ -16,66 +19,256 @@ public class Layout {
+@@ -16,66 +19,259 @@ public class Layout {
  		ALIGN_RIGHT,
  	}
  
@@ -18892,7 +18909,10 @@ index ccc543a..ac2a693 100644
 +	private Paint.FontMetricsInt metricsOfLine(Spanned spanned, int line, int top) {
 +		Paint.FontMetricsInt metrics = paint.getFontMetricsInt();
 +		int start = native_get_line_start(layout, line);
-+		int end = native_get_line_end(layout, line);
++		// as on Android, a cut line is the rest of its paragraph
++		int end = isEllipsized(line) ? TextUtils.indexOf(text, '\n', start) : native_get_line_end(layout, line);
++		if (end < 0)
++			end = text.length();
 +		int next;
 +		boolean first = true;
 +		for (int i = start; i < end; i = next) {
@@ -19062,7 +19082,7 @@ index ccc543a..ac2a693 100644
  	}
  
  	public void draw(Canvas canvas, Path selectionHighlight, Paint paint, int selectionOffset) {
-@@ -83,65 +276,62 @@ public class Layout {
+@@ -83,65 +279,62 @@ public class Layout {
  	}
  
  	public int getParagraphDirection(int line) {
@@ -19151,7 +19171,7 @@ index ccc543a..ac2a693 100644
  		return native_get_primary_horizontal(layout, offset);
  	}
  
-@@ -149,143 +339,125 @@ public class Layout {
+@@ -149,143 +342,125 @@ public class Layout {
  		return native_get_line_for_offset(layout, offset);
  	}
  
