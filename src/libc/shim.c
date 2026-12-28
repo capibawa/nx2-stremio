@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
@@ -63,6 +64,26 @@ char* bionic_getenv(const char* name) {
   if (home && home != own_home) return home;
   if (!real) real = dlsym(dlopen("libc_bio.so.0", RTLD_NOW), "bionic_getenv");
   return real(name);
+}
+/* musl frees the list of variables when it grows, and a text when another takes its place, also under a thread that reads them: Stremio's
+ * core asks for TMPDIR while the app sets a few. So what was in use stays where it is. */
+extern char** environ;
+int setenv(const char* name, const char* value, int overwrite) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  size_t length = name ? strlen(name) : 0, n = 0; char *text, **list, **longer; int result = 0;
+  if (!length || strchr(name, '=')) { errno = EINVAL; return -1; }
+  pthread_mutex_lock(&lock);
+  for (list = environ; list && list[n] && (strncmp(list[n], name, length) || list[n][length] != '='); n++);
+  if (!list || !list[n]) {
+    longer = malloc((n + 2) * sizeof *longer);
+    if (!longer || asprintf(&text, "%s=%s", name, value) < 0) { free(longer); result = -1; }
+    else { if (n) memcpy(longer, list, n * sizeof *longer); longer[n] = text; longer[n + 1] = 0; __atomic_store_n(&environ, longer, __ATOMIC_RELEASE); }
+  } else if (overwrite) {
+    if (asprintf(&text, "%s=%s", name, value) < 0) result = -1;
+    else __atomic_store_n(&list[n], text, __ATOMIC_RELEASE);
+  }
+  pthread_mutex_unlock(&lock);
+  return result;
 }
 /* The flags and errors of name look-ups have other numbers on Android, which
  * libc_bio passes on as they are: Node ends the program at an error it does not
