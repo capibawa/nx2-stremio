@@ -102,14 +102,8 @@ libandroid_so = shared_library('android', [
                                           	'-D_LARGEFILE64_SOURCE',
                                           ])
 
-wayland_protos_dep = dependency('wayland-protocols', version: '>=1.12')
-
-# wayland protocols for osk
-subdir('protocol')
-
 libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	'src/api-impl-jni/android_content_res_AssetManager.c',
-                                                                  	'src/api-impl-jni/android_opengl_GLES20.c',
                                                                   	'src/api-impl-jni/android_os_Environment.c',
                                                                   	'src/api-impl-jni/android_os_MessageQueue.c',
                                                                   	'src/api-impl-jni/android_os_SystemClock.c',
@@ -117,10 +111,8 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	'src/api-impl-jni/android_view_Window.c',
                                                                   	'src/api-impl-jni/app/android_app_Activity.c',
                                                                   	'src/api-impl-jni/app/android_app_Dialog.c',
-                                                                        'src/api-impl-jni/android_inputmethodservice_InputMethodService.c',
                                                                   	'src/api-impl-jni/AssetInputStream.c',
                                                                   	'src/api-impl-jni/audio/android_media_AudioTrack.c',
-                                                                  	'src/api-impl-jni/com_google_android_gles_jni_GLImpl.c',
                                                                   	'src/api-impl-jni/content/android_content_ClipboardManager.c',
                                                                   	'src/api-impl-jni/content/android_content_ContentResolver.c',
                                                                   	'src/api-impl-jni/content/android_content_Context.c',
@@ -128,8 +120,6 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	'src/api-impl-jni/database/android_database_SQLiteCommon.c',
                                                                   	'src/api-impl-jni/database/android_database_SQLiteConnection.c',
                                                                   	'src/api-impl-jni/database/android_database_SQLiteGlobal.c',
-                                                                  	'src/api-impl-jni/egl/com_google_android_gles_jni_EGLImpl.c',
-                                                                  	'src/api-impl-jni/graphics/NinePatchPaintable.c',
                                                                   	'src/api-impl-jni/graphics/NinePatchPaintable.c',
                                                                   	'src/api-impl-jni/graphics/android_atl_GskCanvas.c',
                                                                   	'src/api-impl-jni/graphics/android_graphics_Bitmap.c',
@@ -170,18 +160,16 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	'src/api-impl-jni/widgets/android_widget_Spinner.c',
                                                                   	'src/api-impl-jni/widgets/android_widget_SeekBar.c',
                                                                   	'src/api-impl-jni/widgets/android_widget_TextView.c',
-                                                                        wl_proto_headers,
-                                                                        wl_proto_sources,
                                                                   ] + marshal_files,
                                                                   include_directories: shared_includes_dir,
                                                                   install: true,
                                                                   install_dir : get_option('libdir') / 'java/dex/android_translation_layer/natives',
                                                                   install_rpath: '$ORIGIN/:' + get_option('prefix') / get_option('libdir') / 'art',
                                                                   dependencies: [
-                                                                  	dependency('gtk4', version: '>=4.14'), dependency('gl'), dependency('egl'), dependency('wayland-client'), dependency('jni'),
-                                                                  	dependency('sqlite3'), dependency('libavcodec', version: '>=59'), dependency('libdrm'),
-                                                                  	dependency('libswscale'), dependency('fontconfig'), dependency('pangoft2'), dependency('libwebp'), dependency('libjpeg'),
-                                                                        libart_dep, wayland_protos_dep, upcalls_header
+                                                                  	dependency('gtk4', version: '>=4.14'), dependency('jni'),
+                                                                  	dependency('sqlite3'),
+                                                                  	dependency('fontconfig'), dependency('pangoft2'), dependency('libwebp'), dependency('libjpeg'),
+                                                                        libart_dep, upcalls_header
                                                                   ],
                                                                   link_with: [ libandroid_so, gxhost ],
                                                                   c_args: [

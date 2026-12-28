@@ -39,3 +39,4 @@ android/view/accessibility/AccessibilityNodeInfo$RangeInfo.obtain(IFFF)Landroid/
 android/widget/EdgeEffect.draw(Landroid/graphics/Canvas;)Z
 android/app/Notification$Action$Builder.setContextual(Z)Landroid/app/Notification$Action$Builder;
 android/app/Notification$Action$Builder.setStyleHint(I)Landroid/app/Notification$Action$Builder;
+android/inputmethodservice/InputMethodService.onUpdateExtractedText(ILandroid/view/inputmethod/ExtractedText;)V

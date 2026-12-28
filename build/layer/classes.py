@@ -54,7 +54,7 @@ def need(c):
 for l in open(miss):
     r=l.split('\t')
     if r[0]=='class': need(r[1][1:-1])
-known=lambda n: n in want or n in have or not n.startswith('android')
+known=lambda n: n in want or n in have or not n.startswith(('android','javax/microedition'))   # the latter: of OpenGL
 dot=lambda n:n.replace('/','.').replace('$','.')
 def types(d):
     out=[];i=0
