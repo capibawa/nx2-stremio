@@ -16,7 +16,6 @@
 
 package java.lang;
 
-import android.icu.text.Transliterator;
 import java.util.Locale;
 import libcore.icu.ICU;
 
@@ -137,19 +136,10 @@ class CaseMapper {
         return index;
     }
 
-    private static final ThreadLocal<Transliterator> EL_UPPER = new ThreadLocal<Transliterator>() {
-        @Override protected Transliterator initialValue() {
-            return Transliterator.getInstance("el-Upper");
-        }
-    };
-
     public static String toUpperCase(Locale locale, String s, int count) {
         String languageCode = locale.getLanguage();
-        if (languageCode.equals("tr") || languageCode.equals("az") || languageCode.equals("lt")) {
+        if (languageCode.equals("tr") || languageCode.equals("az") || languageCode.equals("lt") || languageCode.equals("el")) {
             return ICU.toUpperCase(s, locale);
-        }
-        if (languageCode.equals("el")) {
-            return EL_UPPER.get().transliterate(s);
         }
 
         char[] output = null;

@@ -21,16 +21,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.text.CharacterIterator;
-import java.util.concurrent.ConcurrentHashMap;
 
 import android.icu.impl.Assert;
 import android.icu.impl.CharTrie;
 import android.icu.impl.CharacterIteration;
 import android.icu.impl.ICUBinary;
 import android.icu.impl.ICUDebug;
-import android.icu.lang.UCharacter;
-import android.icu.lang.UProperty;
-import android.icu.lang.UScript;
 
 /**
  * Rule Based Break Iterator
@@ -48,8 +44,6 @@ public class RuleBasedBreakIterator extends BreakIterator {
      */
     private RuleBasedBreakIterator() {
         fLastStatusIndexValid = true;
-        fDictionaryCharCount  = 0;
-        fBreakEngines.put(-1, fUnhandledBreakEngine);
     }
 
     /**
@@ -225,15 +219,6 @@ public class RuleBasedBreakIterator extends BreakIterator {
      */
     private boolean             fLastStatusIndexValid;
 
-    /**
-     * Counter for the number of characters encountered with the "dictionary"
-     *   flag set.  Normal RBBI iterators don't use it, although the code
-     *   for updating it is live.  Dictionary Based break iterators (a subclass
-     *   of us) access this field directly.
-     * @hide draft / provisional / internal are hidden on Android
-     */
-    private int fDictionaryCharCount;
-
     /*
      * ICU debug argument name for RBBI
      */
@@ -251,41 +236,6 @@ public class RuleBasedBreakIterator extends BreakIterator {
      */
     private int fBreakType = KIND_LINE;
 
-    /**
-     * The "default" break engine - just skips over ranges of dictionary words,
-     * producing no breaks. Should only be used if characters need to be handled
-     * by a dictionary but we have no dictionary implementation for them.
-     */
-    private final UnhandledBreakEngine fUnhandledBreakEngine = new UnhandledBreakEngine();
-
-    /**
-     * when a range of characters is divided up using the dictionary, the break
-     * positions that are discovered are stored here, preventing us from having
-     * to use either the dictionary or the state table again until the iterator
-     * leaves this range of text
-     */
-    private int[] fCachedBreakPositions;
-
-    /**
-     * if fCachedBreakPositions is not null, this indicates which item in the
-     * cache the current iteration position refers to
-     */
-    private int fPositionInCache;
-
-
-    private final ConcurrentHashMap<Integer, LanguageBreakEngine> fBreakEngines =
-            new ConcurrentHashMap<Integer, LanguageBreakEngine>();
-    /**
-     * Dumps caches and performs other actions associated with a complete change
-     * in text or iteration position.
-     */
-    private void reset() {
-        fCachedBreakPositions = null;
-        // fNumCachedBreakPositions = 0;
-        fDictionaryCharCount = 0;
-        fPositionInCache = 0;
-
-    }
     /**
      * Dump the contents of the state table and character classes for this break iterator.
      * For debugging only.
@@ -329,9 +279,6 @@ public class RuleBasedBreakIterator extends BreakIterator {
      */
     @Override
     public int first() {
-        fCachedBreakPositions = null;
-        fDictionaryCharCount = 0;
-        fPositionInCache = 0;
         fLastRuleStatusIndex  = 0;
         fLastStatusIndexValid = true;
         if (fText == null) {
@@ -348,9 +295,6 @@ public class RuleBasedBreakIterator extends BreakIterator {
      */
     @Override
     public int last() {
-        fCachedBreakPositions = null;
-        fDictionaryCharCount = 0;
-        fPositionInCache = 0;
 
         if (fText == null) {
             fLastRuleStatusIndex  = 0;
@@ -397,188 +341,8 @@ public class RuleBasedBreakIterator extends BreakIterator {
      */
     @Override
     public int next() {
-        // if we have cached break positions and we're still in the range
-        // covered by them, just move one step forward in the cache
-        if (fCachedBreakPositions != null) {
-            if (fPositionInCache < fCachedBreakPositions.length - 1) {
-                ++fPositionInCache;
-                int pos = fCachedBreakPositions[fPositionInCache];
-                fText.setIndex(pos);
-                return pos;
-            }
-            else {
-                reset();
-            }
-        }
-
-        int startPos = current();
-        fDictionaryCharCount = 0;
-        int result = handleNext(fRData.fFTable);
-        if (fDictionaryCharCount > 0) {
-            result = checkDictionary(startPos, result, false);
-        }
-        return result;
+        return handleNext(fRData.fFTable);
     }
-
-    /**
-      *  checkDictionary      This function handles all processing of characters in
-      *                       the "dictionary" set. It will determine the appropriate
-      *                       course of action, and possibly set up a cache in the
-      *                       process.
-      */
-    private int checkDictionary(int startPos, int endPos, boolean reverse) {
-
-        // Reset the old break cache first.
-        reset();
-
-        // note: code segment below assumes that dictionary chars are in the
-        // startPos-endPos range
-        // value returned should be next character in sequence
-        if ((endPos - startPos) <= 1) {
-            return (reverse ? startPos : endPos);
-        }
-
-        // Starting from the starting point, scan towards the proposed result,
-        // looking for the first dictionary character (which may be the one
-        // we're on, if we're starting in the middle of a range).
-        fText.setIndex(reverse ? endPos : startPos);
-        if (reverse) {
-            CharacterIteration.previous32(fText);
-        }
-
-        int  rangeStart = startPos;
-        int  rangeEnd = endPos;
-
-        int    category;
-        int    current;
-        DictionaryBreakEngine.DequeI breaks = new DictionaryBreakEngine.DequeI();
-        int     foundBreakCount = 0;
-        int     c = CharacterIteration.current32(fText);
-        category = (short)fRData.fTrie.getCodePointValue(c);
-
-        // Is the character we're starting on a dictionary character? If so, we
-        // need to back up to include the entire run; otherwise the results of
-        // the break algorithm will differ depending on where we start. Since
-        // the result is cached and there is typically a non-dictionary break
-        // within a small number of words, there should be little performance impact.
-        if ((category & 0x4000) != 0) {
-            if (reverse) {
-                do {
-                    CharacterIteration.next32(fText);
-                    c = CharacterIteration.current32(fText);
-                    category = (short)fRData.fTrie.getCodePointValue(c);
-                } while (c != CharacterIteration.DONE32 && ((category & 0x4000)) != 0);
-
-                // Back up to the last dictionary character
-                rangeEnd = fText.getIndex();
-                if (c == CharacterIteration.DONE32) {
-                    // c = fText->last32();
-                    //   TODO:  why was this if needed?
-                    c = CharacterIteration.previous32(fText);
-                }
-                else {
-                    c = CharacterIteration.previous32(fText);
-                }
-            }
-            else {
-                do {
-                    c = CharacterIteration.previous32(fText);
-                    category = (short)fRData.fTrie.getCodePointValue(c);
-                }
-                while (c != CharacterIteration.DONE32 && ((category & 0x4000) != 0));
-                // Back up to the last dictionary character
-                if (c == CharacterIteration.DONE32) {
-                    // c = fText->first32();
-                    c = CharacterIteration.current32(fText);
-                }
-                else {
-                    CharacterIteration.next32(fText);
-                    c = CharacterIteration.current32(fText);
-                }
-                rangeStart = fText.getIndex();
-            }
-            category = (short)fRData.fTrie.getCodePointValue(c);
-        }
-
-
-        // Loop through the text, looking for ranges of dictionary characters.
-        // For each span, find the appropriate break engine, and ask it to find
-        // any breaks within the span.
-        // Note: we always do this in the forward direction, so that the break
-        // cache is built in the right order.
-        if (reverse) {
-            fText.setIndex(rangeStart);
-            c = CharacterIteration.current32(fText);
-            category = (short)fRData.fTrie.getCodePointValue(c);
-        }
-        LanguageBreakEngine lbe = null;
-        while(true) {
-            while((current = fText.getIndex()) < rangeEnd && (category & 0x4000) == 0) {
-                CharacterIteration.next32(fText);
-                c = CharacterIteration.current32(fText);
-                category = (short)fRData.fTrie.getCodePointValue(c);
-            }
-            if (current >= rangeEnd) {
-                break;
-            }
-
-            // We now have a dictionary character. Get the appropriate language object
-            // to deal with it.
-            lbe = getLanguageBreakEngine(c);
-
-            // Ask the language object if there are any breaks. It will leave the text
-            // pointer on the other side of its range, ready to search for the next one.
-            if (lbe != null) {
-                int startingIdx = fText.getIndex();
-                foundBreakCount += lbe.findBreaks(fText, rangeStart, rangeEnd, false, fBreakType, breaks);
-                assert fText.getIndex() > startingIdx;
-            }
-
-            // Reload the loop variables for the next go-round
-            c = CharacterIteration.current32(fText);
-            category = (short)fRData.fTrie.getCodePointValue(c);
-        }
-
-        // If we found breaks, build a new break cache. The first and last entries must
-        // be the original starting and ending position.
-        if (foundBreakCount > 0) {
-            if (foundBreakCount != breaks.size()) {
-                System.out.println("oops, foundBreakCount != breaks.size().  LBE = " + lbe.getClass());
-            }
-            assert foundBreakCount == breaks.size();
-            if (startPos < breaks.peekLast()) {
-                breaks.offer(startPos);
-            }
-            if (endPos > breaks.peek()) {
-                breaks.push(endPos);
-            }
-
-            // TODO: get rid of this array, use results from the deque directly
-            fCachedBreakPositions = new int[breaks.size()];
-
-            int i = 0;
-            while (breaks.size() > 0) {
-                fCachedBreakPositions[i++] = breaks.pollLast();
-            }
-
-            // If there are breaks, then by definition, we are replacing the original
-            // proposed break by one of the breaks we found. Use following() and
-            // preceding() to do the work. They should never recurse in this case.
-            if (reverse) {
-                return preceding(endPos);
-            }
-            else {
-                return following(startPos);
-            }
-        }
-
-        // If we get here, there were no language-based breaks. Set the text pointer
-        // to the original proposed break.
-        fText.setIndex(reverse ? startPos : endPos);
-        return (reverse ? startPos : endPos);
-
-        }
-
 
     /**
      * Moves the iterator backwards, to the last boundary preceding this one.
@@ -589,27 +353,7 @@ public class RuleBasedBreakIterator extends BreakIterator {
         int result;
         int startPos;
 
-        CharacterIterator text = getText();
-
         fLastStatusIndexValid = false;
-
-        // if we have cached break positions and we're still in the range
-        // covered by them, just move one step backward in the cache
-        if (fCachedBreakPositions != null) {
-            if (fPositionInCache > 0) {
-                --fPositionInCache;
-                // If we're at the beginning of the cache, need to reevaluate the
-                // rule status
-                if (fPositionInCache <= 0) {
-                    fLastStatusIndexValid = false;
-                }
-                int pos = fCachedBreakPositions[fPositionInCache];
-                text.setIndex(pos);
-                return pos;
-            } else {
-                reset();
-            }
-        }
 
         // if we're already sitting at the beginning of the text, return DONE
         startPos = current();
@@ -621,11 +365,7 @@ public class RuleBasedBreakIterator extends BreakIterator {
 
         // Rules with an exact reverse table are handled here.
         if (fRData.fSRTable != null || fRData.fSFTable != null) {
-            result =  handlePrevious(fRData.fRTable);
-            if (fDictionaryCharCount > 0) {
-                result = checkDictionary(result, startPos, true);
-            }
-            return result;
+            return handlePrevious(fRData.fRTable);
         }
 
         // old rule syntax
@@ -684,29 +424,7 @@ public class RuleBasedBreakIterator extends BreakIterator {
      */
     @Override
     public int following(int offset) {
-        CharacterIterator text = getText();
-
-        // if we have no cached break positions, or if "offset" is outside the
-        // range covered by the cache, then dump the cache and call our
-        // inherited following() method.  This will call other methods in this
-        // class that may refresh the cache.
-        if (fCachedBreakPositions == null || offset < fCachedBreakPositions[0] ||
-                offset >= fCachedBreakPositions[fCachedBreakPositions.length - 1]) {
-            fCachedBreakPositions = null;
-            return rulesFollowing(offset);
-        }
-
-        // on the other hand, if "offset" is within the range covered by the
-        // cache, then just search the cache for the first break position
-        // after "offset"
-        else {
-            fPositionInCache = 0;
-            while (fPositionInCache < fCachedBreakPositions.length
-                   && offset >= fCachedBreakPositions[fPositionInCache])
-                ++fPositionInCache;
-            text.setIndex(fCachedBreakPositions[fPositionInCache]);
-            return text.getIndex();
-        }
+        return rulesFollowing(offset);
     }
 
     private int rulesFollowing(int offset) {
@@ -798,30 +516,7 @@ public class RuleBasedBreakIterator extends BreakIterator {
      */
     @Override
     public int preceding(int offset) {
-        CharacterIterator text = getText();
-
-        // if we have no cached break positions, or "offset" is outside the
-        // range covered by the cache, we can just call the inherited routine
-        // (which will eventually call other routines in this class that may
-        // refresh the cache)
-        if (fCachedBreakPositions == null || offset <= fCachedBreakPositions[0] ||
-                offset > fCachedBreakPositions[fCachedBreakPositions.length - 1]) {
-            fCachedBreakPositions = null;
-            return rulesPreceding(offset);
-        }
-
-        // on the other hand, if "offset" is within the range covered by the cache,
-        // then all we have to do is search the cache for the last break position
-        // before "offset"
-        else {
-            fPositionInCache = 0;
-            while (fPositionInCache < fCachedBreakPositions.length
-                   && offset > fCachedBreakPositions[fPositionInCache])
-                ++fPositionInCache;
-            --fPositionInCache;
-            text.setIndex(fCachedBreakPositions[fPositionInCache]);
-            return text.getIndex();
-        }
+        return rulesPreceding(offset);
     }
 
     private int rulesPreceding(int offset) {
@@ -1083,83 +778,6 @@ public class RuleBasedBreakIterator extends BreakIterator {
                                         ICUDebug.value(RBBI_DEBUG_ARG) : null;
 
 
-    private LanguageBreakEngine getLanguageBreakEngine(int c) {
-
-        // We have a dictionary character.
-        // Does an already instantiated break engine handle it?
-        for (LanguageBreakEngine candidate : fBreakEngines.values()) {
-            if (candidate.handles(c, fBreakType)) {
-                return candidate;
-            }
-        }
-
-        // if we don't have an existing engine, build one.
-        int script = UCharacter.getIntPropertyValue(c, UProperty.SCRIPT);
-        if (script == UScript.KATAKANA || script == UScript.HIRAGANA) {
-            // Katakana, Hiragana and Han are handled by the same dictionary engine.
-            // Fold them together for mapping from script -> engine.
-            script = UScript.HAN;
-        }
-
-        LanguageBreakEngine eng = fBreakEngines.get(script);
-        /*
-        if (eng != null && !eng.handles(c, fBreakType)) {
-            fUnhandledBreakEngine.handleChar(c, getBreakType());
-            eng = fUnhandledBreakEngine;
-        } else  */  {
-            try {
-                switch (script) {
-                case UScript.THAI:
-                    eng = new ThaiBreakEngine();
-                    break;
-                case UScript.LAO:
-                    eng = new LaoBreakEngine();
-                    break;
-                case UScript.MYANMAR:
-                    eng = new BurmeseBreakEngine();
-                    break;
-                case UScript.KHMER:
-                    eng = new KhmerBreakEngine();
-                    break;
-                case UScript.HAN:
-                    if (getBreakType() == KIND_WORD) {
-                        eng = new CjkBreakEngine(false);
-                    }
-                    else {
-                        fUnhandledBreakEngine.handleChar(c, getBreakType());
-                        eng = fUnhandledBreakEngine;
-                    }
-                    break;
-                case UScript.HANGUL:
-                    if (getBreakType() == KIND_WORD) {
-                        eng = new CjkBreakEngine(true);
-                    } else {
-                        fUnhandledBreakEngine.handleChar(c, getBreakType());
-                        eng = fUnhandledBreakEngine;
-                    }
-                    break;
-                default:
-                    fUnhandledBreakEngine.handleChar(c, getBreakType());
-                    eng = fUnhandledBreakEngine;
-                    break;
-                }
-            } catch (IOException e) {
-                eng = null;
-            }
-        }
-
-        if (eng != null && eng != fUnhandledBreakEngine) {
-            LanguageBreakEngine existingEngine = fBreakEngines.putIfAbsent(script, eng);
-            if (existingEngine != null) {
-                // There was a race & another thread was first to register an engine for this script.
-                // Use theirs and discard the one we just created.
-                eng = existingEngine;
-            }
-            // assert eng.handles(c, fBreakType);
-        }
-        return eng;
-    }
-
     private static final int kMaxLookaheads = 8;
     private static class LookAheadResults {
         int      fUsedSlotLimit;
@@ -1288,16 +906,9 @@ public class RuleBasedBreakIterator extends BreakIterator {
                 //
                 category = (short) trie.getCodePointValue(c);
 
-                // Check the dictionary bit in the character's category.
-                //    Counter is only used by dictionary based iterators (subclasses).
-                //    Chars that need to be handled by a dictionary have a flag bit set
-                //    in their category values.
-                //
-                if ((category & 0x4000) != 0)  {
-                    fDictionaryCharCount++;
-                    //  And off the dictionary flag bit.
-                    category &= ~0x4000;
-                }
+                // Android's dictionaries for Thai, Chinese and the like are left out: words of these scripts
+                // end where the rules say. Off the dictionary flag bit.
+                category &= ~0x4000;
 
                 if (TRACE) {
                     System.out.print("            " +  RBBIDataWrapper.intToString(text.getIndex(), 5));
@@ -1454,16 +1065,9 @@ public class RuleBasedBreakIterator extends BreakIterator {
                 //
                 category = (short) fRData.fTrie.getCodePointValue(c);
 
-                // Check the dictionary bit in the character's category.
-                //    Counter is only used by dictionary based iterators (subclasses).
-                //    Chars that need to be handled by a dictionary have a flag bit set
-                //    in their category values.
-                //
-                if ((category & 0x4000) != 0)  {
-                    fDictionaryCharCount++;
-                    //  And off the dictionary flag bit.
-                    category &= ~0x4000;
-                }
+                // Android's dictionaries for Thai, Chinese and the like are left out: words of these scripts
+                // end where the rules say. Off the dictionary flag bit.
+                category &= ~0x4000;
             }
 
 

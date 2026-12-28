@@ -1,5 +1,5 @@
 # corejava.sh: Java's core library, from projects/art_standalone, in one jar, out/corejava/core.jar: Android's (libcore, ICU), OkHttp, Bouncy Castle and Java's side of wolfSSL. out/corejava/classes.jar: the same for Java's compiler
-# ICU's data is only what something here calls, with one word in place of its dictionary of Chinese and Japanese (cjdict.dict), which only finds where a word ends when text is selected
+# ICU's data is only what something here calls: no dictionaries, which only find where a Thai or Chinese word ends, and no conversion between scripts
 set -eE -o pipefail; P=$PWD/projects/art_standalone O=$PWD/out/corejava D=$PWD/out/downloads; rm -rf $O; mkdir -p $O/{none,classes}; export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 find $P/{libcore,external} -name '*.java' | sort > $O/sources
 javac -nowarn -encoding UTF-8 -source 8 -target 8 -proc:none -XDignore.symbol.file -bootclasspath $O/none -extdirs $O/none -sourcepath $O/none -d $O/classes @$O/sources
