@@ -6670,7 +6670,7 @@ index 236158c..f113a09 100644
 +	return result > 0 ? _JSTRING(text) : NULL;
  }
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.c b/src/api-impl-jni/widgets/WrapperWidget.c
-index baa8d00..d279e21 100644
+index baa8d00..6cd27bb 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.c
 +++ b/src/api-impl-jni/widgets/WrapperWidget.c
 @@ -1,10 +1,12 @@
@@ -6895,7 +6895,7 @@ index baa8d00..d279e21 100644
  		default:
  			return key_code;
  	}
-@@ -410,28 +502,237 @@ static int map_meta_state(GdkModifierType state)
+@@ -410,28 +502,238 @@ static int map_meta_state(GdkModifierType state)
  #define ACTION_DOWN 0
  #define ACTION_UP   1
  
@@ -7016,11 +7016,12 @@ index baa8d00..d279e21 100644
 +			timing_shown();
 +			if (timing.last - timing.since < 5 * G_USEC_PER_SEC)
 +				break;
-+			if (timing.since)
++			if (timing.since) {
 +				g_print("drawing: %d frames in %d ms; " EACH "; %d over 16 ms, longest %d ms\n",
 +				        timing.frames, (int)((timing.last - timing.since) / 1000), OF_EACH(timing.all, timing.frames), timing.over, (int)(timing.longest / 1000));
-+			if (timing.over)
-+				g_print("over 16 ms: %d frames; " EACH "\n", timing.over, OF_EACH(timing.slow, timing.over));
++				if (timing.over)
++					g_print("over 16 ms: %d frames; " EACH "\n", timing.over, OF_EACH(timing.slow, timing.over));
++			}
 +			if (timing.moving)
 +				g_print("moving: %d pictures, %d ms apart, %d late, longest %d ms; button to picture: %d times, %d ms, longest %d ms\n",
 +				        timing.moving, (int)(timing.moving_time / timing.moving / 1000), timing.late, (int)(timing.longest_gap / 1000),
@@ -7145,7 +7146,7 @@ index baa8d00..d279e21 100644
  }
  
  GtkWidget *currently_unmapping = NULL;
-@@ -442,14 +743,14 @@ static void root_changed_cb(WrapperWidget *wrapper, GParamSpec *pspec, gpointer
+@@ -442,14 +744,14 @@ static void root_changed_cb(WrapperWidget *wrapper, GParamSpec *pspec, gpointer
  	JNIEnv *env = get_jni_env();
  
  	if (root) {
@@ -7162,7 +7163,7 @@ index baa8d00..d279e21 100644
  	if (!root)
  		currently_unmapping = NULL;
  }
-@@ -460,16 +761,13 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
+@@ -460,16 +762,13 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
  	(*env)->GetJavaVM(env, &jvm);
  	wrapper->jvm = jvm;
  	wrapper->jobj = _WEAK_REF(jobj);
@@ -7182,7 +7183,7 @@ index baa8d00..d279e21 100644
  		GtkEventController *controller = GTK_EVENT_CONTROLLER(gtk_gesture_click_new());
  
  		g_signal_connect(controller, "released", G_CALLBACK(on_click), wrapper->jobj);
-@@ -477,27 +775,15 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
+@@ -477,27 +776,15 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
  		widget_set_needs_allocation(wrapper->child);
  	}
  
@@ -7213,7 +7214,7 @@ index baa8d00..d279e21 100644
  	g_signal_connect(wrapper, "notify::root", G_CALLBACK(root_changed_cb), NULL);
  }
  
-@@ -509,18 +795,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
+@@ -509,18 +796,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
  
  void wrapper_widget_set_background(WrapperWidget *wrapper, GdkPaintable *paintable)
  {
@@ -7249,7 +7250,7 @@ index baa8d00..d279e21 100644
  }
  
  static gboolean on_touch_event_consume(GtkEventControllerLegacy *controller, GdkEvent *event)
-@@ -549,31 +841,3 @@ void wrapper_widget_consume_touch_events(WrapperWidget *wrapper)
+@@ -549,31 +842,3 @@ void wrapper_widget_consume_touch_events(WrapperWidget *wrapper)
  	gtk_widget_add_controller(GTK_WIDGET(wrapper), controller);
  	g_object_set_data(G_OBJECT(wrapper), "on_touch_listener", controller);
  }
