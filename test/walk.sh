@@ -1,9 +1,9 @@
 # walk.sh WALK[:EACH]...: Stremio used with the buttons in presses/WALK.txt, every EACHth picture kept (25). In out/test/WALK: the log, the pictures (frames/ and,
 # small and numbered, sheet.png) and faults, what the log complains of, by number. FILM: another film than long.mkv. Fails if a walk did not go to its end or had a fault
 # With FILM=none.mp4 NONE_FOR='mpv|VLC|vlc|Lavf' the walk errpick plays in VLC and errpick4 in MPV
-# A walk that begins with "see" presses its buttons from when the home page is there, the others at fixed times
+# A walk that begins with "see" presses its buttons from when the home page is there, the others at fixed times. In leave and osd43 a film has to play
 bad=0
-for walk in "$@"; do began=$SECONDS W=${walk%:*} EACH=${walk#$W}; EACH=${EACH#:}; R=out/test/$W; F=test/presses/$W.txt; mkdir -p $R
+for walk in "$@"; do began=$SECONDS W=${walk%:*} EACH=${walk#$W}; EACH=${EACH#:}; R=out/test/$W; F=test/presses/$W.txt; mkdir -p $R; rm -f $R/audio.raw
 	S=$(awk '$2=="see" {sum+=$1} {x=$1} END {print int((sum+x)/1000)+15}' $F); [[ $(tail -n 1 $F) = *\ @(quit|stop) ]] && ends=0 || ends=137   # killed when its time is over
 	killed=$(dmesg | grep -c 'Out of memory: Killed')
 	GX_VIDEO=1 GX_AUDIO=$PWD/$R/audio.raw GX_FRAMES_EACH=${EACH:-25} GX_SCREEN=${GX_SCREEN:-60} GX_INPUT=$PWD/$F RATE=${RATE:-20000} DIRECT=1 FIRST=${FILM:-long.mkv} bash test/run.sh $W $S; status=$?
@@ -15,6 +15,7 @@ for walk in "$@"; do began=$SECONDS W=${walk%:*} EACH=${walk#$W}; EACH=${EACH#:}
 	elif [ $faults != 0 ]; then result="$faults faults"
 	elif grep -a -q 'did not close by itself' $R/log; then result="stayed open when asked to close"
 	elif [ $n = 0 ]; then result="no pictures"
+	elif [[ $W = @(leave|osd43) && ! -s $R/audio.raw ]]; then result="no film played"
 	else result=; fi
 	[ -z "$result" ] || bad=1
 	echo "${result:-ok}: $W, $((SECONDS-began)) s, $n pictures; $(grep -a 'moving:' $R/log | tail -n 1)"
