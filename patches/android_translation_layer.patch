@@ -1464,7 +1464,7 @@ index 8fa402c..cee0800 100644
  		}
  		xdp_settings = xdp_portal_get_settings(portal);
 diff --git a/src/api-impl-jni/graphics/AndroidPaint.h b/src/api-impl-jni/graphics/AndroidPaint.h
-index 0841da1..2abf62f 100644
+index 0841da1..4dc071c 100644
 --- a/src/api-impl-jni/graphics/AndroidPaint.h
 +++ b/src/api-impl-jni/graphics/AndroidPaint.h
 @@ -1,16 +1,39 @@
@@ -1500,7 +1500,7 @@ index 0841da1..2abf62f 100644
 +
 +/* what the paint says about text besides the font and the color; NULL: nothing */
 +PangoAttrList *android_paint_text_attributes(struct AndroidPaint *paint);
-+PangoLayout *android_paint_create_layout(JNIEnv *env, struct AndroidPaint *paint, jstring text);
++PangoLayout *android_paint_create_layout(JNIEnv *env, struct AndroidPaint *paint, jstring text, bool rtl);
 +void android_paint_draw_layout(struct AndroidPaint *paint, GtkSnapshot *snapshot, PangoLayout *layout, const GdkRGBA *color);
 +/* like Skia's: distances from the baseline, up is negative */
 +struct android_font_metrics {
@@ -1606,7 +1606,7 @@ index f342182..fe06d5b 100644
  G_DECLARE_FINAL_TYPE(NinePatchPaintable, ninepatch_paintable, NINEPATCH, PAINTABLE, GObject)
  
 diff --git a/src/api-impl-jni/graphics/android_atl_GskCanvas.c b/src/api-impl-jni/graphics/android_atl_GskCanvas.c
-index c228691..5664373 100644
+index c228691..14cabcf 100644
 --- a/src/api-impl-jni/graphics/android_atl_GskCanvas.c
 +++ b/src/api-impl-jni/graphics/android_atl_GskCanvas.c
 @@ -7,17 +7,78 @@
@@ -1804,7 +1804,7 @@ index c228691..5664373 100644
 -	const char *str = (*env)->GetStringUTFChars(env, text, NULL);
 -	pango_layout_set_text(layout, str, -1);
 -	(*env)->ReleaseStringUTFChars(env, text, str);
-+	PangoLayout *layout = android_paint_create_layout(env, paint, text);
++	PangoLayout *layout = android_paint_create_layout(env, paint, text, FALSE);
  	PangoRectangle rect;
  	pango_layout_get_pixel_extents(layout, NULL, &rect);
  	y -= (float)pango_layout_get_baseline(layout) / PANGO_SCALE;
@@ -2287,7 +2287,7 @@ index 71bd89c..673cfa1 100644
  	return _INTPTR(texture);
  }
 diff --git a/src/api-impl-jni/graphics/android_graphics_Paint.c b/src/api-impl-jni/graphics/android_graphics_Paint.c
-index b7a12a3..0c60092 100644
+index b7a12a3..9cefeac 100644
 --- a/src/api-impl-jni/graphics/android_graphics_Paint.c
 +++ b/src/api-impl-jni/graphics/android_graphics_Paint.c
 @@ -1,8 +1,11 @@
@@ -2366,14 +2366,14 @@ index b7a12a3..0c60092 100644
 -	const char *str = (*env)->GetStringUTFChars(env, text_ptr, NULL);
 -	pango_layout_set_text(layout, str, -1);
 -	(*env)->ReleaseStringUTFChars(env, text_ptr, str);
-+	PangoLayout *layout = android_paint_create_layout(env, paint, text_ptr);
++	PangoLayout *layout = android_paint_create_layout(env, paint, text_ptr, FALSE);
  	PangoRectangle rect;
 -	pango_layout_get_pixel_extents(layout, NULL, &rect);
 +	pango_layout_get_pixel_extents(layout, &rect, NULL);
  	rect.y -= (float)pango_layout_get_baseline(layout) / PANGO_SCALE;
  	if (paint->alignment == PANGO_ALIGN_CENTER)
  		rect.x -= rect.width / 2.f;
-@@ -183,40 +192,152 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1align(JNIE
+@@ -183,40 +192,159 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1align(JNIE
  	paint->alignment = align;
  }
  
@@ -2505,9 +2505,16 @@ index b7a12a3..0c60092 100644
 +}
 +
 +/* JNI's own UTF-8 writes characters beyond the first 65536 (emoji) in a way Pango refuses. */
-+PangoLayout *android_paint_create_layout(JNIEnv *env, struct AndroidPaint *paint, jstring text)
++PangoLayout *android_paint_create_layout(JNIEnv *env, struct AndroidPaint *paint, jstring text, bool rtl)
 +{
-+	PangoLayout *layout = pango_layout_new(gtk_widget_get_pango_context(window));
++	PangoContext *context = gtk_widget_get_pango_context(window);
++	if (rtl) { /* the window's own reads from left to right */
++		context = gtk_widget_create_pango_context(window);
++		pango_context_set_base_dir(context, PANGO_DIRECTION_RTL);
++	}
++	PangoLayout *layout = pango_layout_new(context);
++	if (rtl)
++		g_object_unref(context);
 +	pango_layout_set_font_description(layout, paint->font);
 +	const jchar *chars = (*env)->GetStringChars(env, text, NULL);
 +	GString *str = g_string_new(NULL);
@@ -2545,7 +2552,7 @@ index b7a12a3..0c60092 100644
 +
 +JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1measure_1text(JNIEnv *env, jclass clazz, jlong paint_ptr, jstring text)
 +{
-+	PangoLayout *layout = android_paint_create_layout(env, _PTR(paint_ptr), text);
++	PangoLayout *layout = android_paint_create_layout(env, _PTR(paint_ptr), text, FALSE);
 +	int width;
 +	pango_layout_get_size(layout, &width, NULL);
 +	g_object_unref(layout);
@@ -5075,18 +5082,25 @@ index 7aa5fe4..d8253e9 100644
  {
  	return getpriority(PRIO_PROCESS, tid);
 diff --git a/src/api-impl-jni/text/android_text_Layout.c b/src/api-impl-jni/text/android_text_Layout.c
-index 98e33a9..19ca829 100644
+index 98e33a9..d7a7148 100644
 --- a/src/api-impl-jni/text/android_text_Layout.c
 +++ b/src/api-impl-jni/text/android_text_Layout.c
-@@ -6,225 +6,260 @@
+@@ -6,225 +6,303 @@
  #include "../generated_headers/android_text_Layout.h"
  #include "../graphics/AndroidPaint.h"
  
 -extern GtkWidget *window;
--
--JNIEXPORT jlong JNICALL Java_android_text_Layout_native_1constructor(JNIEnv *env, jobject object, jstring text, jlong paint, jint width)
 +/* Java counts UTF-16 units, Pango bytes. */
 +static int utf16_offset(const char *text, int byte_index)
++{
++	int offset = 0;
++	for (const char *p = text; *p && p - text < byte_index; p = g_utf8_next_char(p))
++		offset += g_utf8_get_char(p) >= 0x10000 ? 2 : 1;
++	return offset;
++}
+ 
+-JNIEXPORT jlong JNICALL Java_android_text_Layout_native_1constructor(JNIEnv *env, jobject object, jstring text, jlong paint, jint width)
++static int byte_index(const char *text, int utf16_offset)
  {
 -	struct AndroidPaint *android_paint = _PTR(paint);
 -	PangoLayout *layout = pango_layout_new(gtk_widget_get_pango_context(window));
@@ -5094,46 +5108,30 @@ index 98e33a9..19ca829 100644
 -	const char *str = (*env)->GetStringUTFChars(env, text, NULL);
 -	pango_layout_set_text(layout, str, -1);
 -	(*env)->ReleaseStringUTFChars(env, text, str);
--	pango_layout_set_width(layout, width == -1 ? -1 : width * PANGO_SCALE);
--	return _INTPTR(layout);
-+	int offset = 0;
-+	for (const char *p = text; *p && p - text < byte_index; p = g_utf8_next_char(p))
-+		offset += g_utf8_get_char(p) >= 0x10000 ? 2 : 1;
-+	return offset;
- }
- 
--JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1width(JNIEnv *env, jobject object, jlong layout, jint width)
-+static int byte_index(const char *text, int utf16_offset)
- {
--	PangoLayout *pango_layout = _PTR(layout);
--	pango_layout_set_width(pango_layout, width * PANGO_SCALE);
 +	const char *p = text;
 +	while (*p && utf16_offset > 0) {
 +		utf16_offset -= g_utf8_get_char(p) >= 0x10000 ? 2 : 1;
 +		p = g_utf8_next_char(p);
 +	}
 +	return p - text;
- }
- 
--JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1width(JNIEnv *env, jobject object, jlong layout)
-+JNIEXPORT jlong JNICALL Java_android_text_Layout_native_1constructor(JNIEnv *env, jclass clazz, jstring text, jlong paint, jint width)
- {
--	PangoLayout *pango_layout = _PTR(layout);
--	return pango_layout_get_width(pango_layout) / PANGO_SCALE;
-+	PangoLayout *layout = android_paint_create_layout(env, _PTR(paint), text);
++}
++
++/* rtl: the text is read from right to left, or with by_paragraph those parts that don't tell */
++JNIEXPORT jlong JNICALL Java_android_text_Layout_native_1constructor(JNIEnv *env, jclass clazz, jstring text, jlong paint, jint width, jboolean rtl, jboolean by_paragraph)
++{
++	PangoLayout *layout = android_paint_create_layout(env, _PTR(paint), text, rtl);
++	pango_layout_set_auto_dir(layout, by_paragraph);
 +	pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
-+	pango_layout_set_width(layout, width == -1 ? -1 : width * PANGO_SCALE);
-+	return _INTPTR(layout);
+ 	pango_layout_set_width(layout, width == -1 ? -1 : width * PANGO_SCALE);
+ 	return _INTPTR(layout);
  }
  
--JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1height(JNIEnv *env, jobject object, jlong layout)
+-JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1width(JNIEnv *env, jobject object, jlong layout, jint width)
 +/* the text from start to end as the paint says: font, size, color and lines */
 +JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1span(JNIEnv *env, jclass clazz, jlong layout, jint start, jint end, jlong paint_ptr, jint background)
  {
  	PangoLayout *pango_layout = _PTR(layout);
--	PangoRectangle logical_rect;
--	pango_layout_get_extents(pango_layout, NULL, &logical_rect);
--	return logical_rect.height / PANGO_SCALE;
+-	pango_layout_set_width(pango_layout, width * PANGO_SCALE);
 +	struct AndroidPaint *paint = _PTR(paint_ptr);
 +	const char *text = pango_layout_get_text(pango_layout);
 +	PangoAttrList *attrs = pango_layout_get_attributes(pango_layout);
@@ -5161,12 +5159,12 @@ index 98e33a9..19ca829 100644
 +	pango_attr_list_unref(attrs);
  }
  
--JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1count(JNIEnv *env, jobject object, jlong layout)
+-JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1width(JNIEnv *env, jobject object, jlong layout)
 +/* a gap of that size instead of the text from start to end; whoever put it there draws into it */
 +JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1gap(JNIEnv *env, jclass clazz, jlong layout, jint start, jint end, jint width, jint ascent, jint descent)
  {
  	PangoLayout *pango_layout = _PTR(layout);
--	return pango_layout_get_line_count(pango_layout);
+-	return pango_layout_get_width(pango_layout) / PANGO_SCALE;
 +	const char *text = pango_layout_get_text(pango_layout);
 +	PangoAttrList *attrs = pango_layout_get_attributes(pango_layout);
 +	attrs = attrs ? pango_attr_list_copy(attrs) : pango_attr_list_new();
@@ -5179,14 +5177,14 @@ index 98e33a9..19ca829 100644
 +	pango_attr_list_unref(attrs);
  }
  
--JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1start(JNIEnv *env, jobject object, jlong layout, jint line)
+-JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1height(JNIEnv *env, jobject object, jlong layout)
 +/* from one baseline to the next */
 +JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1line_1height(JNIEnv *env, jclass clazz, jlong layout, jint height)
  {
  	PangoLayout *pango_layout = _PTR(layout);
--	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(pango_layout, line);
--	int byte_index = pango_layout_line_get_start_index(pango_line);
--	return g_utf8_strlen(pango_layout_get_text(pango_layout), byte_index);
+-	PangoRectangle logical_rect;
+-	pango_layout_get_extents(pango_layout, NULL, &logical_rect);
+-	return logical_rect.height / PANGO_SCALE;
 +	PangoAttrList *attrs = pango_layout_get_attributes(pango_layout);
 +	attrs = attrs ? pango_attr_list_copy(attrs) : pango_attr_list_new();
 +	pango_attr_list_change(attrs, pango_attr_line_height_new_absolute(height * PANGO_SCALE));
@@ -5194,15 +5192,13 @@ index 98e33a9..19ca829 100644
 +	pango_attr_list_unref(attrs);
  }
  
--JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1end(JNIEnv *env, jobject object, jlong layout, jint line)
+-JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1count(JNIEnv *env, jobject object, jlong layout)
 +/* Pango puts the box of each font in the middle of that height, and a line gets as high as all boxes together:
 + * with a symbol from another font, lines were drawn further apart than Layout.java says. So one font of a line counts. */
 +JNIEXPORT void JNICALL Java_android_text_Layout_native_1level_1lines(JNIEnv *env, jclass clazz, jlong layout)
  {
  	PangoLayout *pango_layout = _PTR(layout);
--	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(pango_layout, line);
--	int byte_index = pango_layout_line_get_start_index(pango_line) + pango_layout_line_get_length(pango_line);
--	return g_utf8_strlen(pango_layout_get_text(pango_layout), byte_index);
+-	return pango_layout_get_line_count(pango_layout);
 +	PangoFont *main_font = pango_context_load_font(pango_layout_get_context(pango_layout), pango_layout_get_font_description(pango_layout));
 +	PangoAttrList *attrs = NULL;
 +
@@ -5233,8 +5229,28 @@ index 98e33a9..19ca829 100644
 +	g_object_unref(main_font);
  }
  
--static void get_line_metrics(PangoLayout *pango_layout, jint line, int *baseline, PangoRectangle *logical_rect)
+-JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1start(JNIEnv *env, jobject object, jlong layout, jint line)
 +JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1alignment(JNIEnv *env, jclass clazz, jlong layout, jint alignment)
+ {
+-	PangoLayout *pango_layout = _PTR(layout);
+-	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(pango_layout, line);
+-	int byte_index = pango_layout_line_get_start_index(pango_line);
+-	return g_utf8_strlen(pango_layout_get_text(pango_layout), byte_index);
++	pango_layout_set_alignment(_PTR(layout), alignment);
+ }
+ 
+-JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1end(JNIEnv *env, jobject object, jlong layout, jint line)
++JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1width(JNIEnv *env, jclass clazz, jlong layout, jint width)
+ {
+ 	PangoLayout *pango_layout = _PTR(layout);
+-	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(pango_layout, line);
+-	int byte_index = pango_layout_line_get_start_index(pango_line) + pango_layout_line_get_length(pango_line);
+-	return g_utf8_strlen(pango_layout_get_text(pango_layout), byte_index);
++	pango_layout_set_width(pango_layout, width * PANGO_SCALE);
+ }
+ 
+-static void get_line_metrics(PangoLayout *pango_layout, jint line, int *baseline, PangoRectangle *logical_rect)
++JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1width(JNIEnv *env, jclass clazz, jlong layout)
  {
 -	PangoLayoutIter *pango_iter = pango_layout_get_iter(pango_layout);
 -	while (line--)
@@ -5242,64 +5258,64 @@ index 98e33a9..19ca829 100644
 -	*baseline = pango_layout_iter_get_baseline(pango_iter) / PANGO_SCALE;
 -	pango_layout_line_get_extents(pango_layout_iter_get_line_readonly(pango_iter), NULL, logical_rect);
 -	pango_layout_iter_free(pango_iter);
-+	pango_layout_set_alignment(_PTR(layout), alignment);
++	PangoLayout *pango_layout = _PTR(layout);
++	return pango_layout_get_width(pango_layout) / PANGO_SCALE;
  }
  
 -JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1top(JNIEnv *env, jobject object, jlong layout, jint line)
-+JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1width(JNIEnv *env, jclass clazz, jlong layout, jint width)
++JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1count(JNIEnv *env, jclass clazz, jlong layout)
  {
 -	int baseline;
 -	PangoRectangle logical_rect;
 -	get_line_metrics(_PTR(layout), line, &baseline, &logical_rect);
 -	return baseline - PANGO_ASCENT(logical_rect) / PANGO_SCALE;
 +	PangoLayout *pango_layout = _PTR(layout);
-+	pango_layout_set_width(pango_layout, width * PANGO_SCALE);
++	return pango_layout_get_line_count(pango_layout);
  }
  
 -JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1bottom(JNIEnv *env, jobject object, jlong layout, jint line)
-+JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1width(JNIEnv *env, jclass clazz, jlong layout)
++JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1start(JNIEnv *env, jclass clazz, jlong layout, jint line)
  {
 -	int baseline;
 -	PangoRectangle logical_rect;
 -	get_line_metrics(_PTR(layout), line, &baseline, &logical_rect);
 -	return baseline + PANGO_DESCENT(logical_rect) / PANGO_SCALE;
 +	PangoLayout *pango_layout = _PTR(layout);
-+	return pango_layout_get_width(pango_layout) / PANGO_SCALE;
++	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(pango_layout, line);
++	return utf16_offset(pango_layout_get_text(pango_layout), pango_layout_line_get_start_index(pango_line));
  }
  
 -JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1left(JNIEnv *env, jobject object, jlong layout, jint line)
-+JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1count(JNIEnv *env, jclass clazz, jlong layout)
++JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1end(JNIEnv *env, jclass clazz, jlong layout, jint line)
  {
 -	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(PANGO_LAYOUT(_PTR(layout)), line);
 -	PangoRectangle logical_rect;
 -	pango_layout_line_get_extents(pango_line, NULL, &logical_rect);
 -	return logical_rect.x / PANGO_SCALE;
 +	PangoLayout *pango_layout = _PTR(layout);
-+	return pango_layout_get_line_count(pango_layout);
++	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(pango_layout, line);
++	return utf16_offset(pango_layout_get_text(pango_layout), pango_layout_line_get_start_index(pango_line) + pango_layout_line_get_length(pango_line));
  }
  
 -JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1right(JNIEnv *env, jobject object, jlong layout, jint line)
-+JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1start(JNIEnv *env, jclass clazz, jlong layout, jint line)
++JNIEXPORT jboolean JNICALL Java_android_text_Layout_native_1is_1line_1rtl(JNIEnv *env, jclass clazz, jlong layout, jint line)
  {
 -	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(PANGO_LAYOUT(_PTR(layout)), line);
 -	PangoRectangle logical_rect;
 -	pango_layout_line_get_extents(pango_line, NULL, &logical_rect);
 -	return (logical_rect.x + logical_rect.width) / PANGO_SCALE;
-+	PangoLayout *pango_layout = _PTR(layout);
-+	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(pango_layout, line);
-+	return utf16_offset(pango_layout_get_text(pango_layout), pango_layout_line_get_start_index(pango_line));
++	return pango_layout_line_get_resolved_direction(pango_layout_get_line_readonly(_PTR(layout), line)) == PANGO_DIRECTION_RTL;
  }
  
 -JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1width(JNIEnv *env, jobject object, jlong layout, jint line)
-+JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1end(JNIEnv *env, jclass clazz, jlong layout, jint line)
++JNIEXPORT jboolean JNICALL Java_android_text_Layout_native_1is_1char_1rtl(JNIEnv *env, jclass clazz, jlong layout, jint offset)
  {
 -	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(PANGO_LAYOUT(_PTR(layout)), line);
 -	PangoRectangle logical_rect;
 -	pango_layout_line_get_extents(pango_line, NULL, &logical_rect);
 -	return logical_rect.width / PANGO_SCALE;
 +	PangoLayout *pango_layout = _PTR(layout);
-+	PangoLayoutLine *pango_line = pango_layout_get_line_readonly(pango_layout, line);
-+	return utf16_offset(pango_layout_get_text(pango_layout), pango_layout_line_get_start_index(pango_line) + pango_layout_line_get_length(pango_line));
++	return pango_layout_get_direction(pango_layout, byte_index(pango_layout_get_text(pango_layout), offset)) == PANGO_DIRECTION_RTL;
  }
  
 -JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1baseline(JNIEnv *env, jobject object, jlong layout, jint line)
@@ -5355,29 +5371,58 @@ index 98e33a9..19ca829 100644
  }
  
 -JNIEXPORT void JNICALL Java_android_text_Layout_native_1set_1ellipsize(JNIEnv *env, jobject object, jlong layout, jint ellipsize_mode, jfloat ellipsize_width)
++/* The dots stand for the first letter that is left out, so they are on the side to which it is read, as on Android.
++ * Pango takes the direction of all that is left out: a full stop at the end puts them at the wrong end of an English line in Arabic. */
++static const char *direction_mark(PangoLayoutLine *line, const char *left_out)
+ {
+-	PangoLayout *pango_layout = _PTR(layout);
+-	pango_layout_set_ellipsize(pango_layout, (PangoEllipsizeMode)ellipsize_mode);
+-	pango_layout_set_width(pango_layout, ellipsize_width * PANGO_SCALE);
++	if (*left_out == '\n') /* that is read as its paragraph is */
++		return "";
++	PangoDirection direction = pango_find_base_dir(left_out, -1);
++	if (direction == PANGO_DIRECTION_NEUTRAL || direction == pango_layout_line_get_resolved_direction(line))
++		return "";
++	return direction == PANGO_DIRECTION_RTL ? "\u200F" : "\u200E";
+ }
+ 
+-JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1ellipsis_1count(JNIEnv *env, jobject object, jlong layout, jint line)
 +/* Returns whether something is left out. */
 +JNIEXPORT jboolean JNICALL Java_android_text_Layout_native_1set_1ellipsize(JNIEnv *env, jclass clazz, jlong layout, jint ellipsize_mode, jint max_lines)
  {
  	PangoLayout *pango_layout = _PTR(layout);
- 	pango_layout_set_ellipsize(pango_layout, (PangoEllipsizeMode)ellipsize_mode);
--	pango_layout_set_width(pango_layout, ellipsize_width * PANGO_SCALE);
--}
--
--JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1ellipsis_1count(JNIEnv *env, jobject object, jlong layout, jint line)
--{
--	PangoLayout *pango_layout = _PTR(layout);
+-	return pango_layout_is_ellipsized(pango_layout);
++	pango_layout_set_ellipsize(pango_layout, (PangoEllipsizeMode)ellipsize_mode);
 +	pango_layout_set_height(pango_layout, -max_lines);
++	const char *text = pango_layout_get_text(pango_layout);
++	const char *mark = "";
++	int end = -1;
 +	/* Pango counts the lines of each paragraph, Android those of the text */
-+	if (pango_layout_get_line_count(pango_layout) > max_lines) {
++	bool more_lines = pango_layout_get_line_count(pango_layout) > max_lines;
++	if (more_lines) {
 +		PangoLayoutLine *line = pango_layout_get_line_readonly(pango_layout, max_lines - 1);
-+		char *text = g_strndup(pango_layout_get_text(pango_layout), pango_layout_line_get_start_index(line) + pango_layout_line_get_length(line));
-+		char *shortened = g_strconcat(g_strchomp(text), "\u2026", NULL);
++		end = pango_layout_line_get_start_index(line) + pango_layout_line_get_length(line);
++		mark = direction_mark(line, text + end);
++	} else if (!pango_layout_is_ellipsized(pango_layout)) {
++		return FALSE;
++	} else if (ellipsize_mode == PANGO_ELLIPSIZE_END) {
++		PangoLayoutLine *line = pango_layout_get_line_readonly(pango_layout, pango_layout_get_line_count(pango_layout) - 1);
++		for (GSList *l = line->runs; l; l = l->next) {
++			PangoItem *item = ((PangoLayoutRun *)l->data)->item;
++			if (item->analysis.flags & PANGO_ANALYSIS_FLAG_IS_ELLIPSIS) {
++				end = item->offset;
++				mark = direction_mark(line, text + end);
++			}
++		}
++	}
++	if (more_lines || *mark) {
++		char *shown = g_strndup(text, end);
++		char *shortened = g_strconcat(more_lines ? g_strchomp(shown) : shown, "\u2026", mark, NULL);
 +		pango_layout_set_text(pango_layout, shortened, -1);
 +		g_free(shortened);
-+		g_free(text);
-+		return TRUE;
++		g_free(shown);
 +	}
- 	return pango_layout_is_ellipsized(pango_layout);
++	return TRUE;
  }
  
 -JNIEXPORT void JNICALL Java_android_text_Layout_native_1draw(JNIEnv *env, jobject object, jlong layout, jlong snapshot_ptr, jlong paint_ptr)
@@ -5390,11 +5435,8 @@ index 98e33a9..19ca829 100644
 +	float y = baseline - (float)pango_layout_get_baseline(pango_layout) / PANGO_SCALE;
  
 -	gtk_snapshot_append_layout(snapshot, pango_layout, &android_paint->color);
-+	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, y));
-+	android_paint_draw_layout(android_paint, snapshot, pango_layout, &android_paint->color);
-+	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, -y));
- }
- 
+-}
+-
 -JNIEXPORT void JNICALL Java_android_text_Layout_native_1draw_1custom_1canvas(JNIEnv *env, jobject object, jlong layout, jobject canvas, jobject paint)
 -{
 -	PangoLayout *pango_layout = PANGO_LAYOUT(_PTR(layout));
@@ -5414,8 +5456,11 @@ index 98e33a9..19ca829 100644
 -	} while (pango_layout_iter_next_line(pango_iter));
 -
 -	pango_layout_iter_free(pango_iter);
--}
--
++	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, y));
++	android_paint_draw_layout(android_paint, snapshot, pango_layout, &android_paint->color);
++	gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(0, -y));
+ }
+ 
 -JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1for_1offset(JNIEnv *env, jclass class, jlong layout, jint offset)
 +JNIEXPORT jint JNICALL Java_android_text_Layout_native_1get_1line_1for_1offset(JNIEnv *env, jclass clazz, jlong layout, jint offset)
  {
@@ -5465,7 +5510,7 @@ index 98e33a9..19ca829 100644
  {
  	PangoLayout *pango_layout = _PTR(layout);
  	int width;
-@@ -232,8 +267,7 @@ JNIEXPORT jfloat JNICALL Java_android_text_Layout_native_1get_1desired_1width(JN
+@@ -232,8 +310,7 @@ JNIEXPORT jfloat JNICALL Java_android_text_Layout_native_1get_1desired_1width(JN
  	return (jfloat)width / PANGO_SCALE;
  }
  
@@ -11619,9 +11664,19 @@ index 82e5453..6362d65 100644
  				Slog.e(TAG, "!!!!!!! hasSystemFeature: case >" + name + "< is not implemented yet");
  				return false;
 diff --git a/src/api-impl/android/content/res/Configuration.java b/src/api-impl/android/content/res/Configuration.java
-index 257bef6..aee06b3 100644
+index 257bef6..bc978fa 100644
 --- a/src/api-impl/android/content/res/Configuration.java
 +++ b/src/api-impl/android/content/res/Configuration.java
+@@ -17,8 +17,8 @@
+ package android.content.res;
+ 
+ import android.content.pm.ActivityInfo;
+-// import android.text.TextUtils;
+ import android.os.LocaleList;
++import android.text.TextUtils;
+ import android.view.View;
+ import java.util.Locale;
+ 
 @@ -70,7 +70,7 @@ public final class Configuration implements Comparable<Configuration> {
  	 * <a href="{@docRoot}guide/topics/resources/providing-resources.html#LocaleQualifier">locale</a>
  	 * resource qualifier.
@@ -11662,6 +11717,15 @@ index 257bef6..aee06b3 100644
  	}
  
  	/**
+@@ -1579,7 +1575,7 @@ public final class Configuration implements Comparable<Configuration> {
+ 	public void setLayoutDirection(Locale locale) {
+ 		// There is a "1" difference between the configuration values for
+ 		// layout direction and View constants for layout direction, just add "1".
+-		final int layoutDirection = 1 /*+ TextUtils.getLayoutDirectionFromLocale(locale)*/;
++		final int layoutDirection = 1 + TextUtils.getLayoutDirectionFromLocale(locale);
+ 		screenLayout = (screenLayout & ~SCREENLAYOUT_LAYOUTDIR_MASK) | (layoutDirection << SCREENLAYOUT_LAYOUTDIR_SHIFT);
+ 	}
+ 
 diff --git a/src/api-impl/android/content/res/Resources.java b/src/api-impl/android/content/res/Resources.java
 index 0f7091f..a2b6ee7 100644
 --- a/src/api-impl/android/content/res/Resources.java
@@ -18383,7 +18447,7 @@ index bd945c8..5864b7d 100644
 +    }
  }
 diff --git a/src/api-impl/android/text/BoringLayout.java b/src/api-impl/android/text/BoringLayout.java
-index 4222aa2..de81358 100644
+index 4222aa2..638c226 100644
 --- a/src/api-impl/android/text/BoringLayout.java
 +++ b/src/api-impl/android/text/BoringLayout.java
 @@ -3,10 +3,12 @@ package android.text;
@@ -18391,7 +18455,7 @@ index 4222aa2..de81358 100644
  
  	public BoringLayout(CharSequence source, TextPaint paint, int outerwidth, Layout.Alignment align, float spacingMult, float spacingAdd, BoringLayout.Metrics metrics, boolean includePad) {
 -		super(source, paint, outerwidth, align, spacingMult, spacingAdd);
-+		super(source, paint, outerwidth, align, spacingMult, spacingAdd, includePad, null, 0, Integer.MAX_VALUE);
++		super(source, paint, outerwidth, align, null, spacingMult, spacingAdd, includePad, null, 0, Integer.MAX_VALUE);
  	}
  
 -	public static class Metrics {};
@@ -18661,7 +18725,7 @@ index 0000000..d7feb78
 +	}
 +}
 diff --git a/src/api-impl/android/text/Layout.java b/src/api-impl/android/text/Layout.java
-index ccc543a..12cf40b 100644
+index ccc543a..ac2a693 100644
 --- a/src/api-impl/android/text/Layout.java
 +++ b/src/api-impl/android/text/Layout.java
 @@ -4,6 +4,9 @@ import android.atl.GskCanvas;
@@ -18674,8 +18738,13 @@ index ccc543a..12cf40b 100644
  import android.text.style.ReplacementSpan;
  
  public class Layout {
-@@ -18,64 +21,241 @@ public class Layout {
+@@ -16,66 +19,256 @@ public class Layout {
+ 		ALIGN_RIGHT,
+ 	}
  
++	public static final int DIR_LEFT_TO_RIGHT = 1;
++	public static final int DIR_RIGHT_TO_LEFT = -1;
++
  	public class Directions {}
  
 -	long layout; // native PangoLayout
@@ -18707,11 +18776,11 @@ index ccc543a..12cf40b 100644
 -		}
 -		String str = text != null ? text.toString() : "";
 -		this.text = str;
-+		this(text, paint, width, align, spacingMult, spacingAdd, false, null, 0, Integer.MAX_VALUE);
++		this(text, paint, width, align, null, spacingMult, spacingAdd, false, null, 0, Integer.MAX_VALUE);
 +	}
 +
 +	/** Without ellipsize, max_lines cuts nothing: Android leaves that to who draws. */
-+	Layout(CharSequence text, TextPaint paint, int width, Alignment align, float spacingMult, float spacingAdd,
++	Layout(CharSequence text, TextPaint paint, int width, Alignment align, TextDirectionHeuristic textDir, float spacingMult, float spacingAdd,
 +	       boolean includePad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth, int maxLines) {
 +		this.text = text != null ? text : "";
  		this.paint = paint;
@@ -18723,8 +18792,15 @@ index ccc543a..12cf40b 100644
 +		boolean cut = ellipsize != null && ellipsize != TextUtils.TruncateAt.MARQUEE;
 +		if (cut && ellipsizedWidth > 0 && ellipsizedWidth < width)
 +			width = ellipsizedWidth;
-+		layout = createNative(this.text, paint, width);
-+		native_set_alignment(layout, this.align == Alignment.ALIGN_CENTER ? 1 : this.align == Alignment.ALIGN_OPPOSITE || this.align == Alignment.ALIGN_RIGHT ? 2 : 0);
++		if (textDir == null)
++			textDir = TextDirectionHeuristics.FIRSTSTRONG_LTR;
++		boolean rtl = textDir.isRtl(this.text, 0, this.text.length());
++		// Pango finds the direction of each paragraph as these two do
++		boolean by_paragraph = textDir == TextDirectionHeuristics.FIRSTSTRONG_LTR || textDir == TextDirectionHeuristics.FIRSTSTRONG_RTL;
++		layout = createNative(this.text, paint, width, rtl, by_paragraph);
++		// Pango swaps the sides for a paragraph of the other direction
++		boolean right = this.align == Alignment.ALIGN_RIGHT || this.align == (rtl ? Alignment.ALIGN_NORMAL : Alignment.ALIGN_OPPOSITE);
++		native_set_alignment(layout, this.align == Alignment.ALIGN_CENTER ? 1 : right ? 2 : 0);
 +		Paint.FontMetricsInt metrics = paint.getFontMetricsInt();
 +		if (!(this.text instanceof Spanned)) // before Pango is asked for the lines, else it makes them again
 +			native_set_line_height(layout, metrics.descent - metrics.ascent + extraBelow(metrics));
@@ -18734,8 +18810,8 @@ index ccc543a..12cf40b 100644
 +	}
 +
 +	/** Spans change the font, color or lines of a part of the text, or leave a gap for something else. */
-+	private static long createNative(CharSequence text, TextPaint paint, int width) {
-+		long layout = native_constructor(text.toString(), paint.paint, width);
++	private static long createNative(CharSequence text, TextPaint paint, int width, boolean rtl, boolean byParagraph) {
++		long layout = native_constructor(text.toString(), paint.paint, width, rtl, byParagraph);
 +		if (!(text instanceof Spanned))
 +			return layout;
 +		Spanned spanned = (Spanned)text;
@@ -18941,19 +19017,23 @@ index ccc543a..12cf40b 100644
 +		for (ReplacementSpan span : spanned.getSpans(0, text.length(), ReplacementSpan.class)) {
 +			int start = spanned.getSpanStart(span);
 +			int line = getLineForOffset(start);
-+			span.draw(canvas, text, start, spanned.getSpanEnd(span), getPrimaryHorizontal(start), getLineTop(line), getLineBaseline(line), getLineBottom(line), paint);
++			float x = getPrimaryHorizontal(start); // the right edge of what is read from there
++			if (isRtlCharAt(start))
++				x -= span.getSize(paint, text, start, spanned.getSpanEnd(span), null);
++			span.draw(canvas, text, start, spanned.getSpanEnd(span), x, getLineTop(line), getLineBaseline(line), getLineBottom(line), paint);
 +		}
  	}
  
  	public void draw(Canvas canvas, Path selectionHighlight, Paint paint, int selectionOffset) {
-@@ -83,65 +263,60 @@ public class Layout {
+@@ -83,65 +276,62 @@ public class Layout {
  	}
  
  	public int getParagraphDirection(int line) {
 -		if (line < 0 || line >= getLineCount())
 -			throw new ArrayIndexOutOfBoundsException();
+-		return /*DIR_LEFT_TO_RIGHT*/ 1;
 +		checkLine(line);
- 		return /*DIR_LEFT_TO_RIGHT*/ 1;
++		return native_is_line_rtl(layout, line) ? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT;
  	}
  
  	public static float getDesiredWidth(CharSequence source, int start, int end, TextPaint paint) {
@@ -18964,7 +19044,7 @@ index ccc543a..12cf40b 100644
  	public static float getDesiredWidth(CharSequence source, TextPaint paint) {
 -		long layout = native_constructor(source != null ? source.toString() : "", paint.paint, -1);
 -		float width = native_get_desired_width(layout);
-+		long layout = createNative(source != null ? source : "", paint, -1);
++		long layout = createNative(source != null ? source : "", paint, -1, false, true);
 +		// Pango leaves out the space after the last letter, but wants room for it when it breaks lines
 +		float width = native_get_desired_width(layout) + paint.getLetterSpacing() * paint.getTextSize();
  		native_free(layout);
@@ -19002,7 +19082,10 @@ index ccc543a..12cf40b 100644
 -	public int getBottomPadding() { return 5; }
 +	public int getBottomPadding() { return bottom_padding; }
  
- 	public boolean isRtlCharAt(int offset) { return false; }
+-	public boolean isRtlCharAt(int offset) { return false; }
++	public boolean isRtlCharAt(int offset) {
++		return native_is_char_rtl(layout, offset);
++	}
  
  	public float getSecondaryHorizontal(int offset) {
 -		if (getLineDirections(0) == null)
@@ -19031,7 +19114,7 @@ index ccc543a..12cf40b 100644
  		return native_get_primary_horizontal(layout, offset);
  	}
  
-@@ -149,143 +324,123 @@ public class Layout {
+@@ -149,143 +339,125 @@ public class Layout {
  		return native_get_line_for_offset(layout, offset);
  	}
  
@@ -19208,7 +19291,9 @@ index ccc543a..12cf40b 100644
 -	protected native int native_get_offset_for_horizontal(long layout, int line, float x);
 -	protected static native float native_get_desired_width(long layout);
 -	protected static native void native_free(long layout);
-+	private static native long native_constructor(String text, long paint, int width);
++	private static native long native_constructor(String text, long paint, int width, boolean rtl, boolean by_paragraph);
++	private static native boolean native_is_line_rtl(long layout, int line);
++	private static native boolean native_is_char_rtl(long layout, int offset);
 +	private static native void native_set_span(long layout, int start, int end, long paint, int background);
 +	private static native void native_set_gap(long layout, int start, int end, int width, int ascent, int descent);
 +	private static native void native_set_alignment(long layout, int alignment);
@@ -19232,32 +19317,32 @@ index ccc543a..12cf40b 100644
 +	private static native void native_free(long layout);
  }
 diff --git a/src/api-impl/android/text/StaticLayout.java b/src/api-impl/android/text/StaticLayout.java
-index 8e2f31e..f8c32f3 100644
+index 8e2f31e..478605d 100644
 --- a/src/api-impl/android/text/StaticLayout.java
 +++ b/src/api-impl/android/text/StaticLayout.java
-@@ -8,45 +8,78 @@ public class StaticLayout extends Layout {
+@@ -8,45 +8,82 @@ public class StaticLayout extends Layout {
  	                    float spacingmult, float spacingadd,
  	                    boolean includepad,
  	                    TextUtils.TruncateAt ellipsize, int ellipsizedWidth, int maxLines) {
 -		super(source, paint, outerwidth, align, spacingmult, spacingadd);
-+		super(part(source, bufstart, bufend), paint, outerwidth, align, spacingmult, spacingadd, includepad, ellipsize, ellipsizedWidth, maxLines);
++		super(part(source, bufstart, bufend), paint, outerwidth, align, textDir, spacingmult, spacingadd, includepad, ellipsize, ellipsizedWidth, maxLines);
  	}
  
  	public StaticLayout(CharSequence source, TextPaint paint, int outerwidth, Alignment align, float spacingmult, float spacingadd, boolean includepad) {
 -		super(source, paint, outerwidth, align, spacingmult, spacingadd);
-+		super(source, paint, outerwidth, align, spacingmult, spacingadd, includepad, null, 0, Integer.MAX_VALUE);
++		super(source, paint, outerwidth, align, null, spacingmult, spacingadd, includepad, null, 0, Integer.MAX_VALUE);
  	}
  
  	public StaticLayout(CharSequence source, int start, int end, TextPaint paint, int outerwidth, Alignment align, float spacingmult, float spacingadd, boolean includepad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth) {
 -		super(source, paint, outerwidth, align, spacingmult, spacingadd);
 -		if (ellipsize != null)
 -			native_set_ellipsize(layout, ellipsize == null ? 0 : ellipsize.ordinal() + 1, ellipsizedWidth);
-+		super(part(source, start, end), paint, outerwidth, align, spacingmult, spacingadd, includepad, ellipsize, ellipsizedWidth, Integer.MAX_VALUE);
++		super(part(source, start, end), paint, outerwidth, align, null, spacingmult, spacingadd, includepad, ellipsize, ellipsizedWidth, Integer.MAX_VALUE);
  	}
  
  	public StaticLayout(CharSequence source, int start, int end, TextPaint paint, int outerwidth, Alignment align, float spacingmult, float spacingadd, boolean includepad) {
 -		super(source, paint, outerwidth, align, spacingmult, spacingadd);
-+		super(part(source, start, end), paint, outerwidth, align, spacingmult, spacingadd, includepad, null, 0, Integer.MAX_VALUE);
++		super(part(source, start, end), paint, outerwidth, align, null, spacingmult, spacingadd, includepad, null, 0, Integer.MAX_VALUE);
  	}
  
 -	public static class Builder {
@@ -19272,6 +19357,7 @@ index 8e2f31e..f8c32f3 100644
 +		private TextPaint paint;
 +		private int width;
 +		private Alignment align = Alignment.ALIGN_NORMAL;
++		private TextDirectionHeuristic text_dir;
 +		private int max_lines = Integer.MAX_VALUE;
 +		private TextUtils.TruncateAt ellipsize;
 +		private int ellipsized_width;
@@ -19289,7 +19375,11 @@ index 8e2f31e..f8c32f3 100644
  			return builder;
  		}
  
- 		public Builder setTextDirection(TextDirectionHeuristic textDir) { return this; }
+-		public Builder setTextDirection(TextDirectionHeuristic textDir) { return this; }
++		public Builder setTextDirection(TextDirectionHeuristic textDir) {
++			text_dir = textDir;
++			return this;
++		}
  
 -		public Builder setAlignment(Alignment align) { return this; }
 +		public Builder setAlignment(Alignment align) {
@@ -19330,13 +19420,13 @@ index 8e2f31e..f8c32f3 100644
  
  		public Builder setBreakStrategy(int strategy) { return this; }
  
-@@ -56,6 +89,8 @@ public class StaticLayout extends Layout {
+@@ -56,6 +93,8 @@ public class StaticLayout extends Layout {
  
  		public Builder setJustificationMode(int mode) { return this; }
  
 -		public StaticLayout build() { return layout; }
 +		public StaticLayout build() {
-+			return new StaticLayout(text, 0, text.length(), paint, width, align, null, spacing_mult, spacing_add, include_pad, ellipsize, ellipsized_width, max_lines);
++			return new StaticLayout(text, 0, text.length(), paint, width, align, text_dir, spacing_mult, spacing_add, include_pad, ellipsize, ellipsized_width, max_lines);
 +		}
  	}
  }
@@ -19738,7 +19828,7 @@ index c8e094f..995f950 100644
 -	}
  }
 diff --git a/src/api-impl/android/text/TextUtils.java b/src/api-impl/android/text/TextUtils.java
-index 70f2b69..c39defa 100644
+index 70f2b69..f9a2db3 100644
 --- a/src/api-impl/android/text/TextUtils.java
 +++ b/src/api-impl/android/text/TextUtils.java
 @@ -1,3 +1,4 @@
@@ -19746,10 +19836,11 @@ index 70f2b69..c39defa 100644
  /*
   * most of this file:
   *
-@@ -18,12 +19,105 @@
+@@ -18,14 +19,109 @@
  
  package android.text;
  
++import android.icu.util.ULocale;
 +import android.os.Parcel;
 +import android.os.Parcelable;
 +import android.text.style.AbsoluteSizeSpan;
@@ -19761,6 +19852,7 @@ index 70f2b69..c39defa 100644
 +import android.text.style.TypefaceSpan;
 +import android.text.style.URLSpan;
 +import android.text.style.UnderlineSpan;
++import android.view.View;
  import com.android.internal.util.ArrayUtils;
  import java.util.Iterator;
  import java.util.Locale;
@@ -19850,9 +19942,12 @@ index 70f2b69..c39defa 100644
 +	};
 +
  	public static int getLayoutDirectionFromLocale(Locale locale) {
- 		return 0 /*LTR*/; // FIXME
+-		return 0 /*LTR*/; // FIXME
++		return locale != null && ULocale.forLocale(locale).isRightToLeft() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR;
  	}
-@@ -347,6 +441,16 @@ public class TextUtils {
+ 
+ 	/* split */
+@@ -347,6 +443,16 @@ public class TextUtils {
  
  	private static char[] sTemp = null;
  
@@ -21737,7 +21832,7 @@ index be2ff15..d049e6d 100644
 +	}
  }
 diff --git a/src/api-impl/android/view/View.java b/src/api-impl/android/view/View.java
-index 1c32191..f82d023 100644
+index 1c32191..3148f84 100644
 --- a/src/api-impl/android/view/View.java
 +++ b/src/api-impl/android/view/View.java
 @@ -19,6 +19,7 @@ import android.graphics.Matrix;
@@ -21748,7 +21843,7 @@ index 1c32191..f82d023 100644
  import android.graphics.Rect;
  import android.graphics.drawable.ColorDrawable;
  import android.graphics.drawable.Drawable;
-@@ -27,6 +28,7 @@ import android.os.Bundle;
+@@ -27,9 +28,11 @@ import android.os.Bundle;
  import android.os.Handler;
  import android.os.IBinder;
  import android.os.Looper;
@@ -21756,8 +21851,15 @@ index 1c32191..f82d023 100644
  import android.os.Parcelable;
  import android.os.SystemClock;
  import android.os.Vibrator;
-@@ -54,12 +56,13 @@ import java.util.ArrayList;
++import android.text.TextUtils;
+ import android.util.AttributeSet;
+ import android.util.FloatProperty;
+ import android.util.LayoutDirection;
+@@ -52,14 +55,16 @@ import java.lang.reflect.Method;
+ import java.lang.reflect.Modifier;
+ import java.util.ArrayList;
  import java.util.HashMap;
++import java.util.Locale;
  import java.util.Map;
  import java.util.Objects;
 +import java.util.concurrent.ConcurrentHashMap;
@@ -21771,7 +21873,7 @@ index 1c32191..f82d023 100644
  
  	// --- constants from android source
  
-@@ -96,17 +99,7 @@ public class View implements Drawable.Callback {
+@@ -96,17 +101,7 @@ public class View implements Drawable.Callback {
  	 */
  	private static boolean sIgnoreMeasureCache = false;
  
@@ -21789,7 +21891,18 @@ index 1c32191..f82d023 100644
  
  	/**
  	 * Mask for use with setFlags indicating bits used for focus.
-@@ -731,7 +724,7 @@ public class View implements Drawable.Callback {
+@@ -639,6 +634,10 @@ public class View implements Drawable.Callback {
+ 
+ 	public static final int TEXT_DIRECTION_FIRST_STRONG = 1; // 0x1
+ 
++	public static final int TEXT_DIRECTION_FIRST_STRONG_LTR = 6; // 0x6
++
++	public static final int TEXT_DIRECTION_FIRST_STRONG_RTL = 7; // 0x7
++
+ 	public static final int TEXT_DIRECTION_INHERIT = 0; // 0x0
+ 
+ 	public static final int TEXT_DIRECTION_LOCALE = 5; // 0x5
+@@ -731,7 +730,7 @@ public class View implements Drawable.Callback {
  	}
  
  	public interface OnFocusChangeListener {
@@ -21798,7 +21911,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public interface OnCreateContextMenuListener {
-@@ -745,7 +738,7 @@ public class View implements Drawable.Callback {
+@@ -745,7 +744,7 @@ public class View implements Drawable.Callback {
  		 *            context menu should be shown. This information will vary
  		 *            depending on the class of v.
  		 */
@@ -21807,7 +21920,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public interface OnDragListener {}
-@@ -924,6 +917,8 @@ public class View implements Drawable.Callback {
+@@ -924,6 +923,8 @@ public class View implements Drawable.Callback {
  	// --- end of subclasses
  
  	public int id = NO_ID;
@@ -21816,7 +21929,7 @@ index 1c32191..f82d023 100644
  	private int system_ui_visibility = 0;
  	public ViewParent parent;
  	public AttributeSet attrs;
-@@ -933,6 +928,10 @@ public class View implements Drawable.Callback {
+@@ -933,6 +934,10 @@ public class View implements Drawable.Callback {
  	private Object tag;
  	int gravity = -1; // fallback gravity for layout children
  
@@ -21827,7 +21940,7 @@ index 1c32191..f82d023 100644
  	int measuredWidth = 0;
  	int measuredHeight = 0;
  
-@@ -943,6 +942,14 @@ public class View implements Drawable.Callback {
+@@ -943,6 +948,14 @@ public class View implements Drawable.Callback {
  
  	private float translationX = 0;
  	private float translationY = 0;
@@ -21842,7 +21955,7 @@ index 1c32191..f82d023 100644
  
  	private int scrollX = 0;
  	private int scrollY = 0;
-@@ -954,6 +961,8 @@ public class View implements Drawable.Callback {
+@@ -954,6 +967,8 @@ public class View implements Drawable.Callback {
  	private int oldWidthMeasureSpec = -1;
  	private int oldHeightMeasureSpec = -1;
  	private boolean layoutRequested = true;
@@ -21851,7 +21964,7 @@ index 1c32191..f82d023 100644
  	private int oldWidth;
  	private int oldHeight;
  	protected boolean haveCustomMeasure = true;
-@@ -971,7 +980,8 @@ public class View implements Drawable.Callback {
+@@ -971,7 +986,8 @@ public class View implements Drawable.Callback {
  	private boolean duplicateParentState = false;
  
  	private Drawable background;
@@ -21861,15 +21974,19 @@ index 1c32191..f82d023 100644
  	private int mForegroundGravity = Gravity.START | Gravity.TOP;
  
  	private int minWidth = 0;
-@@ -983,7 +993,6 @@ public class View implements Drawable.Callback {
+@@ -981,9 +997,10 @@ public class View implements Drawable.Callback {
+ 	protected int paddingTop = 0;
+ 	protected int paddingRight = 0;
  	protected int paddingBottom = 0;
++	/** given as start and end */
++	private boolean paddingRelative;
  
  	private boolean atl_enabled = true;
 -	private boolean atl_focusable = true;
  
  	private Handler handler;
  
-@@ -1062,8 +1071,9 @@ public class View implements Drawable.Callback {
+@@ -1062,8 +1079,9 @@ public class View implements Drawable.Callback {
  
  		TypedArray a = context.obtainStyledAttributes(attrs, com.android.internal.R.styleable.View, defStyle, defStyleRes);
  		this.id = a.getResourceId(com.android.internal.R.styleable.View_id, View.NO_ID);
@@ -21880,7 +21997,7 @@ index 1c32191..f82d023 100644
  		if (a.hasValue(com.android.internal.R.styleable.View_background)) {
  			try {
  				Drawable background = a.getDrawable(com.android.internal.R.styleable.View_background);
-@@ -1076,8 +1086,18 @@ public class View implements Drawable.Callback {
+@@ -1076,8 +1094,18 @@ public class View implements Drawable.Callback {
  			}
  		}
  		if (a.hasValue(com.android.internal.R.styleable.View_focusable)) {
@@ -21901,7 +22018,7 @@ index 1c32191..f82d023 100644
  		if (a.hasValue(com.android.internal.R.styleable.View_visibility)) {
  			visibility = VISIBILITY_FLAGS[a.getInt(com.android.internal.R.styleable.View_visibility, 0)];
  			native_setVisibility(widget, visibility, alpha, atl_enabled);
-@@ -1110,16 +1130,16 @@ public class View implements Drawable.Callback {
+@@ -1110,22 +1138,24 @@ public class View implements Drawable.Callback {
  				paddingTop = paddingVertical;
  				paddingBottom = paddingVertical;
  			} else {
@@ -21922,7 +22039,24 @@ index 1c32191..f82d023 100644
  
  				if (paddingStart >= 0)
  					paddingLeft = paddingStart;
-@@ -1148,6 +1168,33 @@ public class View implements Drawable.Callback {
+ 
+ 				if (paddingEnd >= 0)
+ 					paddingRight = paddingEnd;
++
++				paddingRelative = paddingStart >= 0 || paddingEnd >= 0;
+ 			}
+ 		}
+ 
+@@ -1138,6 +1168,8 @@ public class View implements Drawable.Callback {
+ 			int textAlignment = a.getInt(com.android.internal.R.styleable.View_textAlignment, 0);
+ 			setTextAlignment(textAlignment);
+ 		}
++		wantedTextDirection = a.getInt(com.android.internal.R.styleable.View_textDirection, TEXT_DIRECTION_INHERIT);
++		wantedLayoutDirection = a.getInt(com.android.internal.R.styleable.View_layoutDirection, LAYOUT_DIRECTION_INHERIT);
+ 
+ 		String handlerName = a.getString(com.android.internal.R.styleable.View_onClick);
+ 		if (handlerName != null)
+@@ -1148,6 +1180,33 @@ public class View implements Drawable.Callback {
  			setStateListAnimator(AnimatorInflater.loadStateListAnimator(context, resId));
  		}
  		duplicateParentState = a.getBoolean(com.android.internal.R.styleable.View_duplicateParentState, false);
@@ -21956,7 +22090,7 @@ index 1c32191..f82d023 100644
  		a.recycle();
  	}
  
-@@ -1222,17 +1269,36 @@ public class View implements Drawable.Callback {
+@@ -1222,17 +1281,36 @@ public class View implements Drawable.Callback {
  			native_drawChildren(widget, ((GskCanvas)canvas).snapshot);
  	}
  
@@ -21994,7 +22128,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public View(Context context) {
-@@ -1263,7 +1329,14 @@ public class View implements Drawable.Callback {
+@@ -1263,7 +1341,14 @@ public class View implements Drawable.Callback {
  
  		native_setLayoutParams(widget, params.width, params.height, leftMargin, topMargin, rightMargin, bottomMargin);
  
@@ -22009,7 +22143,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public ViewGroup.LayoutParams getLayoutParams() {
-@@ -1303,7 +1376,9 @@ public class View implements Drawable.Callback {
+@@ -1303,7 +1388,9 @@ public class View implements Drawable.Callback {
  
  		@Override
  		public void run() {
@@ -22020,7 +22154,7 @@ index 1c32191..f82d023 100644
  		}
  	}
  
-@@ -1312,8 +1387,11 @@ public class View implements Drawable.Callback {
+@@ -1312,8 +1399,11 @@ public class View implements Drawable.Callback {
  	@Export
  	public boolean onTouchEvent(MotionEvent event) {
  		if (isClickable() || isLongClickable()) {
@@ -22032,7 +22166,7 @@ index 1c32191..f82d023 100644
  					if (isLongClickable()) {
  						cancelLongPress();
  						pendingLongClick = new LongClickRunnable();
-@@ -1321,17 +1399,25 @@ public class View implements Drawable.Callback {
+@@ -1321,17 +1411,25 @@ public class View implements Drawable.Callback {
  					}
  					return true;
  				case MotionEvent.ACTION_MOVE:
@@ -22061,7 +22195,7 @@ index 1c32191..f82d023 100644
  					return true;
  			}
  		}
-@@ -1364,6 +1450,19 @@ public class View implements Drawable.Callback {
+@@ -1364,6 +1462,19 @@ public class View implements Drawable.Callback {
  		return bottom - top;
  	}
  
@@ -22081,7 +22215,7 @@ index 1c32191..f82d023 100644
  	protected native long native_constructor(Context context, AttributeSet attrs); // will create a custom GtkWidget with a custom drawing function
  	public native void native_setLayoutParams(long widget, int width, int height, int leftMargin, int topMargin, int rightMargin, int bottomMargin);
  	protected native void native_destructor(long widget);
-@@ -1400,30 +1499,420 @@ public class View implements Drawable.Callback {
+@@ -1400,30 +1511,422 @@ public class View implements Drawable.Callback {
  		this.id = id;
  	}
  
@@ -22368,6 +22502,8 @@ index 1c32191..f82d023 100644
 +		if (isWindowRoot)
 +			return;
 +		isWindowRoot = true;
++		if (wantedLayoutDirection == LAYOUT_DIRECTION_INHERIT)
++			setLayoutDirection(getResources().getConfiguration().getLayoutDirection());
 +		native_registerWindowRoot(widget);
 +	}
 +	private native void native_registerWindowRoot(long widget);
@@ -22418,7 +22554,7 @@ index 1c32191..f82d023 100644
 +				break;
 +			default:
 +				return android.media.session.MediaSession.dispatchMediaKey(event);
-+		}
+ 		}
 +		if (event.getAction() == KeyEvent.ACTION_DOWN)
 +			moveFocus(direction);
 +		return true; // or GTK would move its focus
@@ -22429,7 +22565,7 @@ index 1c32191..f82d023 100644
 +		if (focus == null) {
 +			restoreDefaultFocus();
 +			return;
- 		}
++		}
 +		View next = focus.focusSearch(direction);
 +		if (next != null && next != focus) {
 +			Rect rect = new Rect();
@@ -22511,7 +22647,7 @@ index 1c32191..f82d023 100644
  	private native void nativeRequestFocus(long widget, int direction);
  
  	private native void nativeSetFullscreen(long widget, boolean fullscreen);
-@@ -1542,7 +2031,8 @@ public class View implements Drawable.Callback {
+@@ -1542,7 +2045,8 @@ public class View implements Drawable.Callback {
  				window.view_tree_observer = new ViewTreeObserver(window);
  			return window.view_tree_observer;
  		} else {
@@ -22521,7 +22657,7 @@ index 1c32191..f82d023 100644
  			return floating_observer;
  		}
  	}
-@@ -1551,6 +2041,8 @@ public class View implements Drawable.Callback {
+@@ -1551,6 +2055,8 @@ public class View implements Drawable.Callback {
  
  	public void invalidateDrawable(Drawable drawable) {
  		invalidate();
@@ -22530,7 +22666,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public void scheduleDrawable(Drawable drawable, Runnable runnable, long time) {
-@@ -1582,10 +2074,8 @@ public class View implements Drawable.Callback {
+@@ -1582,10 +2088,8 @@ public class View implements Drawable.Callback {
  			child.parent.onDescendantInvalidated(child, this);
  	}
  
@@ -22542,7 +22678,7 @@ index 1c32191..f82d023 100644
  	}
  
  	native void native_setVisibility(long widget, int visibility, float alpha, boolean sensitive);
-@@ -1604,16 +2094,27 @@ public class View implements Drawable.Callback {
+@@ -1604,16 +2108,28 @@ public class View implements Drawable.Callback {
  			((ViewGroup)parent).requestLayout();
  		}
  		this.visibility = visibility;
@@ -22555,6 +22691,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public void setPadding(int left, int top, int right, int bottom) {
++		paddingRelative = false;
 +		setPaddingInternal(left, top, right, bottom);
 +	}
 +
@@ -22570,7 +22707,21 @@ index 1c32191..f82d023 100644
  	}
  	public native void native_setPadding(long widget, int left, int top, int right, int bottom);
  
-@@ -1719,7 +2220,7 @@ public class View implements Drawable.Callback {
+@@ -1683,11 +2199,11 @@ public class View implements Drawable.Callback {
+ 	}
+ 
+ 	public int getPaddingStart() {
+-		return paddingLeft;
++		return isLayoutRtl() ? paddingRight : paddingLeft;
+ 	}
+ 
+ 	public int getPaddingEnd() {
+-		return paddingRight;
++		return isLayoutRtl() ? paddingLeft : paddingRight;
+ 	}
+ 
+ 	public void postInvalidate() {
+@@ -1719,7 +2235,7 @@ public class View implements Drawable.Callback {
  	}
  
  	public void addOnAttachStateChangeListener(OnAttachStateChangeListener l) {
@@ -22579,7 +22730,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public Context getContext() {
-@@ -1732,7 +2233,6 @@ public class View implements Drawable.Callback {
+@@ -1732,7 +2248,6 @@ public class View implements Drawable.Callback {
  		drawableStateChanged();
  	}
  
@@ -22587,7 +22738,7 @@ index 1c32191..f82d023 100644
  
  	public void setAccessibilityDelegate(AccessibilityDelegate delegate) {}
  
-@@ -1745,7 +2245,9 @@ public class View implements Drawable.Callback {
+@@ -1745,7 +2260,9 @@ public class View implements Drawable.Callback {
  	}
  
  	public void setClickable(boolean clickable) {
@@ -22597,7 +22748,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public void setEnabled(boolean enabled) {
-@@ -1764,13 +2266,12 @@ public class View implements Drawable.Callback {
+@@ -1764,13 +2281,12 @@ public class View implements Drawable.Callback {
  
  	@Export
  	public boolean performLongClick(float x, float y) {
@@ -22615,7 +22766,7 @@ index 1c32191..f82d023 100644
  	}
  	public void setOnLongClickListener(OnLongClickListener listener) {
  		if (!isLongClickable())
-@@ -1788,11 +2289,16 @@ public class View implements Drawable.Callback {
+@@ -1788,11 +2304,16 @@ public class View implements Drawable.Callback {
  
  	@Export
  	public final void measure(int widthMeasureSpec, int heightMeasureSpec) {
@@ -22635,7 +22786,7 @@ index 1c32191..f82d023 100644
  		}
  	}
  
-@@ -1806,12 +2312,12 @@ public class View implements Drawable.Callback {
+@@ -1806,12 +2327,12 @@ public class View implements Drawable.Callback {
  
  	@Export
  	protected int getSuggestedMinimumHeight() {
@@ -22650,7 +22801,7 @@ index 1c32191..f82d023 100644
  	}
  
  	/**
-@@ -1871,19 +2377,36 @@ public class View implements Drawable.Callback {
+@@ -1871,19 +2392,36 @@ public class View implements Drawable.Callback {
  
  	public void layout(int l, int t, int r, int b) {
  		this.layouted = true;
@@ -22690,7 +22841,7 @@ index 1c32191..f82d023 100644
  		in_layout = true;
  		// if the layout is triggered from a native widget, we might not have measured yet
  		if (!(parent instanceof ViewGroup) && (width != getMeasuredWidth() || height != getMeasuredHeight())) {
-@@ -1899,7 +2422,12 @@ public class View implements Drawable.Callback {
+@@ -1899,7 +2437,12 @@ public class View implements Drawable.Callback {
  			for (View child : ((ViewGroup)this).children)
  				child.layouted = false;
  		}
@@ -22704,7 +22855,7 @@ index 1c32191..f82d023 100644
  		// ReactViewGroup has onLayout implemented as no-op, so we need to walk children ourself in such cases
  		if (this instanceof ViewGroup) {
  			for (View child : ((ViewGroup)this).children) {
-@@ -1907,13 +2435,17 @@ public class View implements Drawable.Callback {
+@@ -1907,13 +2450,17 @@ public class View implements Drawable.Callback {
  					child.layout(child.left, child.top, child.right, child.bottom);
  			}
  		}
@@ -22723,7 +22874,7 @@ index 1c32191..f82d023 100644
  	}
  
  	/** Prefill the measureSpec cache, so that AndroidLayout can use it from native code if GTK measure spec is incomplete */
-@@ -1945,17 +2477,38 @@ public class View implements Drawable.Callback {
+@@ -1945,17 +2492,38 @@ public class View implements Drawable.Callback {
  	}
  
  	public void setBackgroundDrawable(Drawable backgroundDrawable) {
@@ -22772,7 +22923,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public int getOverScrollMode() { return 0; }
-@@ -1967,21 +2520,62 @@ public class View implements Drawable.Callback {
+@@ -1967,21 +2535,62 @@ public class View implements Drawable.Callback {
  	public void setScrollContainer(boolean isScrollContainer) {}
  
  	public boolean removeCallbacks(Runnable action) {
@@ -22844,7 +22995,7 @@ index 1c32191..f82d023 100644
  
  	public void setOverScrollMode(int mode) {}
  
-@@ -2025,7 +2619,13 @@ public class View implements Drawable.Callback {
+@@ -2025,7 +2634,13 @@ public class View implements Drawable.Callback {
  		return true;
  	}
  
@@ -22859,7 +23010,7 @@ index 1c32191..f82d023 100644
  
  	public void setTag(int key, Object tag) {
  		tags.put(key, tag);
-@@ -2085,22 +2685,15 @@ public class View implements Drawable.Callback {
+@@ -2085,22 +2700,15 @@ public class View implements Drawable.Callback {
  		}
  	}
  
@@ -22885,7 +23036,7 @@ index 1c32191..f82d023 100644
  
  	public void clearAnimation() {}
  
-@@ -2120,16 +2713,26 @@ public class View implements Drawable.Callback {
+@@ -2120,16 +2728,26 @@ public class View implements Drawable.Callback {
  	}
  
  	public void setTranslationX(float translationX) {
@@ -22918,7 +23069,7 @@ index 1c32191..f82d023 100644
  
  	public void setX(float x) {
  		setTranslationX(x - left);
-@@ -2193,16 +2796,59 @@ public class View implements Drawable.Callback {
+@@ -2193,16 +2811,59 @@ public class View implements Drawable.Callback {
  	}
  
  	public static class BaseSavedState extends AbsSavedState {
@@ -22980,7 +23131,7 @@ index 1c32191..f82d023 100644
  
  	public void setDuplicateParentStateEnabled(boolean enabled) {
  		duplicateParentState = enabled;
-@@ -2220,15 +2866,49 @@ public class View implements Drawable.Callback {
+@@ -2220,15 +2881,49 @@ public class View implements Drawable.Callback {
  
  	public void jumpDrawablesToCurrentState() {}
  
@@ -23033,7 +23184,7 @@ index 1c32191..f82d023 100644
  
  	protected void onAnimationStart() {}
  
-@@ -2265,7 +2945,6 @@ public class View implements Drawable.Callback {
+@@ -2265,11 +2960,55 @@ public class View implements Drawable.Callback {
  
  	public void setOnApplyWindowInsetsListener(View.OnApplyWindowInsetsListener l) {}
  
@@ -23041,7 +23192,57 @@ index 1c32191..f82d023 100644
  	public boolean isClickable() { return clickable; }
  	public boolean isLongClickable() { return longclickable; }
  
-@@ -2277,22 +2956,23 @@ public class View implements Drawable.Callback {
+-	public int getLayoutDirection() { return LAYOUT_DIRECTION_LTR; }
++	private int wantedLayoutDirection;
++	/** what that comes to; it stays LAYOUT_DIRECTION_INHERIT until a parent knows its own */
++	private int layoutDirection = LAYOUT_DIRECTION_INHERIT;
++
++	public int getLayoutDirection() {
++		return isLayoutRtl() ? LAYOUT_DIRECTION_RTL : LAYOUT_DIRECTION_LTR;
++	}
++
++	public boolean isLayoutRtl() {
++		return layoutDirection == LAYOUT_DIRECTION_RTL;
++	}
++
++	public boolean isLayoutDirectionResolved() {
++		return layoutDirection != LAYOUT_DIRECTION_INHERIT;
++	}
++
++	public void setLayoutDirection(int layoutDirection) {
++		if (wantedLayoutDirection != layoutDirection) {
++			wantedLayoutDirection = layoutDirection;
++			resolveLayoutDirection();
++			requestLayout();
++		}
++	}
++
++	/** Android does this before the next layout. Returns whether something changed for this view. */
++	boolean resolveLayoutDirection() {
++		int direction = wantedLayoutDirection;
++		if (direction == LAYOUT_DIRECTION_LOCALE)
++			direction = TextUtils.getLayoutDirectionFromLocale(Locale.getDefault());
++		else if (direction == LAYOUT_DIRECTION_INHERIT && parent instanceof View)
++			direction = ((View)parent).layoutDirection;
++		if (direction == LAYOUT_DIRECTION_INHERIT || direction == layoutDirection)
++			return false;
++		boolean turned = (direction == LAYOUT_DIRECTION_RTL) != isLayoutRtl();
++		layoutDirection = direction;
++		if (turned) {
++			if (layout_params != null)
++				setLayoutParams(layout_params);
++			if (paddingRelative)
++				setPaddingInternal(paddingRight, paddingTop, paddingLeft, paddingBottom);
++		}
++		onRtlPropertiesChanged(direction);
++		return true;
++	}
++
++	public void onRtlPropertiesChanged(int layoutDirection) {}
+ 
+ 	public void setBackground(Drawable background) {
+ 		setBackgroundDrawable(background);
+@@ -2277,22 +3016,23 @@ public class View implements Drawable.Callback {
  
  	private float elevation;
  	public void setElevation(float elevation) {
@@ -23070,7 +23271,7 @@ index 1c32191..f82d023 100644
  	}
  
  	public void setHorizontalScrollBarEnabled(boolean enabled) {}
-@@ -2300,10 +2980,17 @@ public class View implements Drawable.Callback {
+@@ -2300,10 +3040,18 @@ public class View implements Drawable.Callback {
  	public void setVerticalScrollBarEnabled(boolean enabled) {}
  
  	public void postInvalidateOnAnimation() {
@@ -23085,12 +23286,13 @@ index 1c32191..f82d023 100644
  
 -	public void setPaddingRelative(int start, int top, int end, int bottom) {}
 +	public void setPaddingRelative(int start, int top, int end, int bottom) {
-+		setPadding(start, top, end, bottom);
++		paddingRelative = true;
++		setPaddingInternal(isLayoutRtl() ? end : start, top, isLayoutRtl() ? start : end, bottom);
 +	}
  
  	private native boolean nativeIsAttachedToWindow(long widget);
  	public boolean isAttachedToWindow() {
-@@ -2326,14 +3013,18 @@ public class View implements Drawable.Callback {
+@@ -2326,14 +3074,18 @@ public class View implements Drawable.Callback {
  
  	public float getAlpha() { return alpha; }
  
@@ -23111,7 +23313,7 @@ index 1c32191..f82d023 100644
  
  	public boolean hasTransientState() { return false; }
  
-@@ -2341,8 +3032,14 @@ public class View implements Drawable.Callback {
+@@ -2341,8 +3093,14 @@ public class View implements Drawable.Callback {
  		cancelLongPress();
  	}
  
@@ -23128,9 +23330,16 @@ index 1c32191..f82d023 100644
  
  	public void setStateListAnimator(StateListAnimator stateListAnimator) {
  		if (stateListAnimator != null && stateListAnimator.enabledAnimator != null) {
-@@ -2377,7 +3074,25 @@ public class View implements Drawable.Callback {
+@@ -2371,13 +3129,29 @@ public class View implements Drawable.Callback {
+ 		}
+ 	}
  
- 	public boolean isPaddingRelative() { return false; }
+-	public boolean isLayoutDirectionResolved() { return true; }
+-
+ 	public boolean canResolveLayoutDirection() { return true; }
+ 
+-	public boolean isPaddingRelative() { return false; }
++	public boolean isPaddingRelative() { return paddingRelative; }
  
 -	public void setForeground(Drawable foreground) {}
 +	private Drawable foreground;
@@ -23155,7 +23364,7 @@ index 1c32191..f82d023 100644
  
  	public int getForegroundGravity() { return mForegroundGravity; }
  
-@@ -2390,7 +3105,7 @@ public class View implements Drawable.Callback {
+@@ -2390,7 +3164,7 @@ public class View implements Drawable.Callback {
  	public void stopNestedScroll() {}
  
  	public long getDrawingTime() {
@@ -23164,7 +23373,7 @@ index 1c32191..f82d023 100644
  	}
  
  	private boolean keepScreenOn = false;
-@@ -2407,22 +3122,21 @@ public class View implements Drawable.Callback {
+@@ -2407,22 +3181,21 @@ public class View implements Drawable.Callback {
  
  	@Export
  	protected void onAttachedToWindow() {
@@ -23194,7 +23403,7 @@ index 1c32191..f82d023 100644
  		if (keepScreenOn)
  			native_keep_screen_on(widget, false);
  	}
-@@ -2430,12 +3144,18 @@ public class View implements Drawable.Callback {
+@@ -2430,12 +3203,18 @@ public class View implements Drawable.Callback {
  	public void setLayerType(int layerType, Paint paint) {}
  
  	public float getZ() {
@@ -23215,7 +23424,7 @@ index 1c32191..f82d023 100644
  
  	protected int computeHorizontalScrollRange() {
  		return getWidth();
-@@ -2455,7 +3175,25 @@ public class View implements Drawable.Callback {
+@@ -2455,7 +3234,25 @@ public class View implements Drawable.Callback {
  
  	public void setAccessibilityLiveRegion(int mode) {}
  
@@ -23242,7 +23451,7 @@ index 1c32191..f82d023 100644
  
  	public int getMeasuredWidthAndState() {
  		return measuredWidth;
-@@ -2474,11 +3212,9 @@ public class View implements Drawable.Callback {
+@@ -2474,11 +3271,9 @@ public class View implements Drawable.Callback {
  		}
  	}
  
@@ -23256,7 +23465,7 @@ index 1c32191..f82d023 100644
  	}
  
  	@Export
-@@ -2503,25 +3239,14 @@ public class View implements Drawable.Callback {
+@@ -2503,25 +3298,14 @@ public class View implements Drawable.Callback {
  
  	public boolean hasOnClickListeners() { return false; }
  
@@ -23287,7 +23496,7 @@ index 1c32191..f82d023 100644
  	public void setHapticFeedbackEnabled(boolean hapticFeedbackEnabled) {}
  
  	public StateListAnimator getStateListAnimator() { return null; }
-@@ -2530,28 +3255,72 @@ public class View implements Drawable.Callback {
+@@ -2530,28 +3314,72 @@ public class View implements Drawable.Callback {
  
  	public native void getWindowVisibleDisplayFrame(Rect rect);
  
@@ -23312,9 +23521,7 @@ index 1c32191..f82d023 100644
 +			transformChanged();
 +		}
 +	}
- 
--	public float getScaleX() { return 1.f; }
--	public float getScaleY() { return 1.f; }
++
 +	public void setScaleY(float scaleY) {
 +		if (this.scaleY != scaleY) {
 +			this.scaleY = scaleY;
@@ -23336,7 +23543,9 @@ index 1c32191..f82d023 100644
 +			transformChanged();
 +		}
 +	}
-+
+ 
+-	public float getScaleX() { return 1.f; }
+-	public float getScaleY() { return 1.f; }
 +	public void setPivotY(float pivotY) {
 +		if (this.pivotY != pivotY) {
 +			this.pivotY = pivotY;
@@ -23371,27 +23580,43 @@ index 1c32191..f82d023 100644
  
  	public int getWindowSystemUiVisibility() {
  		return 0;
-@@ -2561,9 +3330,9 @@ public class View implements Drawable.Callback {
+@@ -2559,11 +3387,9 @@ public class View implements Drawable.Callback {
  
- 	public void setLayoutDirection(int layoutDirection) {}
+ 	public void setScrollIndicators(int indicators, int mask) {}
  
--	public ColorStateList getBackgroundTintList() { return null; }
+-	public void setLayoutDirection(int layoutDirection) {}
 +	public ColorStateList getBackgroundTintList() { return backgroundTint; }
  
+-	public ColorStateList getBackgroundTintList() { return null; }
+-
 -	public PorterDuff.Mode getBackgroundTintMode() { return null; }
 +	public PorterDuff.Mode getBackgroundTintMode() { return backgroundTintMode; }
  
  	public String getTransitionName() { return null; }
  
-@@ -2575,7 +3344,6 @@ public class View implements Drawable.Callback {
+@@ -2573,9 +3399,19 @@ public class View implements Drawable.Callback {
+ 		return false; // FIXME
+ 	}
  
- 	public void setTextDirection(int textDirection) {}
+-	public void setTextDirection(int textDirection) {}
++	private int wantedTextDirection;
++
++	public void setTextDirection(int textDirection) {
++		wantedTextDirection = textDirection;
++		requestLayout();
++	}
++
++	public int getTextDirection() {
++		if (wantedTextDirection != TEXT_DIRECTION_INHERIT)
++			return wantedTextDirection;
++		return parent instanceof View ? ((View)parent).getTextDirection() : TEXT_DIRECTION_FIRST_STRONG;
++	}
  
 -	public Drawable getForeground() { return null; }
  
  	public void setScrollbarFadingEnabled(boolean fadeEnabled) {}
  
-@@ -2602,7 +3370,11 @@ public class View implements Drawable.Callback {
+@@ -2602,7 +3438,11 @@ public class View implements Drawable.Callback {
  		pendingLongClick = null;
  	}
  
@@ -23404,7 +23629,7 @@ index 1c32191..f82d023 100644
  
  	public View findViewWithTag(Object tag) {
  		if (Objects.equals(tag, this.tag))
-@@ -2633,7 +3405,9 @@ public class View implements Drawable.Callback {
+@@ -2633,7 +3473,9 @@ public class View implements Drawable.Callback {
  
  	public void setClipBounds(Rect clipBounds) {}
  
@@ -23415,7 +23640,7 @@ index 1c32191..f82d023 100644
  
  	public void setLeft(int left) {
  		layout(left, top, right, bottom);
-@@ -2653,23 +3427,28 @@ public class View implements Drawable.Callback {
+@@ -2653,23 +3495,28 @@ public class View implements Drawable.Callback {
  
  	public void setCameraDistance(float distance) {}
  
@@ -23457,7 +23682,7 @@ index 1c32191..f82d023 100644
  	public WindowInsets getRootWindowInsets() { return new WindowInsets(); }
  
  	public PointerIcon getPointerIcon() { return null; }
-@@ -2714,7 +3493,22 @@ public class View implements Drawable.Callback {
+@@ -2714,7 +3561,22 @@ public class View implements Drawable.Callback {
  		return result;
  	}
  
@@ -23481,7 +23706,7 @@ index 1c32191..f82d023 100644
  
  	public void scrollBy(int x, int y) {
  		scrollTo(scrollX + x, scrollY + y);
-@@ -2728,15 +3522,14 @@ public class View implements Drawable.Callback {
+@@ -2728,15 +3590,14 @@ public class View implements Drawable.Callback {
  
  	public boolean isDuplicateParentStateEnabled() { return duplicateParentState; }
  
@@ -23501,7 +23726,7 @@ index 1c32191..f82d023 100644
  
  	public void setHasTransientState(boolean hasTransientState) {}
  
-@@ -2780,7 +3573,6 @@ public class View implements Drawable.Callback {
+@@ -2780,7 +3641,6 @@ public class View implements Drawable.Callback {
  
  	public ActionMode startActionMode(ActionMode.Callback callback) { return null; }
  
@@ -23509,7 +23734,7 @@ index 1c32191..f82d023 100644
  
  	/**
  	* An implementation of OnClickListener that attempts to lazily load a
-@@ -2870,7 +3662,6 @@ public class View implements Drawable.Callback {
+@@ -2870,7 +3730,6 @@ public class View implements Drawable.Callback {
  
  	public void setLabelFor(int id) {}
  
@@ -23517,14 +23742,14 @@ index 1c32191..f82d023 100644
  
  	public WindowInsets onApplyWindowInsets(WindowInsets insets) {
  		return insets;
-@@ -2884,13 +3675,14 @@ public class View implements Drawable.Callback {
+@@ -2884,13 +3743,11 @@ public class View implements Drawable.Callback {
  
  	public float getCameraDistance() { return 0; }
  
 -	public OnFocusChangeListener getOnFocusChangeListener() { return null; }
- 
- 	public int getTextDirection() { return 0; /* TEXT_DIRECTION_INHERIT */ }
- 
+-
+-	public int getTextDirection() { return 0; /* TEXT_DIRECTION_INHERIT */ }
+-
  	public TouchDelegate getTouchDelegate() { return null; }
  
 -	public void setZ(float z) {}
@@ -23534,7 +23759,7 @@ index 1c32191..f82d023 100644
  
  	/* Copyright (C) 2006 The Android Open Source Project */
  	protected void drawableStateChanged() {
-@@ -2901,9 +3693,19 @@ public class View implements Drawable.Callback {
+@@ -2901,9 +3758,19 @@ public class View implements Drawable.Callback {
  		if (bg != null && bg.isStateful()) {
  			changed |= bg.setState(state);
  		}
@@ -23555,7 +23780,7 @@ index 1c32191..f82d023 100644
 +	}
  }
 diff --git a/src/api-impl/android/view/ViewGroup.java b/src/api-impl/android/view/ViewGroup.java
-index d1aa152..40ad36e 100644
+index d1aa152..6fe7b29 100644
 --- a/src/api-impl/android/view/ViewGroup.java
 +++ b/src/api-impl/android/view/ViewGroup.java
 @@ -9,9 +9,11 @@ import android.content.Context;
@@ -23582,7 +23807,31 @@ index d1aa152..40ad36e 100644
  	}
  
  	public void addView(View child) {
-@@ -115,7 +122,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -93,6 +100,15 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 		requestLayout();
+ 	}
+ 
++	@Override
++	boolean resolveLayoutDirection() {
++		if (!super.resolveLayoutDirection())
++			return false;
++		for (int i = 0; i < children.size(); i++)
++			children.get(i).resolveLayoutDirection();
++		return true;
++	}
++
+ 	public void onViewAdded(View view) {}
+ 	public void onViewRemoved(View view) {}
+ 
+@@ -104,6 +120,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 
+ 		child.parent = this;
+ 		child.setLayoutParams(params);
++		child.resolveLayoutDirection();
+ 		if (index < 0)
+ 			index = children.size();
+ 		children.add(index, child);
+@@ -115,7 +132,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  				sortedChildren.sort(new Comparator<View>() {
  					@Override
  					public int compare(View o1, View o2) {
@@ -23591,7 +23840,7 @@ index d1aa152..40ad36e 100644
  					}
  				});
  				sortedIndex = sortedChildren.indexOf(child);
-@@ -123,6 +130,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -123,6 +140,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  			}
  		}
  		native_addView(widget, child.widget, sortedIndex, params);
@@ -23600,7 +23849,7 @@ index d1aa152..40ad36e 100644
  		if (callOnViewAdded) {
  			onViewAdded(child);
  			if (onHierarchyChangeListener != null)
-@@ -170,7 +179,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -170,7 +189,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  			intercepting_touch = false;
  		}
  
@@ -23609,7 +23858,7 @@ index d1aa152..40ad36e 100644
  			intercepting_touch = onInterceptTouchEvent(event);
  			if ((intercepting_touch) && touchTarget != null) {
  				dispatchTransformedTouchEvent(event, true, touchTarget);
-@@ -232,9 +241,12 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -232,9 +251,12 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  	protected void removeViewInternal(View child) {
  		if (child == null || child.parent != this)
  			return;
@@ -23622,7 +23871,7 @@ index d1aa152..40ad36e 100644
  		onViewRemoved(child);
  		if (onHierarchyChangeListener != null) {
  			onHierarchyChangeListener.onChildViewRemoved(this, child);
-@@ -255,6 +267,9 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -255,6 +277,9 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  	}
  
  	public void removeAllViews() {
@@ -23632,7 +23881,7 @@ index d1aa152..40ad36e 100644
  		for (Iterator<View> it = children.iterator(); it.hasNext();) {
  			View child = it.next();
  			child.parent = null;
-@@ -265,6 +280,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -265,6 +290,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  				onHierarchyChangeListener.onChildViewRemoved(this, child);
  			}
  		}
@@ -23641,7 +23890,12 @@ index d1aa152..40ad36e 100644
  		requestLayout();
  	}
  
-@@ -285,13 +302,18 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -281,17 +308,23 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 
+ 		view.parent = this;
+ 		view.setLayoutParams(params);
++		view.resolveLayoutDirection();
+ 		if (index < 0)
  			index = children.size();
  		children.add(index, view);
  		view.native_setVisibility(view.widget, view.getVisibility(), view.getAlpha(), view.isEnabled());
@@ -23660,7 +23914,7 @@ index d1aa152..40ad36e 100644
  		if (onHierarchyChangeListener != null) {
  			onHierarchyChangeListener.onChildViewRemoved(this, child);
  		}
-@@ -343,6 +365,34 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -343,6 +376,34 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  		// TODO: actually implement this (might make sense to implement it in the subclasses instead), when applicable
  	}
  
@@ -23695,7 +23949,7 @@ index d1aa152..40ad36e 100644
  	/**
  	 * Returns the number of children in the group.
  	 *
-@@ -350,7 +400,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -350,7 +411,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  	 *         the group
  	 */
  	public int getChildCount() {
@@ -23705,7 +23959,7 @@ index d1aa152..40ad36e 100644
  	}
  
  	public void setMotionEventSplittingEnabled(boolean enabled) {}
-@@ -458,10 +509,6 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -458,10 +520,6 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  
  	public void setAddStatesFromChildren(boolean addsStates) {}
  
@@ -23716,20 +23970,20 @@ index d1aa152..40ad36e 100644
  	public void startViewTransition(View view) {}
  	public void endViewTransition(View view) {}
  
-@@ -469,16 +516,31 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -469,16 +527,31 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  		return new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
  	}
  
 -	public void focusableViewAvailable(View v) {}
 +	private boolean children_drawing_order_enabled;
- 
--	protected void setChildrenDrawingOrderEnabled(boolean enabled) {}
++
 +	protected void setChildrenDrawingOrderEnabled(boolean enabled) {
 +		children_drawing_order_enabled = enabled;
 +		native_setChildOrder(widget, enabled);
 +	}
 +	private native void native_setChildOrder(long widget, boolean custom);
-+
+ 
+-	protected void setChildrenDrawingOrderEnabled(boolean enabled) {}
 +	/** Lists draw the selected child last, over its neighbors. */
 +	@Export
 +	private long[] childWidgetsInDrawingOrder() {
@@ -23751,7 +24005,7 @@ index d1aa152..40ad36e 100644
  
  	@Override
  	public boolean onStartNestedScroll(View child, View target, int nestedScrollAxes) {
-@@ -533,7 +595,15 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -533,7 +606,15 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  
  	public void setTouchscreenBlocksFocus(boolean touchscreenBlocksFocus) {}
  
@@ -23768,7 +24022,7 @@ index d1aa152..40ad36e 100644
  
  	@Override
  	/* Copyright (C) 2006 The Android Open Source Project */
-@@ -618,20 +688,25 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -618,20 +699,25 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  		// FIXME
  	}
  
@@ -23799,7 +24053,118 @@ index d1aa152..40ad36e 100644
  	public static class LayoutParams {
  		public static final int FILL_PARENT = -1;
  		public static final int MATCH_PARENT = -1;
-@@ -805,12 +880,208 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -673,6 +759,9 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 		public int topMargin;
+ 		public int rightMargin;
+ 		public int bottomMargin;
++		private int layoutDirection = View.LAYOUT_DIRECTION_LTR;
++		/** given as start and end */
++		private boolean relative;
+ 
+ 		public MarginLayoutParams() {
+ 			super();
+@@ -697,8 +786,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 			int marginVertical = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginVertical, -1);
+ 			int marginHorizontal = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginHorizontal, -1);
+ 
+-			int marginStart = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginStart, -1);
+-			int marginEnd = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginEnd, -1);
++			int marginStart = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginStart, Integer.MIN_VALUE);
++			int marginEnd = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginEnd, Integer.MIN_VALUE);
+ 
+ 			leftMargin = 0;
+ 			topMargin = 0;
+@@ -726,13 +815,10 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 					leftMargin = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginLeft, 0);
+ 					rightMargin = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginRight, 0);
+ 
+-					if (marginStart >= 0) {
+-						leftMargin = marginStart;
+-					}
+-
+-					if (marginEnd >= 0) {
+-						rightMargin = marginEnd;
+-					}
++					if (marginStart != Integer.MIN_VALUE)
++						setMarginStart(marginStart);
++					if (marginEnd != Integer.MIN_VALUE)
++						setMarginEnd(marginEnd);
+ 				}
+ 			}
+ 
+@@ -747,6 +833,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 			topMargin = source.topMargin;
+ 			rightMargin = source.rightMargin;
+ 			bottomMargin = source.bottomMargin;
++			layoutDirection = source.layoutDirection;
++			relative = source.relative;
+ 		}
+ 
+ 		public void setMargins(int left, int top, int right, int bottom) {
+@@ -754,26 +842,56 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 			topMargin = top;
+ 			rightMargin = right;
+ 			bottomMargin = bottom;
++			relative = false;
+ 		}
+ 
+ 		public int getMarginStart() {
+-			return leftMargin;
++			return layoutDirection == View.LAYOUT_DIRECTION_RTL ? rightMargin : leftMargin;
+ 		}
+ 
+ 		public int getMarginEnd() {
+-			return rightMargin;
++			return layoutDirection == View.LAYOUT_DIRECTION_RTL ? leftMargin : rightMargin;
+ 		}
+ 
+ 		public void setMarginStart(int marginStart) {
+-			leftMargin = marginStart;
++			if (layoutDirection == View.LAYOUT_DIRECTION_RTL)
++				rightMargin = marginStart;
++			else
++				leftMargin = marginStart;
++			relative = true;
+ 		}
++
+ 		public void setMarginEnd(int marginEnd) {
+-			rightMargin = marginEnd;
++			if (layoutDirection == View.LAYOUT_DIRECTION_RTL)
++				leftMargin = marginEnd;
++			else
++				rightMargin = marginEnd;
++			relative = true;
++		}
++
++		public int getLayoutDirection() {
++			return layoutDirection;
++		}
++
++		public void setLayoutDirection(int layoutDirection) {
++			resolveLayoutDirection(layoutDirection);
+ 		}
+ 
+-		public int getLayoutDirection() { return LAYOUT_DIRECTION_LTR; }
++		public boolean isMarginRelative() {
++			return relative;
++		}
+ 
+-		public boolean isMarginRelative() { return false; }
++		@Override
++		public void resolveLayoutDirection(int layoutDirection) {
++			if (layoutDirection == this.layoutDirection)
++				return;
++			this.layoutDirection = layoutDirection;
++			if (relative) {
++				int start = leftMargin;
++				leftMargin = rightMargin;
++				rightMargin = start;
++			}
++		}
+ 	}
+ 
+ 	public interface OnHierarchyChangeListener {
+@@ -805,12 +923,208 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  		throw new UnsupportedOperationException("Unimplemented method 'onStopNestedScroll'");
  	}
  
@@ -24010,7 +24375,7 @@ index d1aa152..40ad36e 100644
  	@Override
  	public void onDescendantInvalidated(View child, View target) {}
  
-@@ -825,4 +1096,18 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+@@ -825,4 +1139,18 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
  	public void scheduleLayoutAnimation() {}
  
  	public boolean addStatesFromChildren() { return false; }
@@ -26070,6 +26435,28 @@ index bbe54fa..ac55401 100644
 +		invalidate();
 +	}
  }
+diff --git a/src/api-impl/android/widget/LinearLayout.java b/src/api-impl/android/widget/LinearLayout.java
+index 4a1f9cb..63740d1 100644
+--- a/src/api-impl/android/widget/LinearLayout.java
++++ b/src/api-impl/android/widget/LinearLayout.java
+@@ -371,7 +371,7 @@ public class LinearLayout extends ViewGroup {
+ 
+ 	void drawDividersHorizontal(Canvas canvas) {
+ 		final int count = getVirtualChildCount();
+-		final boolean isLayoutRtl = /*isLayoutRtl()*/ false;
++		final boolean isLayoutRtl = isLayoutRtl();
+ 		for (int i = 0; i < count; i++) {
+ 			final View child = getVirtualChildAt(i);
+ 			if (child != null && child.getVisibility() != GONE) {
+@@ -1480,7 +1480,7 @@ public class LinearLayout extends ViewGroup {
+ 	 * @param bottom
+ 	 */
+ 	void layoutHorizontal(int left, int top, int right, int bottom) {
+-		final boolean isLayoutRtl = /*isLayoutRtl()*/ false;
++		final boolean isLayoutRtl = isLayoutRtl();
+ 		int childTop;
+ 		int childLeft;
+ 		// Where bottom of child should go
 diff --git a/src/api-impl/android/widget/OverScroller.java b/src/api-impl/android/widget/OverScroller.java
 index d4433f1..eb63506 100644
 --- a/src/api-impl/android/widget/OverScroller.java
@@ -26138,10 +26525,10 @@ index b510ebd..cbca650 100644
  		native_setContentView(popover, view == null ? 0 : view.widget);
  	}
 diff --git a/src/api-impl/android/widget/ProgressBar.java b/src/api-impl/android/widget/ProgressBar.java
-index a7199e6..3b7791b 100644
+index a7199e6..8167d1a 100644
 --- a/src/api-impl/android/widget/ProgressBar.java
 +++ b/src/api-impl/android/widget/ProgressBar.java
-@@ -1,77 +1,193 @@
+@@ -1,77 +1,199 @@
  package android.widget;
  
 +import android.R;
@@ -26183,6 +26570,7 @@ index a7199e6..3b7791b 100644
 +	private int max_width;
 +	private int min_height;
 +	private int max_height;
++	private boolean mirror_for_rtl;
 +	private Paint spinner;
 +
 +	public ProgressBar(Context context) {
@@ -26207,6 +26595,7 @@ index a7199e6..3b7791b 100644
 +		max_width = a.getDimensionPixelSize(com.android.internal.R.styleable.ProgressBar_maxWidth, 48);
 +		min_height = a.getDimensionPixelSize(com.android.internal.R.styleable.ProgressBar_minHeight, 24);
 +		max_height = a.getDimensionPixelSize(com.android.internal.R.styleable.ProgressBar_maxHeight, 48);
++		mirror_for_rtl = a.getBoolean(com.android.internal.R.styleable.ProgressBar_mirrorForRtl, false);
 +		max = a.getInt(com.android.internal.R.styleable.ProgressBar_max, 100);
 +		progress = a.getInt(com.android.internal.R.styleable.ProgressBar_progress, 0);
 +		secondary_progress = a.getInt(com.android.internal.R.styleable.ProgressBar_secondaryProgress, 0);
@@ -26275,6 +26664,10 @@ index a7199e6..3b7791b 100644
 +		if (indeterminate) {
 +			drawSpinner(canvas, width, height);
 +		} else if (progressDrawable != null) {
++			if (mirror_for_rtl && isLayoutRtl()) {
++				canvas.translate(width, 0);
++				canvas.scale(-1, 1);
++			}
 +			progressDrawable.setBounds(0, 0, width, height);
 +			progressDrawable.draw(canvas);
 +		}
@@ -26367,7 +26760,7 @@ index a7199e6..3b7791b 100644
  	}
  
  	public int getMax() {
-@@ -79,45 +195,44 @@ public class ProgressBar extends View {
+@@ -79,45 +201,44 @@ public class ProgressBar extends View {
  	}
  
  	public void setProgress(int progress) {
@@ -26433,6 +26826,81 @@ index a7199e6..3b7791b 100644
 +		invalidate();
 +	}
  }
+diff --git a/src/api-impl/android/widget/RelativeLayout.java b/src/api-impl/android/widget/RelativeLayout.java
+index 0313738..14539e9 100644
+--- a/src/api-impl/android/widget/RelativeLayout.java
++++ b/src/api-impl/android/widget/RelativeLayout.java
+@@ -403,8 +403,8 @@ public class RelativeLayout extends ViewGroup {
+ 		// So, instead of running the code twice, we just set the width to a "default display width"
+ 		// before the computation and then, as a last pass, we will update their real position with
+ 		// an offset equals to "DEFAULT_WIDTH - width".
+-		final int layoutDirection = View.LAYOUT_DIRECTION_LTR;
+-		if (/*isLayoutRtl()*/ false && myWidth == -1) {
++		final int layoutDirection = getLayoutDirection();
++		if (isLayoutRtl() && myWidth == -1) {
+ 			myWidth = DEFAULT_WIDTH;
+ 		}
+ 		View[] views = mSortedHorizontalChildren;
+@@ -434,7 +434,7 @@ public class RelativeLayout extends ViewGroup {
+ 					offsetVerticalAxis = true;
+ 				}
+ 				if (isWrapContentWidth) {
+-					if (/*isLayoutRtl()*/ false) {
++					if (isLayoutRtl()) {
+ 						if (targetSdkVersion < Build.VERSION_CODES.KITKAT) {
+ 							width = Math.max(width, myWidth - params.mLeft);
+ 						} else {
+@@ -559,7 +559,7 @@ public class RelativeLayout extends ViewGroup {
+ 				}
+ 			}
+ 		}
+-		if (/*isLayoutRtl()*/ false) {
++		if (isLayoutRtl()) {
+ 			final int offsetWidth = myWidth - width;
+ 			for (int i = 0; i < count; i++) {
+ 				final View child = views[i];
+@@ -741,7 +741,7 @@ public class RelativeLayout extends ViewGroup {
+ 
+ 	private boolean positionChildHorizontal(View child, LayoutParams params, int myWidth,
+ 	                                        boolean wrapContent) {
+-		final int layoutDirection = /*getLayoutDirection()*/ View.LAYOUT_DIRECTION_LTR;
++		final int layoutDirection = getLayoutDirection();
+ 		int[] rules = params.getRules(layoutDirection);
+ 		if (params.mLeft == VALUE_NOT_SET && params.mRight != VALUE_NOT_SET) {
+ 			// Right is fixed, but left varies
+@@ -768,7 +768,7 @@ public class RelativeLayout extends ViewGroup {
+ 	}
+ 
+ 	private void positionAtEdge(View child, LayoutParams params, int myWidth) {
+-		if (/*isLayoutRtl()*/ false) {
++		if (isLayoutRtl()) {
+ 			params.mRight = myWidth - getPaddingRight() - params.rightMargin;
+ 			params.mLeft = params.mRight - child.getMeasuredWidth();
+ 		} else {
+@@ -914,7 +914,7 @@ public class RelativeLayout extends ViewGroup {
+ 			View v = node.view;
+ 			// Find the first non-GONE view up the chain
+ 			while (v.getVisibility() == View.GONE) {
+-				rules = ((LayoutParams)v.getLayoutParams()).getRules(/*v.getLayoutDirection()*/ View.LAYOUT_DIRECTION_LTR);
++				rules = ((LayoutParams)v.getLayoutParams()).getRules(v.getLayoutDirection());
+ 				node = mGraph.mKeyNodes.get((rules[relation]));
+ 				// ignore self dependency. for more info look in git commit: da3003
+ 				if (node == null || v == node.view)
+@@ -1499,12 +1499,12 @@ public class RelativeLayout extends ViewGroup {
+ 				resolveRules(layoutDirection);
+ 			}
+ 			// This will set the layout direction.
+-			// super.resolveLayoutDirection(layoutDirection);
++			super.resolveLayoutDirection(layoutDirection);
+ 		}
+ 
+ 		private boolean shouldResolveLayoutDirection(int layoutDirection) {
+ 			return (mNeedsLayoutResolution || hasRelativeRules())
+-			    && (mRulesChanged || layoutDirection != /*getLayoutDirection()*/ View.LAYOUT_DIRECTION_LTR);
++			    && (mRulesChanged || layoutDirection != getLayoutDirection());
+ 		}
+ 	}
+ 	private static class DependencyGraph {
 diff --git a/src/api-impl/android/widget/SeekBar.java b/src/api-impl/android/widget/SeekBar.java
 index ad2925d..3f12a37 100644
 --- a/src/api-impl/android/widget/SeekBar.java
@@ -26479,7 +26947,7 @@ index 5fccce4..3a87757 100644
  	@Override
  	public boolean onTouchEvent(MotionEvent event) {
 diff --git a/src/api-impl/android/widget/TextView.java b/src/api-impl/android/widget/TextView.java
-index 37d6d95..794118d 100644
+index 37d6d95..8a237c7 100644
 --- a/src/api-impl/android/widget/TextView.java
 +++ b/src/api-impl/android/widget/TextView.java
 @@ -5,14 +5,18 @@ import android.atl.annotation.Export;
@@ -26502,7 +26970,7 @@ index 37d6d95..794118d 100644
  import android.text.TextDirectionHeuristic;
  import android.text.TextDirectionHeuristics;
  import android.text.TextPaint;
-@@ -29,22 +33,54 @@ import android.view.ActionMode;
+@@ -29,22 +33,56 @@ import android.view.ActionMode;
  import android.view.Gravity;
  import android.view.KeyEvent;
  import android.view.View;
@@ -26549,6 +27017,8 @@ index 37d6d95..794118d 100644
 +	private int layout_width;
 +
 +	private final Drawable[] drawables = new Drawable[4]; // left, top, right, bottom
++	/** given as start and end, and on which sides those were then */
++	private boolean drawables_relative, drawables_rtl;
 +	private int drawable_padding;
 +	private ColorStateList drawable_tint;
 +	private int ime_options;
@@ -26562,7 +27032,7 @@ index 37d6d95..794118d 100644
  	}
  
  	public TextView(Context context) {
-@@ -58,53 +94,405 @@ public class TextView extends View {
+@@ -58,53 +96,403 @@ public class TextView extends View {
  	public TextView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
  		super(context, attrs, defStyleAttr, defStyleRes);
  
@@ -26731,11 +27201,9 @@ index 37d6d95..794118d 100644
 +			setSingleLine(true);
 +		if (ellipsize > 0 && ellipsize <= 4)
 +			setEllipsize(TextUtils.TruncateAt.values()[ellipsize - 1]);
-+		if (start != null)
-+			around[0] = start;
-+		if (end != null)
-+			around[2] = end;
-+		if (around[0] != null || around[1] != null || around[2] != null || around[3] != null)
++		if (start != null || end != null)
++			setCompoundDrawablesRelativeWithIntrinsicBounds(start != null ? start : around[0], around[1], end != null ? end : around[2], around[3]);
++		else if (around[0] != null || around[1] != null || around[2] != null || around[3] != null)
 +			setCompoundDrawablesWithIntrinsicBounds(around[0], around[1], around[2], around[3]);
 +		setText(text);
 +	}
@@ -26889,7 +27357,7 @@ index 37d6d95..794118d 100644
 +		int text_width = horizontally_scrolling && ellipsize == null ? Math.max(width, desiredWidth()) : width;
 +		// a text that would run through the view shows its start
 +		TextUtils.TruncateAt cut = ellipsize == TextUtils.TruncateAt.MARQUEE ? TextUtils.TruncateAt.END : ellipsize;
-+		layout = new StaticLayout(shown, 0, shown.length(), paint, text_width, getLayoutAlignment(), null, spacing_mult, spacing_add,
++		layout = new StaticLayout(shown, 0, shown.length(), paint, text_width, getLayoutAlignment(), getTextDirectionHeuristic(), spacing_mult, spacing_add,
 +		                          include_padding, cut, text_width, single_line ? 1 : max_mode == LINES ? max : Integer.MAX_VALUE);
 +		return layout;
 +	}
@@ -26949,9 +27417,10 @@ index 37d6d95..794118d 100644
 +			default:
 +				return Math.max(space, 0) >> 1;
 +		}
-+	}
-+
-+	@Override
+ 	}
+ 
+ 	@Override
+-	protected native long native_constructor(Context context, AttributeSet attrs);
 +	public void onDraw(Canvas canvas) {
 +		if (isGtkWidget()) {
 +			super.onDraw(canvas);
@@ -26992,10 +27461,9 @@ index 37d6d95..794118d 100644
 +
 +	private static int heightOf(Drawable drawable) {
 +		return drawable != null ? drawable.getBounds().height() : 0;
- 	}
- 
- 	@Override
--	protected native long native_constructor(Context context, AttributeSet attrs);
++	}
++
++	@Override
 +	public int getBaseline() {
 +		if (layout == null || isGtkWidget())
 +			return super.getBaseline();
@@ -27147,18 +27615,18 @@ index 37d6d95..794118d 100644
 +		if (tf != paint.getTypeface()) {
 +			paint.setTypeface(tf);
 +			textChanged();
- 		}
- 	}
--	public void setTypeface(Typeface tf) {}
--	public void setLineSpacing(float add, float mult) {}
++		}
++	}
 +
 +	public void setLineSpacing(float add, float mult) {
 +		if (add != spacing_add || mult != spacing_mult) {
 +			spacing_add = add;
 +			spacing_mult = mult;
 +			textChanged();
-+		}
-+	}
+ 		}
+ 	}
+-	public void setTypeface(Typeface tf) {}
+-	public void setLineSpacing(float add, float mult) {}
 +
 +	public void setLineHeight(int height) {
 +		setLineSpacing(height - paint.getFontMetricsInt(null), 1);
@@ -27209,8 +27677,11 @@ index 37d6d95..794118d 100644
  	public TransformationMethod getTransformationMethod() {
 -		return null;
 +		return transformation;
-+	}
-+
+ 	}
+ 
+-	public void setHintTextColor(ColorStateList colorStateList) {}
+-	public void setHintTextColor(int i) {}
+-	public void setLinkTextColor(ColorStateList colorStateList) {}
 +	public void setHintTextColor(ColorStateList colors) {
 +		hint_colors = colors;
 +		updateTextColors();
@@ -27222,11 +27693,8 @@ index 37d6d95..794118d 100644
 +
 +	public final ColorStateList getHintTextColors() {
 +		return hint_colors;
- 	}
- 
--	public void setHintTextColor(ColorStateList colorStateList) {}
--	public void setHintTextColor(int i) {}
--	public void setLinkTextColor(ColorStateList colorStateList) {}
++	}
++
 +	public void setLinkTextColor(ColorStateList colors) {
 +		link_colors = colors;
 +		updateTextColors();
@@ -27250,7 +27718,7 @@ index 37d6d95..794118d 100644
  	public void setSelection(int i) {}
  	public void setSelection(int i, int j) {}
  
-@@ -273,62 +740,251 @@ public class TextView extends View {
+@@ -273,62 +740,263 @@ public class TextView extends View {
  		return 0;
  	}
  
@@ -27321,41 +27789,41 @@ index 37d6d95..794118d 100644
 +	public int getMaxLines() {
 +		return max_mode == LINES ? max : -1;
 +	}
- 
--	public void setTextAppearance(Context context, int appearance) {}
++
 +	public int getMinLines() {
 +		return min_mode == LINES ? min : -1;
 +	}
- 
--	public void setMaxLines(int maxLines) {}
++
 +	public int getMaxHeight() {
 +		return max_mode == PIXELS ? max : -1;
 +	}
- 
--	public void setMinWidth(int minWidth) {}
--	public void setMaxWidth(int maxWidth) {}
++
 +	public int getMinHeight() {
 +		return min_mode == PIXELS ? min : -1;
 +	}
  
--	public Typeface getTypeface() { return null; }
+-	public void setTextAppearance(Context context, int appearance) {}
 +	public int getMaxWidth() {
 +		return max_width;
 +	}
  
--	public float getTextSize() { return 10; }
+-	public void setMaxLines(int maxLines) {}
 +	public int getMinWidth() {
 +		return min_width;
 +	}
-+
+ 
+-	public void setMinWidth(int minWidth) {}
+-	public void setMaxWidth(int maxWidth) {}
 +	public Typeface getTypeface() {
 +		return paint.getTypeface();
 +	}
-+
+ 
+-	public Typeface getTypeface() { return null; }
 +	public float getTextSize() {
 +		return paint.getTextSize();
 +	}
-+
+ 
+-	public float getTextSize() { return 10; }
 +	public void setGravity(int gravity) {
 +		if ((gravity & Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK) == 0)
 +			gravity |= Gravity.START;
@@ -27398,11 +27866,11 @@ index 37d6d95..794118d 100644
 +	}
 +
 +	public int getCompoundPaddingStart() {
-+		return getCompoundPaddingLeft();
++		return isLayoutRtl() ? getCompoundPaddingRight() : getCompoundPaddingLeft();
 +	}
 +
 +	public int getCompoundPaddingEnd() {
-+		return getCompoundPaddingRight();
++		return isLayoutRtl() ? getCompoundPaddingLeft() : getCompoundPaddingRight();
 +	}
  
  	public CharSequence getText() {
@@ -27439,6 +27907,7 @@ index 37d6d95..794118d 100644
 -		drawableTop = top;
 -		drawableRight = right;
 -		drawableBottom = bottom;
++		drawables_relative = false;
 +		for (Drawable old : drawables) {
 +			if (old != null)
 +				old.setCallback(null);
@@ -27475,15 +27944,26 @@ index 37d6d95..794118d 100644
 +	}
 +
 +	public void setCompoundDrawablesRelative(Drawable start, Drawable top, Drawable end, Drawable bottom) {
-+		setCompoundDrawables(start, top, end, bottom);
++		setCompoundDrawables(isLayoutRtl() ? end : start, top, isLayoutRtl() ? start : end, bottom);
++		drawables_relative = true;
++		drawables_rtl = isLayoutRtl();
 +	}
 +
 +	public void setCompoundDrawablesRelativeWithIntrinsicBounds(int start, int top, int end, int bottom) {
-+		setCompoundDrawablesWithIntrinsicBounds(start, top, end, bottom);
++		setCompoundDrawablesRelativeWithIntrinsicBounds(drawableOf(start), drawableOf(top), drawableOf(end), drawableOf(bottom));
 +	}
 +
 +	public void setCompoundDrawablesRelativeWithIntrinsicBounds(Drawable start, Drawable top, Drawable end, Drawable bottom) {
-+		setCompoundDrawablesWithIntrinsicBounds(start, top, end, bottom);
++		setCompoundDrawablesWithIntrinsicBounds(isLayoutRtl() ? end : start, top, isLayoutRtl() ? start : end, bottom);
++		drawables_relative = true;
++		drawables_rtl = isLayoutRtl();
++	}
++
++	@Override
++	public void onRtlPropertiesChanged(int layoutDirection) {
++		layout = null;
++		if (drawables_relative && drawables_rtl != isLayoutRtl())
++			setCompoundDrawablesRelative(drawables[drawables_rtl ? 2 : 0], drawables[1], drawables[drawables_rtl ? 0 : 2], drawables[3]);
 +	}
 +
 +	private Drawable drawableOf(int id) {
@@ -27495,7 +27975,7 @@ index 37d6d95..794118d 100644
 +	}
 +
 +	public Drawable[] getCompoundDrawablesRelative() {
-+		return drawables.clone();
++		return new Drawable[] {drawables[isLayoutRtl() ? 2 : 0], drawables[1], drawables[isLayoutRtl() ? 0 : 2], drawables[3]};
 +	}
 +
 +	public void setCompoundDrawableTintList(ColorStateList tint) {
@@ -27503,7 +27983,9 @@ index 37d6d95..794118d 100644
 +		tintDrawables();
 +		invalidate();
 +	}
-+
+ 
+-		if (allCaps) {
+-			native_addClass(widget, "ATL-text-uppercase");
 +	public ColorStateList getCompoundDrawableTintList() {
 +		return drawable_tint;
 +	}
@@ -27518,9 +28000,7 @@ index 37d6d95..794118d 100644
 +			drawables[i].setTintList(drawable_tint);
 +		}
 +	}
- 
--		if (allCaps) {
--			native_addClass(widget, "ATL-text-uppercase");
++
 +	public void setAllCaps(boolean allCaps) {
 +		if (all_caps != allCaps) {
 +			all_caps = allCaps;
@@ -27535,7 +28015,7 @@ index 37d6d95..794118d 100644
  
  	public final void setAutoLinkMask(int mask) {}
  
-@@ -338,18 +994,18 @@ public class TextView extends View {
+@@ -338,18 +1006,18 @@ public class TextView extends View {
  
  	public int getInputType() { return 0; }
  
@@ -27560,7 +28040,7 @@ index 37d6d95..794118d 100644
  	public URLSpan[] getUrls() { return new URLSpan[0]; }
  
  	public void setMovementMethod(MovementMethod method) {}
-@@ -360,16 +1016,19 @@ public class TextView extends View {
+@@ -360,16 +1028,19 @@ public class TextView extends View {
  		return new BaseMovementMethod();
  	}
  
@@ -27587,7 +28067,7 @@ index 37d6d95..794118d 100644
  	}
  
  	public static interface OnEditorActionListener {
-@@ -384,44 +1043,30 @@ public class TextView extends View {
+@@ -384,44 +1055,30 @@ public class TextView extends View {
  	}
  
  	public Layout getLayout() {
@@ -27641,7 +28121,7 @@ index 37d6d95..794118d 100644
  
  	public int length() {
  		return getText().length();
-@@ -433,45 +1078,39 @@ public class TextView extends View {
+@@ -433,45 +1090,39 @@ public class TextView extends View {
  		return new SpannableStringBuilder(getText());
  	}
  
@@ -27706,7 +28186,7 @@ index 37d6d95..794118d 100644
  
  	public int getAutoSizeStepGranularity() {
  		return -1;
-@@ -479,8 +1118,6 @@ public class TextView extends View {
+@@ -479,8 +1130,6 @@ public class TextView extends View {
  
  	public void setAutoSizeTextTypeUniformWithPresetSizes(int[] presetSizes, int unit) {}
  
@@ -27715,7 +28195,7 @@ index 37d6d95..794118d 100644
  	public int getHyphenationFrequency() {
  		return hyphenation_frequency;
  	}
-@@ -492,12 +1129,19 @@ public class TextView extends View {
+@@ -492,15 +1141,44 @@ public class TextView extends View {
  	public boolean getIncludeFontPadding() { return include_padding; }
  
  	public void setIncludeFontPadding(boolean includePadding) {
@@ -27737,8 +28217,34 @@ index 37d6d95..794118d 100644
 +	}
  
  	public TextDirectionHeuristic getTextDirectionHeuristic() {
- 		return TextDirectionHeuristics.LTR;
-@@ -511,15 +1155,25 @@ public class TextView extends View {
+-		return TextDirectionHeuristics.LTR;
++		switch (getTextDirection()) {
++			case TEXT_DIRECTION_ANY_RTL:
++				return TextDirectionHeuristics.ANYRTL_LTR;
++			case TEXT_DIRECTION_LTR:
++				return TextDirectionHeuristics.LTR;
++			case TEXT_DIRECTION_RTL:
++				return TextDirectionHeuristics.RTL;
++			case TEXT_DIRECTION_LOCALE:
++				return TextDirectionHeuristics.LOCALE;
++			case TEXT_DIRECTION_FIRST_STRONG_LTR:
++				return TextDirectionHeuristics.FIRSTSTRONG_LTR;
++			case TEXT_DIRECTION_FIRST_STRONG_RTL:
++				return TextDirectionHeuristics.FIRSTSTRONG_RTL;
++			default:
++				return isLayoutRtl() ? TextDirectionHeuristics.FIRSTSTRONG_RTL : TextDirectionHeuristics.FIRSTSTRONG_LTR;
++		}
++	}
++
++	@Override
++	public void setTextDirection(int textDirection) {
++		super.setTextDirection(textDirection);
++		layout = null;
++		invalidate();
+ 	}
+ 
+ 	public Bundle getInputExtras(boolean key) {
+@@ -511,15 +1189,25 @@ public class TextView extends View {
  		System.out.println("ERROR: " + error);
  	}
  
@@ -27769,7 +28275,7 @@ index 37d6d95..794118d 100644
  
  	public void setShadowLayer(float radius, float dx, float dy, int color) {}
  
-@@ -537,12 +1191,14 @@ public class TextView extends View {
+@@ -537,12 +1225,14 @@ public class TextView extends View {
  
  	public int getAutoLinkMask() { return 0; }
  
@@ -27788,7 +28294,7 @@ index 37d6d95..794118d 100644
  
  	public void setMarqueeRepeatLimit(int marqueeLimit) {}
  
-@@ -556,7 +1212,9 @@ public class TextView extends View {
+@@ -556,7 +1246,9 @@ public class TextView extends View {
  
  	public void setImeActionLabel(CharSequence label, int actionId) {}
  
@@ -27992,10 +28498,10 @@ index 0d2a641..8bbaf7b 100644
  	<target name="clean">
 diff --git a/src/api-impl/com/android/internal/view/menu/ContextMenuBuilder.java b/src/api-impl/com/android/internal/view/menu/ContextMenuBuilder.java
 new file mode 100644
-index 0000000..c5ba2b6
+index 0000000..9db993a
 --- /dev/null
 +++ b/src/api-impl/com/android/internal/view/menu/ContextMenuBuilder.java
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,451 @@
 +package com.android.internal.view.menu;
 +
 +import android.app.Dialog;
@@ -28076,6 +28582,8 @@ index 0000000..c5ba2b6
 +		view.getLocationOnScreen(location);
 +		rows.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
 +		LayoutParams params = window.getAttributes();
++		if (view.isLayoutRtl())
++			x -= rows.getMeasuredWidth();
 +		params.gravity = Gravity.TOP | Gravity.LEFT;
 +		params.x = Math.max(0, Math.min(location[0] + Math.round(x), screen.right - rows.getMeasuredWidth()));
 +		params.y = Math.max(0, Math.min(location[1] + Math.round(y), screen.bottom - rows.getMeasuredHeight()));
