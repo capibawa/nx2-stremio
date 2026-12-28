@@ -59,3 +59,5 @@ CONFIG_LOG_BUF_SHIFT=14
 
 # With VFAT go its 40 code pages.
 # CONFIG_VFAT_FS is not set
+# Once added to the folder of the kernel, which outlives that.
+# CONFIG_HOSTFS is not set

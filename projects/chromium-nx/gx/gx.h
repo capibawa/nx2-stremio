@@ -210,11 +210,6 @@ void host_thread_exit(void) __attribute__((noreturn));
 void host_yield(void);
 /* 0: as every guest thread; 1: before them; 2: before those too. */
 int host_thread_priority(uint64_t thread, int level);
-/* Folders of the SD card as filesystems of the kernel (hostfs_nx.c): before
- * the kernel starts, then "hostfs" mounts with a path of the card. */
-int hostfs_nx_init(void);
-void hostfs_nx_report(void);   /* every 10 s, from the watchdog */
-void hostfs_nx_flush(void);    /* what was gathered for writing, to the card */
 /* -xp in programs.txt: what the guest asks of priorities is not done. */
 extern int gx_no_priorities;
 /* The calling thread, as something host_thread_cpu_ns() takes from any

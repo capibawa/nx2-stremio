@@ -2741,6 +2741,8 @@ void *host_symbol(const char *name)
 		return gx_start_say;
 	if (!strcmp(name, "gx_start_ask"))
 		return gx_start_ask;
+	if (!strcmp(name, "gx_card_app"))
+		return gx_card_app;
 	if (!strcmp(name, "gx_audio_stream_open"))
 		return gx_audio_stream_open;
 	if (!strcmp(name, "gx_audio_stream_write"))
@@ -3060,6 +3062,25 @@ static int image_request(struct lkl_disk disk, struct lkl_blk_req *req)
 	return R_FAILED(rc) || done != len ? LKL_DEV_BLK_STATUS_IOERR : LKL_DEV_BLK_STATUS_OK;
 }
 
+/* gxhost.h. Through a buffer of ours: the system borrows the memory it reads
+ * into, and the guest's own is not its to lend. */
+long gx_card_app(void *data, long size, long at)
+{
+	static u8 piece[256 << 10] __attribute__((aligned(0x1000)));
+	FsFile file;
+	u64 done = 0;
+
+	if (!image_open(&file, GX_DIR "/stremio.apk", FsOpenMode_Read))
+		return -1;
+	if (size > (long)sizeof(piece))
+		size = sizeof(piece);
+	if (R_FAILED(fsFileRead(&file, at, piece, size, FsReadOption_None, &done)))
+		done = 0;
+	fsFileClose(&file);
+	memcpy(data, piece, done);
+	return done;
+}
+
 /* The kernel notes in the image that it found errors in it (EXT4_ERROR_FS). */
 static int profile_damaged(void)
 {
@@ -3071,10 +3092,7 @@ static int profile_damaged(void)
 	       done == 4 && magic_state[0] == 0x53 && magic_state[1] == 0xef && (magic_state[2] & 2);
 }
 
-/* The guest's home: /root is the profile's image, and in it a browser's
- * downloads are a folder of the card (hostfs_nx.c), seen and copied from it as
- * they are. */
-#define SD_DIR "/switch/nx2-stremio"
+/* The guest's home: /root is the profile's image. */
 static char old_profile_path[512];
 
 static void mount_home(int disk)
@@ -3108,13 +3126,6 @@ static void mount_home(int disk)
 	profile_mounted = !err;
 	if (err && lkl_sys_mount("tmpfs", "/gx-root/root", "tmpfs", 0, "size=32m,mode=0755"))
 		host_log("gx: no /root in memory either\n");
-
-	/* The whole card, read only: for Stremio's package if it was put there
-	 * (stremio-start). Nothing is read of it until then. */
-	lkl_sys_mkdir("/gx-root/root/SD", 0755);
-	err = lkl_sys_mount("none", "/gx-root/root/SD", "hostfs", 1 /* MS_RDONLY */, (void *)"");
-	if (err)
-		host_log("gx: cannot show the SD card to the program (%d)\n", err);
 }
 
 /* Under the name LKL's disk code looks for its default operations. */
@@ -4838,9 +4849,6 @@ static void run(void *arg)
 			host_exit(1);
 		}
 	}
-	/* The profile is an image; the downloads are a folder of the card (hostfs_nx.c). */
-	if (hostfs_nx_init())
-		host_log("gx: the SD card cannot be shared with the kernel: no downloads folder\n");
 	if (!ret && profile_name && disk_id >= 0) {
 		snprintf(old_profile_path, sizeof(old_profile_path), GX_DIR "/%s", profile_name);
 		if (image_open(&profile_image, old_profile_path, FsOpenMode_Read | FsOpenMode_Write | FsOpenMode_Append)) {
@@ -5045,7 +5053,6 @@ static void kernel_probe(void *arg)
 
 			if (profile_mounted && kernel_running)
 				lkl_syscall(__lkl__NR_sync, none);
-			hostfs_nx_flush();
 			left = 1;
 		}
 		svcSleepThread(100000000ULL);
@@ -5193,10 +5200,8 @@ static void watchdog(void *arg)
 			host_log("gx: host threads: %d\n", count_threads() + 1);   /* and this one */
 			gx_report_threads();
 			gx_report_syscall_cost();
-			hostfs_nx_report();
 		}
 		say_load();
-		hostfs_nx_flush();   /* what the profile gathered: on the card within 10 s */
 		if (kernel_asked) {
 			host_log("gx: the kernel has not answered for 10 s\n");
 			if (!told++)

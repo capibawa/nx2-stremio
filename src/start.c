@@ -41,7 +41,6 @@
 #define APP "/usr/share/stremio/app"
 #define LAYER "/usr/share/stremio/layer"
 #define COMPILER "/usr/share/stremio/compiler"         /* dex2oat's command line, an argument a line */
-#define FROM_CARD "/root/SD/switch/nx2-stremio/stremio.apk"
 #define PIECE (256 << 10)
 
 /* What can go wrong, in the user's words: what, and after an empty line what to do. The log has the details. */
@@ -153,7 +152,7 @@ static void remove_tree(const char *path)
 struct source {
 	int fd;
 	WOLFSSL_CTX *tls;
-	WOLFSSL *connection;   /* NULL: a file on the card */
+	WOLFSSL *connection;
 };
 
 static int connect_to(const char *host, const char *port)
@@ -234,32 +233,28 @@ static int ask_server(struct source *s, const char *address)
 	return 0;
 }
 
-static ssize_t read_source(struct source *s, void *data, size_t len)
-{
-	return s->connection ? wolfSSL_read(s->connection, data, len) : read(s->fd, data, len);
-}
-
 /* The app's package, SIZE bytes, checked: what is done with it relies on that. NULL if it is not to be had. */
 static unsigned char *fetch(long *size)
 {
-	struct source s = { .fd = open(FROM_CARD, O_RDONLY | O_CLOEXEC) };
+	struct source s = { .fd = -1 };
 	char wanted[1024], address[512], sha[65], is[65] = "", text[100];
 	unsigned char digest[32], *package = NULL;
 	long done = 0;
-	int failed = 0, from_card = s.fd >= 0;
+	int failed = 0, from_card = gx_card_app(text, 1, 0) >= 0;
 
 	if (sscanf(contents(APP, wanted, sizeof(wanted)), "%511s %ld %64s", address, size, sha) != 3)
 		failed = bad(&OURS, APP " does not name an app");
 	else if (!(package = malloc(*size)))
 		failed = bad(&OURS, "there is too little memory for the app's package");
 	if (!failed)
-		fprintf(stderr, "stremio-start: the app comes from %s\n", from_card ? FROM_CARD : address);
+		fprintf(stderr, "stremio-start: the app comes from %s\n", from_card ? "stremio.apk on the SD card" : address);
 	if (!failed && !from_card) {
 		gx_start_say("Connecting to Stremio's server", -1);
 		failed = ask_server(&s, address);
 	}
 	while (!failed && done < *size) {
-		ssize_t n = read_source(&s, package + done, *size - done < PIECE ? *size - done : PIECE);
+		long piece = *size - done < PIECE ? *size - done : PIECE;
+		long n = from_card ? gx_card_app(package + done, piece, done) : wolfSSL_read(s.connection, package + done, piece);
 
 		if (n <= 0) {
 			failed = bad(from_card ? &OTHER_ON_CARD : &STOPPED, "the app ends after %ld of %ld bytes", done, *size);

@@ -1,2 +1,0 @@
-# On the console also (build-nx.sh): the card's folders (gx/hostfs_nx.c).
-CONFIG_HOSTFS=y

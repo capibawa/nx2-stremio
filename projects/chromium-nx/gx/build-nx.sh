@@ -34,28 +34,8 @@ if [ ! -d "$LINUX" ]; then
 	git -C /work/linux worktree prune
 	git -C /work/linux worktree add -q --detach "$LINUX" HEAD
 fi
-# hostfs, UML's filesystem of the host's files, made to build in LKL: the
-# app's file is read from the SD card with it (gx/hostfs_nx.c is the other half).
-if ! grep -q "^config HOSTFS" "$LINUX/arch/lkl/Kconfig"; then
-	printf '\nconfig HOSTFS\n\tbool "Host filesystem (gx)"\n\tdefault y\n' >>"$LINUX/arch/lkl/Kconfig"
-	rm -f "$LKL/lib/lkl.o" "$LINUX/.config"
-fi
-for f in Makefile os.h init.h kern.h hostfs_lkl.c; do
-	if ! cmp -s "$SRC/lkl/hostfs/$f" "$LINUX/fs/hostfs/$f"; then
-		cp "$SRC/lkl/hostfs/$f" "$LINUX/fs/hostfs/$f"
-		rm -f "$LKL/lib/lkl.o"
-	fi
-done
 bash "$SRC/lkl/barriers.sh" "$LINUX" "$LKL/lib/virtio.c"
-# UML's hostfs forgets every name as soon as it is unused, so that what the
-# host changes behind it is seen: each lookup went to the card (3000 a page
-# load). Nothing else writes these folders here: names are kept.
-if grep -q "sb->s_d_op = &simple_dentry_operations;" "$LINUX/fs/hostfs/hostfs_kern.c"; then
-	sed -i 's|\tsb->s_d_op = &simple_dentry_operations;|\t/* gx: names kept (build-nx.sh) */|' \
-		"$LINUX/fs/hostfs/hostfs_kern.c"
-	rm -f "$LKL/lib/lkl.o"
-fi
-bash "$SRC/lkl/config.sh" "$LINUX" $CROSS "$SRC/lkl/config" "$SRC/lkl/config-nx"
+bash "$SRC/lkl/config.sh" "$LINUX" $CROSS "$SRC/lkl/config"
 if [ ! -e "$LKL/lib/lkl.o" ]; then
 	make -C "$LKL" KCONFIG=gx_defconfig CROSS_COMPILE=$CROSS -j"$(nproc)" "$LKL/lib/lkl.o" >"$OUT/kernel.log" 2>&1 ||
 		{ tail -n 40 "$OUT/kernel.log"; exit 1; }
@@ -133,7 +113,7 @@ CFLAGS="-g -O2 -Wall -ffunction-sections $ARCH $PLATFORM ${GX_1080P:+-DGX_1080P}
 	-I$LIBNX/include ${FFMPEG:+-I$FFMPEG/include} -I$PORTLIBS/include -I$PORTLIBS/include/freetype2 -I$OUT/include -I$SRC/nx -I$SRC \
 	-iquote $OUT/lkl"
 objs=
-for f in "$SRC"/tramp.S "$SRC"/data.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/wl.c "$SRC"/video.c "$SRC"/video_nx2.c "$SRC"/rgb10.c "$SRC"/picture.c "$SRC"/pace.c "$SRC"/beam.c "$SRC"/overlay.c "$SRC"/update.c "$SRC"/hostfs_nx.c "$SRC"/host_nx.c \
+for f in "$SRC"/tramp.S "$SRC"/data.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/wl.c "$SRC"/video.c "$SRC"/video_nx2.c "$SRC"/rgb10.c "$SRC"/picture.c "$SRC"/pace.c "$SRC"/beam.c "$SRC"/overlay.c "$SRC"/update.c "$SRC"/host_nx.c \
 	"$SRC"/../nro/source/nx_host.c "$OUT"/lkl/iomem.c "$OUT"/lkl/jmp_buf.c \
 	"$OUT"/lkl/utils.c "$OUT"/lkl/virtio.c "$OUT"/lkl/virtio_net.c "$OUT"/lkl/virtio_blk.c \
 	"$OUT"/lkl/net.c "$OUT"/lkl/fs.c; do

@@ -445,11 +445,6 @@ static long audio_write(const int16_t *frames, long count, int channels)
 	return count;
 }
 
-static long gx_audio_write(const int16_t *frames, long count)
-{
-	return audio_write(frames, count, 2);
-}
-
 static long gx_audio_queued(void)
 {
 	long queued;
@@ -545,9 +540,6 @@ static void *audio_symbol(const char *name)
 		const char *name;
 		void *fn;
 	} ours[] = {
-		{ "gx_audio_open", gx_audio_open },   { "gx_audio_write", gx_audio_write },
-		{ "gx_audio_queued", gx_audio_queued }, { "gx_audio_drop", gx_audio_drop },
-		{ "gx_audio_close", gx_audio_close },
 		{ "gx_audio_stream_open", gx_audio_stream_open }, { "gx_audio_stream_write", gx_audio_stream_write },
 		{ "gx_audio_stream_queued", gx_audio_stream_queued }, { "gx_audio_stream_drop", gx_audio_stream_drop },
 		{ "gx_audio_stream_pause", gx_audio_stream_pause },
@@ -577,6 +569,20 @@ long gx_start_ask(const char *text, int again)
 	return 0;
 }
 
+/* The app on the card is the file that GX_CARD_APP names. */
+long gx_card_app(void *data, long size, long at)
+{
+	const char *path = getenv("GX_CARD_APP");
+	int fd = path ? open(path, O_RDONLY) : -1;
+	ssize_t done;
+
+	if (fd < 0)
+		return -1;
+	done = pread(fd, data, size, at);
+	close(fd);
+	return done < 0 ? 0 : done;
+}
+
 void *host_symbol(const char *name)
 {
 	if (!strncmp(name, "gx_audio_", 9))
@@ -589,6 +595,8 @@ void *host_symbol(const char *name)
 		return gx_start_say;
 	if (!strcmp(name, "gx_start_ask"))
 		return gx_start_ask;
+	if (!strcmp(name, "gx_card_app"))
+		return gx_card_app;
 	return NULL;
 }
 

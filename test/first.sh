@@ -12,8 +12,13 @@ fi
 one() { # "CASE SECONDS MB SERVER MESSAGE": MESSAGE is what the log has to have in the end
 	read -r name seconds mb server message <<< "$1"; R=out/test/first-$name; mkdir -p $R
 	ip link set lo up; bash build/disk.sh $R/empty.ext4 && truncate -s ${mb}M $R/empty.ext4   # as host_nx.c does with PROFILE_SIZE; gsys.c then has the file system fill it
-	[ $server = none ] || python3 -I test/first-server.py $D/s.pem $D/s.key out/downloads/stremio.apk $server > $R/download.log 2>&1 &
-	IMG=$D.sqfs HOME_DISK=$R/empty.ext4 GX_FRAMES_EACH=200 GX_VIDEO=1 bash test/run.sh first-$name $seconds; kill $! 2> /dev/null
+	case $server in
+	none) ;;
+	card) export GX_CARD_APP=out/downloads/stremio.apk;;   # no server: the app is on the card
+	other) export GX_CARD_APP=out/downloads/asm.jar;;
+	*) python3 -I test/first-server.py $D/s.pem $D/s.key out/downloads/stremio.apk $server > $R/download.log 2>&1 &
+	esac
+	IMG=$D.sqfs HOME_DISK=$R/empty.ext4 GX_FRAMES_EACH=200 GX_VIDEO=1 bash test/run.sh first-$name $seconds; [ -z "$!" ] || kill $! 2> /dev/null
 	if ! grep -aqF "$message" $R/log; then echo "never said \"$message\": first-$name; last: $(grep -a 'start screen\|stremio-start:' $R/log | tail -n 1)"; return 1
 	elif grep -aq 'gx: fault' $R/log; then echo "a fault: first-$name"; return 1
 	else echo "ok: first-$name, \"$message\""; fi
@@ -22,6 +27,8 @@ one() { # "CASE SECONDS MB SERVER MESSAGE": MESSAGE is what the log has to have 
 export -f one; export D
 while read -r line; do [ $# = 0 ] || [[ " $* " = *" ${line%% *} "* ]] || continue; echo "$line"; done <<'END' | xargs -P4 -d'\n' -n1 unshare --net bash -c 'one "$0"'
 start 150 400 whole gx: running /usr/bin/android-translation-layer
+card 150 400 card gx: running /usr/bin/android-translation-layer
+othercard 40 400 other stremio.apk on the SD card is not the right version
 offline 40 400 none No connection to Stremio's server
 short 40 400 short The download stopped
 stall 70 400 stall The download stopped

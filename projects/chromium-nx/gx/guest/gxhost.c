@@ -15,7 +15,7 @@
 	F(gx_picture_show) F(gx_picture_place) \
 	F(gx_video_available) F(gx_video_open) F(gx_video_describe) F(gx_video_send) F(gx_video_receive) \
 	F(gx_video_copy) F(gx_video_show) F(gx_video_flush) F(gx_video_close) \
-	F(gx_start_say) F(gx_start_ask)
+	F(gx_start_say) F(gx_start_ask) F(gx_card_app)
 
 /* The host's system calls for this (gx.h). */
 enum { FIND_FUNCTION = 0x47580001, WAY_IN = 0x47580002 };

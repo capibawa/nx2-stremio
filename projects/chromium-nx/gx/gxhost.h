@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  *
  * gxhost - what a program of the guest can ask of the host directly: sound,
- * pictures behind its window, decoded videos, and the start screen. Such a program is linked with
+ * pictures behind its window, decoded videos, the start screen, and the app on the SD card. Such a program is linked with
  * libgxhost.so (guest/gxhost.c). Nothing here or there comes from another
  * project, so that programs under the GPL's version 3 can use it too.
  */
@@ -88,5 +88,9 @@ void gx_start_say(const char *text, long done);
 /* Says what went wrong, and after an empty line what to do. Waits for A (1), if
  * trying again may help, or + (0). */
 long gx_start_ask(const char *text, int again);
+/* Reads from Stremio's app if the user put it on the SD card, as
+ * /switch/nx2-stremio/stremio.apk: at most size bytes, from the byte at on.
+ * Gives how many it read, or -1 if there is no such file. One thread at a time. */
+long gx_card_app(void *data, long size, long at);
 
 #endif
