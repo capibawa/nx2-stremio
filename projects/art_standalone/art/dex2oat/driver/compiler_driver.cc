@@ -933,20 +933,6 @@ void CompilerDriver::PreCompile(jobject class_loader,
 }
 
 bool CompilerDriver::ShouldCompileBasedOnProfile(const MethodReference& method_ref) const {
-  // $D2O_SKIP: the start of the descriptors of classes that run rarely, separated by colons. They are
-  // left to the interpreter, for a smaller file.
-  static const std::vector<std::string> skipped = [] {
-    const char* list = getenv("D2O_SKIP");
-    return list == nullptr || *list == 0 ? std::vector<std::string>() : android::base::Split(list, ":");
-  }();
-  const char* descriptor =
-      method_ref.dex_file->GetMethodDeclaringClassDescriptor(method_ref.GetMethodId());
-  for (const std::string& start : skipped) {
-    if (android::base::StartsWith(descriptor, start)) {
-      return false;
-    }
-  }
-
   // If compiling the apex image, filter out methods not in an apex file (the profile used
   // for boot classpath is the same between the apex image and the boot image, so it includes
   /// framewkro methods).

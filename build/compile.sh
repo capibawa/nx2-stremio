@@ -5,7 +5,7 @@
 set -eE -o pipefail; O=$PWD/out/java; mkdir -p $O
 # in the container's copy of Alpine's packages for the console, which is gone with the container
 A=/arm64/image; D=$A/usr/lib/java/dex/android_translation_layer; L=/usr/lib/art/../java/dex/android_translation_layer; Y="--no-generate-debug-info --copy-dex-files=false"
-mkdir -p $A/{tmp/o,proc,dev}; chroot $A /bin/busybox --install -s; cp build/compile/* $A/tmp/; cp out/art/dex2oat $A/tmp/d2o; cp out/art/libart.so $A/usr/lib/art/; cp out/corejava/core.jar $A/usr/lib/java/dex/art/
+mkdir -p $A/{tmp/o,proc,dev}; chroot $A /bin/busybox --install -s; cp build/compile/* $A/tmp/; cp out/art/dex2oat $A/tmp/d2o; cp out/art/libart.so $A/usr/lib/art/; cp out/java/core.jar $A/usr/lib/java/dex/art/
 case $1 in
 core) X="--no-generate-debug-info" bash build/inroot.sh $A /bin/sh /tmp/core.sh;;
 layer) for j in api-impl ghax; do python3 -I build/image/store.py out/layer/b/$j.jar $O/$j.jar .depend/; cp $O/$j.jar $D/; done

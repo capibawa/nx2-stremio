@@ -15,7 +15,7 @@ cp out/java/{api-impl,ghax}.jar $LAYER/; cp out/java/api-impl.{odex,vdex} $LAYER
 store $B/res/framework-res/framework-res.apk $LAYER/framework-res.apk; store $B/gstub.jar $LAYER/gstub.jar .depend/
 # Java. The core library's code is in core.vdex
 cp out/art/lib{art,androidfw}.so $S/usr/lib/art/; cp out/art/lib{javacore,openjdk}.so out/wolfssl/libwolfssljni.so $ART/natives/; cp out/java/core.{odex,vdex} $ART/oat/arm64/
-K=out/corejava/core.jar; store $K $ART/core.jar classes $(unzip -Z1 $K | python3 -I build/image/icudata.py <(aapt dump badging out/downloads/stremio.apk))
+K=out/java/core.jar; store $K $ART/core.jar classes $(unzip -Z1 $K | python3 -I build/image/icudata.py <(aapt dump badging out/downloads/stremio.apk))
 # C libraries. ICU's is one library under two names
 cp out/start/libwolfssl.so.47 $S/usr/lib/; cp out/libc/shim.so $S/usr/lib/libcshim.so.0; cp out/libc/pthread.so $S/usr/lib/libpthread_bio.so.0
 V=$(basename $A/usr/lib/libicuuc.so.??); cp out/icu/libicuuc.so $S/usr/lib/$V; ln -s $V $S/usr/lib/${V/uc/i18n}
