@@ -10068,7 +10068,7 @@ index 0000000..64da89b
 +
 +#endif
 diff --git a/gx/version.h b/gx/version.h
-index 63d02b3..8327b79 100644
+index 63d02b3..27d5dee 100644
 --- a/gx/version.h
 +++ b/gx/version.h
 @@ -1,9 +1,9 @@
@@ -10077,7 +10077,7 @@ index 63d02b3..8327b79 100644
 - * releases on GitHub (gx/launcher/update.c), the NRO's own (build-nx.sh), and
 - * the release's tag (scripts/release.py makes v<version>). Three numbers,
 + * The version of this program: what it compares with the releases on GitHub
-+ * (update.c) and with the image's (work/start/start.c), the NRO's own
++ * (update.c) and with the image's (src/start.c), the NRO's own
 + * (build-nx.sh), and the release's tag, v<version>. Three numbers,
   * major.minor.patch: patch for fixes, minor for what is new.
   */
