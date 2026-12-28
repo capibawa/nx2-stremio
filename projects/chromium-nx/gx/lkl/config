@@ -22,8 +22,8 @@ CONFIG_SQUASHFS_ZSTD=y
 # CONFIG_BTRFS_FS is not set
 # CONFIG_BLK_DEV_NVME is not set
 
-# There are two disks without partitions, one network device and a pad (all
-# virtio or uinput), and one route.
+# There are two disks without partitions, one network device (all virtio),
+# and one route.
 # CONFIG_PCI is not set
 # CONFIG_HID_SUPPORT is not set
 # CONFIG_USB_SUPPORT is not set

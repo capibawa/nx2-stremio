@@ -1,7 +1,2 @@
-# On the console also (build-nx.sh): the card's folders (gx/hostfs_nx.c), and
-# the pad as a game controller, a uinput device (host_nx.c).
+# On the console also (build-nx.sh): the card's folders (gx/hostfs_nx.c).
 CONFIG_HOSTFS=y
-CONFIG_INPUT_EVDEV=y
-CONFIG_INPUT_JOYDEV=y
-CONFIG_INPUT_MISC=y
-CONFIG_INPUT_UINPUT=y

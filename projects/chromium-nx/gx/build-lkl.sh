@@ -1,8 +1,6 @@
 #!/bin/bash
 # Changed in December 2026 to run Stremio on the Switch 2.
 # Rebuilds the LKL kernel gx links against, with the options of gx/lkl/config.
-#
-#   docker exec lkl-gx bash /project/gx/build-lkl.sh
 set -eu
 
 LINUX=${LINUX:-/work/linux}

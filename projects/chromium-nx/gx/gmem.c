@@ -676,88 +676,6 @@ static struct image *adopt_image(uint64_t addr, uint64_t len)
 	return NULL;
 }
 
-/*
- * Fixes to programs, for a host without shared memory (the Switch 2), where
- * every mapping of a shared file is at the same address (map_shared()). Each
- * is a word at an offset of a file, changed only if it and the words around
- * it are what this build of the program has there.
- *
- * Chromium's base::SharedMemoryTracker counts mappings by address: the second
- * mapping of a region found its address already counted, and the second
- * unmapping found it gone and stopped the browser (CHECK(it !=
- * usages_.end()) in DecrementMemoryUsage, a brk). The brk becomes a branch to
- * the function's own way out, which unlocks its mutex: an unmapping it does
- * not know of is let go.
- */
-/*
- * Also, on any host: Chromium (from 151) leaves full screen when the bubble
- * saying how to leave it is not seen presented within 1.5 s
- * (ExclusiveAccessBubbleViews::Show() arms presentation_watchdog_timer_, of
- * exclusive_access_bubble_views.cc line 475; only OnFirstPresentation stops
- * it). Under gx the bubble's window never is (F11 and a video's full screen
- * fell back after 1.5 s): its test for a headless browser, which arms none,
- * is made to say yes there, and the timer is never armed. The bubble itself
- * is still shown.
- *
- * Each fix is at its own offset in each build: the builds of Debian's chromium
- * (arm64) it knows, in offsets[] (156.0.8078.73-1~deb12u1, then .79). A new
- * build wants its offsets added (the words around them are the same):
- * otherwise the browser stops on the Switch 2 at the first unmapping.
- */
-static const struct program_fix {
-	const char *path;
-	uint64_t offsets[4];      /* in the file, one per build; 0 ends */
-	uint32_t before[8];       /* the words up to it, the last being it */
-	int any_branch;           /* the one of them that is a b of any offset, or -1 */
-	uint32_t word;            /* what it becomes */
-} program_fixes[] = {
-	{ "/usr/lib/chromium/chromium", { 0x94ac238, 0x946bd68 },
-	  { 0x91002260u /* add x0, x19, #0x8 */, 0xa9424ff4u, 0xf9400bf5u, 0xa8c37bfdu,
-	    0xd50323bfu /* autiasp */, 0x14000000u /* b ... (any) */, 0xd4200020u /* brk #1 */,
-	    0xd4200000u /* brk #0 */ },
-	  5, 0x17fffff9u /* b -0x1c: to the add x0, x19, #0x8 */ },
-	{ "/usr/lib/chromium/chromium", { 0x8bd3370, 0x8b930d4 },
-	  { 0xf9403508u, 0xd63f0100u, 0xf9408660u /* ldr x0, [x19, #264] */, 0xf9400008u,
-	    0xf9402d08u, 0xd63f0100u /* blr x8 */, 0x979e29f4u /* bl: headless? */,
-	    0x370005c0u /* tbnz w0, #0, +0xb8: no watchdog */ },
-	  -1, 0x1400002eu /* b +0xb8: never a watchdog */ },
-};
-
-static void fix_program(const char *path, uint64_t addr, uint64_t off, uint64_t len)
-{
-	for (size_t i = 0; i < sizeof(program_fixes) / sizeof(program_fixes[0]); i++) {
-		const struct program_fix *f = &program_fixes[i];
-		int seen = 0, done = 0;
-
-		if (strcmp(path, f->path))
-			continue;
-		for (int b = 0; b < 4 && f->offsets[b] && !done; b++) {
-			uint64_t at = f->offsets[b];
-			uint32_t *site;
-			int same = 1;
-
-			if (at < off + 7 * 4 || at + 4 > off + len)
-				continue;
-			seen = 1;
-			site = (uint32_t *)(addr + (at - off));
-			for (int k = 0; k < 8; k++) {
-				uint32_t w = site[k - 7];
-
-				/* The tail call's offset is the program's own. */
-				if (k == f->any_branch ? (w & 0xFC000000u) != 0x14000000u : w != f->before[k])
-					same = 0;
-			}
-			if (!same)
-				continue;
-			*site = f->word;
-			done = 1;
-			host_log("gx: %s fixed at %#lx (fix %zu)\n", path, (unsigned long)at, i);
-		}
-		if (seen && !done)
-			host_log("gx: %s is not a build its fix %zu knows; left as it is\n", path, i);
-	}
-}
-
 /* Replaces each svc #0 in [addr, addr+len) by a branch to a veneer. The pool
  * is not executable while veneers are added to it: that is safe as long as an
  * image is mapped entirely before any of it runs, which is what ld.so does. */
@@ -775,9 +693,8 @@ static int patch_syscalls(uint64_t addr, uint64_t len)
 #ifdef __SWITCH2__
 		/* mrs xN, cntvct_el0, which Horizon traps, becomes mrs xN,
 		 * cntpct_el0, which it lets programs read: the two count the
-		 * same. On the Switch 1 the trap is emulated (nx/exception.S);
-		 * on the Switch 2 no fault reaches gx, and the first read
-		 * ended the process (Chromium reads it for its clocks). */
+		 * same. No fault reaches gx, and the first read ended the
+		 * process. */
 		if ((code[k] & 0xFFFFFFE0u) == 0xD53BE040u) {
 			code[k] = 0xD53BE020u | (code[k] & 31);
 			counter_reads_patched++;
@@ -1509,7 +1426,6 @@ static long do_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, ui
 			return -GX_ENOMEM;
 		}
 		if (n > 0)
-			fix_program(path, addr, off, len);
 		patch_ns += host_now_ns() - t0;
 		if (size >= (8UL << 20))
 			host_log("gx: %lu MB of code patched in %lu ms\n", (unsigned long)(size >> 20),

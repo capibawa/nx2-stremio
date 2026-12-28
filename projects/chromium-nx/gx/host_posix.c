@@ -4,7 +4,7 @@
  * (qemu-user on a PC). This is the development loop: the same core is meant
  * to run on Horizon with another host layer.
  *
- * usage: gx [-t] [-n] [-b] [-o <guest file>=<host file>] <sysroot> <program> [args...]
+ * usage: gx [-t] [-n] [-w] [-o <guest file>=<host file>] <sysroot> <program> [args...]
  *   <sysroot> is a host directory copied to the root of the LKL filesystem,
  *   or an ext4 image mounted read-only as that root (what a large sysroot
  *   needs: a copy lives in memory); <program> is a path inside it.
@@ -12,10 +12,8 @@
  *   -o <guest file>=<host file> copies a file out when the guest exits;
  *   -c <n> tells the guest it has n processors (one otherwise);
  *   -e <name>=<value> adds a variable to the guest's environment;
- *   -w is a Wayland display for a Chromium with a window (wl.c), shown and
- *   used the way -b is;
- *   -b drives a headless Chromium (cdp.c): the pictures of the page go to the
- *   directory GX_FRAMES as JPEG files, and the user is the script GX_INPUT.
+ *   -w is a Wayland display (wl.c): the pictures of its window go to the
+ *   directory GX_FRAMES, and the user is the script GX_INPUT.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -45,10 +43,9 @@
 #include <lkl_host.h>
 #include "gx.h"
 #include "nat.h"
-#include "cdp.h"
+#include "input.h"
 #include "version.h"
 #include "wl.h"
-#include "glwin.h"
 #include "video.h"
 #include "pace.h"
 #include "picture.h"
@@ -382,202 +379,6 @@ uint64_t host_hwcap(int which)
 	return which ? 0 : GX_HWCAP_A78C;
 }
 
-/* ---------- host functions for the guest: EGL and GLES ---------- */
-
-/*
- * The guest's libEGL and libGLESv2 are thunks (guest/hostlib.c) to the host's.
- * Here the host's are Mesa, without a window system: the window surface of
- * the guest becomes an off-screen buffer of the size of the Switch's screen,
- * and GX_FRAME=<file> saves each frame the guest presents as a PPM image.
- */
-#define EGL_PLATFORM_SURFACELESS_MESA 0x31DD
-#define EGL_SURFACE_TYPE 0x3033
-#define EGL_PBUFFER_BIT 0x0001
-#define EGL_WINDOW_BIT 0x0004
-#define EGL_NONE 0x3038
-#define EGL_HEIGHT 0x3056
-#define EGL_WIDTH 0x3057
-#define GL_RGBA 0x1908
-#define GL_UNSIGNED_BYTE 0x1401
-#define GL_FRAMEBUFFER 0x8D40
-#define GL_FRAMEBUFFER_BINDING 0x8CA6
-
-static pthread_once_t gl_once = PTHREAD_ONCE_INIT;
-static void *egl_lib, *gles_lib;
-
-static void gl_open(void)
-{
-	egl_lib = dlopen("libEGL.so.1", RTLD_NOW | RTLD_GLOBAL);
-	gles_lib = dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_GLOBAL);
-	if (!egl_lib || !gles_lib)
-		fprintf(stderr, "gx: no EGL or GLES on this host (%s)\n", dlerror());
-}
-
-static void *gl_real(const char *name)
-{
-	void *fn = egl_lib ? dlsym(egl_lib, name) : NULL;
-
-	return fn || !gles_lib ? fn : dlsym(gles_lib, name);
-}
-
-static void *gl_get_display(void *native)
-{
-	void *(*get)(unsigned, void *, const intptr_t *) = gl_real("eglGetPlatformDisplay");
-
-	return get(EGL_PLATFORM_SURFACELESS_MESA, NULL, NULL);
-}
-
-static void *gl_get_platform_display(unsigned platform, void *native, const intptr_t *attribs)
-{
-	return gl_get_display(NULL);
-}
-
-/* The guest asks for configurations it can make a window with. */
-static unsigned gl_choose_config(void *dpy, const int32_t *attribs, void **configs,
-				 int32_t size, int32_t *count)
-{
-	unsigned (*choose)(void *, const int32_t *, void **, int32_t, int32_t *) =
-		gl_real("eglChooseConfig");
-	int32_t copy[128];
-	int n = 0;
-
-	for (; attribs && attribs[n] != EGL_NONE && n < 126; n += 2) {
-		copy[n] = attribs[n];
-		copy[n + 1] = attribs[n + 1];
-		if (copy[n] == EGL_SURFACE_TYPE && (copy[n + 1] & EGL_WINDOW_BIT))
-			copy[n + 1] = (copy[n + 1] & ~EGL_WINDOW_BIT) | EGL_PBUFFER_BIT;
-	}
-	copy[n] = EGL_NONE;
-	return choose(dpy, copy, configs, size, count);
-}
-
-/* And when it asks what a configuration can do, one that can make an
- * off-screen buffer can make "a window", since that is what a window is here. */
-static unsigned gl_get_config_attrib(void *dpy, void *config, int32_t attribute, int32_t *value)
-{
-	unsigned (*get)(void *, void *, int32_t, int32_t *) = gl_real("eglGetConfigAttrib");
-	unsigned ret = get(dpy, config, attribute, value);
-
-	if (ret && attribute == EGL_SURFACE_TYPE && (*value & EGL_PBUFFER_BIT))
-		*value |= EGL_WINDOW_BIT;
-	return ret;
-}
-
-static void save_frame(const char *path, void *dpy, void *surface);
-
-/* The screen, for glwin.c: an off-screen buffer of its size. */
-static void *gl_screen(void *dpy, void *config)
-{
-	static const int32_t screen[] = {
-		EGL_WIDTH, WL_SCREEN_WIDTH, EGL_HEIGHT, WL_SCREEN_HEIGHT, EGL_NONE,
-	};
-	void *(*create)(void *, void *, const int32_t *) = gl_real("eglCreatePbufferSurface");
-
-	return create(dpy, config, screen);
-}
-
-static void gl_presented(void *dpy, void *screen)
-{
-	const char *path = getenv("GX_FRAME");
-
-	if (path)
-		save_frame(path, dpy, screen);
-}
-
-static const struct glwin_host gl_host = { gl_real, gl_screen, gl_presented };
-
-/* The guest's windows are glwin.c's: it puts them together on the screen, and
- * the surfaces the guest has for them are its names for that. */
-static void *gl_create_window_surface(void *dpy, void *config, void *window, const void *attribs)
-{
-	return glwin_create(dpy, config, window);
-}
-
-static unsigned gl_make_current(void *dpy, void *draw, void *read, void *ctx)
-{
-	return glwin_make_current(dpy, draw, read, ctx) > 0;
-}
-
-static void *gl_get_current_surface(int32_t which)
-{
-	return glwin_current_surface(which);
-}
-
-static unsigned gl_surface_attrib(void *dpy, void *surface, int32_t attribute, int32_t value)
-{
-	unsigned (*set)(void *, void *, int32_t, int32_t) = gl_real("eglSurfaceAttrib");
-
-	return set(dpy, glwin_surface(surface), attribute, value);
-}
-
-static unsigned gl_destroy_surface(void *dpy, void *surface)
-{
-	unsigned (*destroy)(void *, void *) = gl_real("eglDestroySurface");
-	int done = glwin_destroy(dpy, surface);
-
-	return done < 0 ? destroy(dpy, surface) : (unsigned)done;
-}
-
-static unsigned gl_query_surface(void *dpy, void *surface, int32_t attribute, int32_t *value)
-{
-	unsigned (*query)(void *, void *, int32_t, int32_t *) = gl_real("eglQuerySurface");
-	int done = glwin_query(dpy, surface, attribute, value);
-
-	return done < 0 ? query(dpy, surface, attribute, value) : (unsigned)done;
-}
-
-static void save_frame(const char *path, void *dpy, void *surface)
-{
-	unsigned (*query)(void *, void *, int32_t, int32_t *) = gl_real("eglQuerySurface");
-	void (*get_integer)(unsigned, int32_t *) = gl_real("glGetIntegerv");
-	void (*bind)(unsigned, unsigned) = gl_real("glBindFramebuffer");
-	void (*read_pixels)(int32_t, int32_t, int32_t, int32_t, unsigned, unsigned, void *) =
-		gl_real("glReadPixels");
-	int32_t width = 0, height = 0, bound = 0;
-	char tmp[1024];
-	uint8_t *pixels;
-	FILE *f;
-
-	if (!query(dpy, surface, EGL_WIDTH, &width) || !query(dpy, surface, EGL_HEIGHT, &height) ||
-	    width <= 0 || height <= 0 || !(pixels = malloc((size_t)width * height * 4)))
-		return;
-	get_integer(GL_FRAMEBUFFER_BINDING, &bound);
-	bind(GL_FRAMEBUFFER, 0);
-	read_pixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-	bind(GL_FRAMEBUFFER, bound);
-
-	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-	f = fopen(tmp, "wb");
-	if (f) {
-		fprintf(f, "P6\n%d %d\n255\n", width, height);
-		for (int y = height - 1; y >= 0; y--)   /* GL rows go upwards */
-			for (int x = 0; x < width; x++)
-				fwrite(pixels + ((size_t)y * width + x) * 4, 1, 3, f);
-		fclose(f);
-		rename(tmp, path);
-	}
-	free(pixels);
-}
-
-/* The driver would call the guest's function from the host's side of things,
- * which cannot be done (see gx_hostcall): it gets no messages. */
-static void gl_debug_message_callback(void *callback, const void *param)
-{
-}
-
-static unsigned gl_swap_buffers(void *dpy, void *surface)
-{
-	unsigned (*swap)(void *, void *) = gl_real("eglSwapBuffers");
-	int done = glwin_swap(dpy, surface);
-
-	return done < 0 ? swap(dpy, surface) : (unsigned)done;
-}
-
-static unsigned gl_swap_buffers_with_damage(void *dpy, void *surface, const int32_t *rects, int32_t count)
-{
-	return gl_swap_buffers(dpy, surface);
-}
-
 /* ---------- host functions for the guest: sound ---------- */
 
 /*
@@ -791,32 +592,6 @@ long gx_start_ask(const char *text, int again)
 
 void *host_symbol(const char *name)
 {
-	static const struct {
-		const char *name;
-		void *fn;
-	} ours[] = {
-		{ "eglGetDisplay", gl_get_display },
-		{ "eglGetPlatformDisplay", gl_get_platform_display },
-		{ "eglGetPlatformDisplayEXT", gl_get_platform_display },
-		{ "eglChooseConfig", gl_choose_config },
-		{ "eglGetConfigAttrib", gl_get_config_attrib },
-		{ "eglCreateWindowSurface", gl_create_window_surface },
-		{ "eglCreatePlatformWindowSurface", gl_create_window_surface },
-		{ "eglCreatePlatformWindowSurfaceEXT", gl_create_window_surface },
-		{ "eglSwapBuffers", gl_swap_buffers },
-		{ "eglSwapBuffersWithDamageKHR", gl_swap_buffers_with_damage },
-		{ "eglSwapBuffersWithDamageEXT", gl_swap_buffers_with_damage },
-		{ "eglDestroySurface", gl_destroy_surface },
-		{ "eglQuerySurface", gl_query_surface },
-		{ "eglMakeCurrent", gl_make_current },
-		{ "eglGetCurrentSurface", gl_get_current_surface },
-		{ "eglSurfaceAttrib", gl_surface_attrib },
-		{ "glDebugMessageCallback", gl_debug_message_callback },
-		{ "glDebugMessageCallbackKHR", gl_debug_message_callback },
-	};
-	void *(*get_proc)(const char *);
-	void *fn;
-
 	if (!strncmp(name, "gx_audio_", 9))
 		return audio_symbol(name);
 	if (!strncmp(name, "gx_video_", 9))
@@ -827,19 +602,7 @@ void *host_symbol(const char *name)
 		return gx_start_say;
 	if (!strcmp(name, "gx_start_ask"))
 		return gx_start_ask;
-	if (strncmp(name, "egl", 3) && strncmp(name, "gl", 2))
-		return NULL;
-	pthread_once(&gl_once, gl_open);
-	glwin_init(&gl_host);
-	if (!egl_lib || !gles_lib)
-		return NULL;
-	for (size_t i = 0; i < sizeof(ours) / sizeof(ours[0]); i++)
-		if (!strcmp(name, ours[i].name))
-			return ours[i].fn;
-	fn = gl_real(name);
-	if (!fn && (get_proc = dlsym(egl_lib, "eglGetProcAddress")))
-		fn = get_proc(name);
-	return fn;
+	return NULL;
 }
 
 /* ---------- files out of the guest ---------- */
@@ -873,29 +636,7 @@ static void export_file(void)
 		close(out);
 }
 
-/* ---------- a screen and a user for Chromium (cdp.c) ---------- */
-
-/* There is no screen here: each picture becomes a file, which is enough to
- * see what a Switch would show. */
-void host_frame(const uint8_t *jpeg, size_t len)
-{
-	static int count;
-	const char *dir = getenv("GX_FRAMES");
-	char path[1024];
-	FILE *f;
-
-	count++;
-	if (count % 50 == 0 && getenv("GX_REPORT"))
-		gx_report_threads();
-	if (!dir)
-		return;
-	snprintf(path, sizeof(path), "%s/frame-%04d.jpg", dir, count);
-	f = fopen(path, "wb");
-	if (f) {
-		fwrite(jpeg, 1, len, f);
-		fclose(f);
-	}
-}
+/* ---------- a screen and a user ---------- */
 
 /* The on-screen keyboard: here it says what it was given to edit, and always
  * answers the words of GX_TEXT. */
@@ -969,10 +710,10 @@ static void pretend_present(void)
 
 int host_screen_changed(void) { return 0; }
 
-/* The same for the window of a Chromium that has one (wl.c): the pixels as they
- * are and the video behind them, for frames.py to put together. Not all of
- * them, they are large: the first 120, then one in GX_FRAMES_EACH. Like the
- * console it only takes the rows that changed, and says so if others did. */
+/* The window's pictures: the pixels as they are and the video behind them, for
+ * pictures.py to put together. Not all of them, they are large: the first 120,
+ * then one in GX_FRAMES_EACH. Like the console it only takes the rows that
+ * changed, and says so if others did. */
 static struct {
 	uint8_t *pixels;
 	int width, height, video, wanted;
@@ -1045,14 +786,13 @@ uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, 
 /*
  * The user is a script, one action per line, each with the time it happens
  * at in milliseconds after the first look:
- *   <ms> tap <x> <y> | drag <x1> <y1> <x2> <y2> | scroll <dy> | back | reload
- *   <ms> nav <url> | text <words> | enter | quit | down <key> | up <key>
+ *   <ms> tap <x> <y> | drag <x1> <y1> <x2> <y2> | key <key> | down <key> | up <key> | quit
  *   <ms> memory (says how much the guest has, as kill -PWR does)
  *   <ms> picture <number> (keeps what is shown)
  */
-int host_input(struct cdp_input *in)
+int host_input(struct input *in)
 {
-	static struct cdp_input queue[16];
+	static struct input queue[16];
 	static int queued, next, done;
 	static FILE *script;
 	static struct timespec start;
@@ -1099,26 +839,20 @@ int host_input(struct cdp_input *in)
 	queued = next = 0;
 	memset(queue, 0, sizeof(queue));
 	if (sscanf(action, "tap %d %d", &x1, &y1) == 2) {
-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1 };
-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x1, y1 };
+		queue[queued++] = (struct input){ INPUT_TOUCH_DOWN, x1, y1 };
+		queue[queued++] = (struct input){ INPUT_TOUCH_UP, x1, y1 };
 	} else if (sscanf(action, "drag %d %d %d %d", &x1, &y1, &x2, &y2) == 4) {
-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1 };
+		queue[queued++] = (struct input){ INPUT_TOUCH_DOWN, x1, y1 };
 		for (int i = 1; i <= 8; i++)
-			queue[queued++] = (struct cdp_input){ CDP_TOUCH_MOVE, x1 + (x2 - x1) * i / 8,
+			queue[queued++] = (struct input){ INPUT_TOUCH_MOVE, x1 + (x2 - x1) * i / 8,
 							      y1 + (y2 - y1) * i / 8 };
-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x2, y2 };
-	} else if (sscanf(action, "scroll %d", &y1) == 1) {
-		queue[queued++] = (struct cdp_input){ CDP_SCROLL, 0, y1 };
-	} else if (!strcmp(action, "back")) {
-		queue[queued++].type = CDP_BACK;
-	} else if (!strcmp(action, "reload")) {
-		queue[queued++].type = CDP_RELOAD;
+		queue[queued++] = (struct input){ INPUT_TOUCH_UP, x2, y2 };
 	} else if (sscanf(action, "key %d", &x1) == 1) {
-		queue[queued++] = (struct cdp_input){ CDP_KEY, x1, 0 };
+		queue[queued++] = (struct input){ INPUT_KEY, x1, 0 };
 	} else if (sscanf(action, "down %d", &x1) == 1) {
-		queue[queued++] = (struct cdp_input){ CDP_KEY_DOWN, x1, 0 };
+		queue[queued++] = (struct input){ INPUT_KEY_DOWN, x1, 0 };
 	} else if (sscanf(action, "up %d", &x1) == 1) {
-		queue[queued++] = (struct cdp_input){ CDP_KEY_UP, x1, 0 };
+		queue[queued++] = (struct input){ INPUT_KEY_UP, x1, 0 };
 	} else if (sscanf(action, "picture %d", &x1) == 1) {
 		window.wanted = x1;
 		if (!window.video) {
@@ -1127,22 +861,8 @@ int host_input(struct cdp_input *in)
 		}
 	} else if (!strcmp(action, "memory")) {
 		gmem_report();
-	} else if (!strcmp(action, "activate")) {
-		queue[queued++].type = CDP_ACTIVATE;
-	} else if (!strcmp(action, "enter")) {
-		queue[queued++].type = CDP_ENTER;
-	} else if (!strcmp(action, "edit")) {
-		queue[queued++].type = CDP_KEYBOARD;
-	} else if (!strcmp(action, "backspace")) {
-		queue[queued++].type = CDP_BACKSPACE;
 	} else if (!strcmp(action, "quit")) {
-		queue[queued++].type = CDP_QUIT;
-	} else if (!strncmp(action, "nav ", 4) || !strncmp(action, "text ", 5)) {
-		int nav = action[0] == 'n';
-
-		queue[queued].type = nav ? CDP_NAVIGATE : CDP_TEXT;
-		strncpy(queue[queued].text, action + (nav ? 4 : 5), sizeof(queue[queued].text) - 1);
-		queued++;
+		queue[queued++].type = INPUT_QUIT;
 	}
 	return host_input(in);
 }
@@ -1387,19 +1107,10 @@ static int image_request(struct lkl_disk disk, struct lkl_blk_req *req)
 
 static struct lkl_disk root_disk;
 /* -p <image>: an ext4 image that is the guest's /root, where what a program
- * keeps from one run to the next goes (a browser's profile). Read and
+ * keeps from one run to the next goes (its data). Read and
  * written, unlike the root. */
 static struct lkl_disk profile_disk;
 static const char *profile_path;
-
-/* A browser leaves these in its profile to say it is running, and takes them
- * away when it ends as it should; here it never does, it is ended. */
-static void unlock_profile(void)
-{
-	lkl_sys_unlink("/root/profile/SingletonLock");
-	lkl_sys_unlink("/root/profile/SingletonCookie");
-	lkl_sys_unlink("/root/profile/SingletonSocket");
-}
 
 /* What a program expects around its files, whatever the root is made of. The
  * mount points have to exist already when the root is a read-only image. */
@@ -1641,25 +1352,17 @@ int main(int argc, char **argv)
 	struct sigaction sa = { 0 };
 	struct stat root;
 	int disk_id = -1, profile_id = -1;
-	int arg = 1, net = 0, net_id = -1, browser = 0, wayland = 0, cpu_count = 0, ret;
+	int arg = 1, net = 0, net_id = -1, wayland = 0, cpu_count = 0, ret;
 
 	for (; arg < argc && argv[arg][0] == '-'; arg++) {
 		if (!strcmp(argv[arg], "-t"))
 			gx_trace = 1;
 		else if (!strcmp(argv[arg], "-n"))
 			net = 1;
-		else if (!strcmp(argv[arg], "-b"))
-			browser = 1;
 		else if (!strcmp(argv[arg], "-w"))
 			wayland = 1;
 		else if (!strcmp(argv[arg], "-p") && arg + 1 < argc)
 			profile_path = argv[++arg];
-		else if (!strcmp(argv[arg], "-A") && arg + 1 < argc) {
-			int l, t, r, b;
-
-			if (sscanf(argv[++arg], "%d,%d,%d,%d", &l, &t, &r, &b) == 4)
-				wl_address_bar(l, t, r, b);
-		}
 		else if (!strcmp(argv[arg], "-e") && arg + 1 < argc && env_count < 31) {
 			/* In place of a variable of that name, if there is one. */
 			size_t name = strcspn(argv[++arg], "=") + 1;
@@ -1678,7 +1381,7 @@ int main(int argc, char **argv)
 			break;
 	}
 	if (argc < arg + 2 || argv[arg][0] == '-') {
-		fprintf(stderr, "usage: gx [-t] [-n] [-b] [-o <guest file>=<host file>] <sysroot> <program> [args...]\n");
+		fprintf(stderr, "usage: gx [-t] [-n] [-w] [-o <guest file>=<host file>] <sysroot> <program> [args...]\n");
 		return 2;
 	}
 
@@ -1773,8 +1476,6 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	populate_root();
-	if (profile_mounted)
-		unlock_profile();
 	if (cpu_count)
 		gx_set_cpus(cpu_count);
 	/* Descriptors 0-2 are the host console; keep the kernel from handing
@@ -1784,15 +1485,6 @@ int main(int argc, char **argv)
 
 	if (gmem_init() || gmem_low_init()) {
 		fprintf(stderr, "gx: cannot reserve the guest address space\n");
-		return 1;
-	}
-	/* GX_START_URL: a page the first tab is taken to (as -N on the Switch):
-	 * chrome:// pages, which Chromium will not open from its command line. */
-	if (getenv("GX_START_URL"))
-		cdp_start_url(getenv("GX_START_URL"));
-	/* The pipe first: it wants the descriptors Chromium knows it by. */
-	if (browser && cdp_start(wayland)) {
-		fprintf(stderr, "gx: cannot set up the pipe to Chromium\n");
 		return 1;
 	}
 	if (wayland && wl_start()) {

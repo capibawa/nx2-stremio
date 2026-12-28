@@ -18,7 +18,7 @@ These are the components of a build and their licences. The full licence texts a
 | [VIXL](https://github.com/Linaro/vixl) | 8.0.0 | BSD-3-Clause |
 | [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) by Project Nayuki | | MIT |
 
-`nx2-stremio.nro` also contains devkitPro's builds of FreeType, bzip2, libpng, libjpeg-turbo, zlib, curl and Mbed TLS. Their licences are in `console-program/`.
+`nx2-stremio.nro` also contains devkitPro's builds of FreeType, bzip2, libpng, zlib, curl and Mbed TLS. Their licences are in `console-program/`.
 
 ## Fonts
 

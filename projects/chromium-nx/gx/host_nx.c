@@ -7,18 +7,14 @@
  *   sdmc:/gx/sysroot/      copied to the root of the LKL filesystem
  *   sdmc:/gx/programs.txt  one command per line, offered as a menu, under the
  *                          name in brackets if it starts with one. Before the
- *                          program: -t traces the guest's syscalls, -b gives
- *                          a headless Chromium the screen and the controls
- *                          (cdp.c; the keys are at host_input()), -w is a
- *                          Wayland display for one with a window (wl.c), @<image>
+ *                          program: -t traces the guest's syscalls, @<image>
  *                          takes an ext4 image of sdmc:/gx as the root instead
  *                          of the sysroot, ><file> copies a guest file to
  *                          sdmc:/gx when the guest exits
  *   sdmc:/gx/gx.log        everything gx and the guest print
  *
- * The screen is the text console until the guest creates an EGL window
- * surface, which takes the screen over; the console comes back when the guest
- * calls eglTerminate(). Meanwhile text only goes to the log.
+ * The screen is the start screen, or the text console, until the guest's window
+ * has a picture (host_present()). Then text only goes to the log.
  *
  * Guest memory. Horizon has no mmap: the only way to put memory at an address
  * of our choosing, and the only memory that can be made executable, is "code
@@ -51,15 +47,13 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <png.h>
-#include <turbojpeg.h>
 #include <zlib.h>
 #include <lkl.h>
 #include <lkl_host.h>
 #include "gx.h"
 #include "nat.h"
-#include "cdp.h"
+#include "input.h"
 #include "wl.h"
-#include "glwin.h"
 #include "video.h"
 #include "pace.h"
 #include "picture.h"
@@ -67,7 +61,6 @@
 #include "overlay.h"
 #include "update.h"
 #include "version.h"
-#include "keys.h"
 #include <math.h>
 
 /* Where everything is on the SD card: the root image next to the program, the
@@ -78,11 +71,9 @@
  * ahead of time (oat/ next to them), since a program here has no memory it can
  * write code to and then run.
  * HeapMaxFree, as on Android devices: with the runtime's 2 MB it collects
- * garbage twice as often.
- * -T: B is Escape, the app's Back. -l: its pictures are drawn by the
- * processor, and 1080p is more than twice the work. */
+ * garbage twice as often. */
 #define DEFAULT_COMMAND \
-	"-w -T -l -c3 @nx2-stremio.img =stremio-data.ext4 /usr/bin/stremio-start " \
+	"-c3 @nx2-stremio.img =stremio-data.ext4 /usr/bin/stremio-start " \
 	"/usr/bin/android-translation-layer /root/stremio/stremio-tv.apk -X -Xmx" STR(JAVA_HEAP_MB) "m -X -Xusejit:false " \
 	"-X -Xnoimage-dex2oat -X -XX:DisableHSpaceCompactForOOM -X -XX:HeapMaxFree=8m -w " STR(WL_SCREEN_WIDTH) " -h " STR(WL_SCREEN_HEIGHT)
 /* The kernel's memory holds every file that is not on the root image (its
@@ -126,13 +117,8 @@ extern int lkl_blk_sync;   /* gx/lkl/virtio_blk.c */
  * wants more than Mesa for the Switch did, and an overflow there is a fault,
  * which ends the process without a word. Not more: the stacks
  * are in the stack region, of which the images take most (host_reserve()). */
-#ifdef __SWITCH2__
 #define MAIN_STACK (4UL << 20)
 #define THREAD_STACK (2UL << 20)
-#else
-#define MAIN_STACK (4UL << 20)
-#define THREAD_STACK (1UL << 20)
-#endif
 /* The only priority Horizon time-slices: guest threads may spin. */
 #define GUEST_PRIO 0x3B
 
@@ -147,11 +133,7 @@ static void cores_init(void)
 	u64 mask = 0;
 
 	if (R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) && mask) {
-#ifdef __SWITCH2__
 		cores = mask;
-#else
-		cores = mask & 0x7 ? mask & 0x7 : mask;
-#endif
 	}
 	core_count = 0;
 	for (int i = 0; i < 64; i++)
@@ -167,8 +149,6 @@ static int quit_wanted;   /* Quit, chosen in the overlay, or the program ended *
  * says so on the screen, where the browser's last picture would otherwise
  * stay as if it had frozen, and ends the program. ran_out: memory was
  * refused before it, the likely reason. */
-static int wayland;   /* -w: the program wants a Wayland display (wl.c) */
-static int browser;   /* -b: the program is a Chromium to drive (cdp.c) */
 static int profiling;   /* -p: diagnostics in the log, see watchdog() and profiler() */
 static volatile int crashed, ran_out;
 /* What of ours is on the screen; changed under screen_lock. The start screen
@@ -189,7 +169,6 @@ static volatile char start_answer;   /* the button pressed, or 0 */
 static Framebuffer start_screen;
 static volatile int start_ends;   /* 1: it is to fade out; 2: it has */
 
-#ifdef __SWITCH2__
 /* libounce's own (display/cpu_window.h). */
 typedef struct CpuWindow CpuWindow;
 CpuWindow *cpuwinGet(NWindow *window);
@@ -231,12 +210,6 @@ static void start_screen_show(const u32 *picture, u32 stride, int whole)
 	if (R_FAILED(rc))
 		diagAbortWithResult(rc);
 }
-#else
-static void start_screen_show(const u32 *picture, u32 stride, int whole)
-{
-	framebufferEnd(&start_screen);
-}
-#endif
 
 /* The next picture of the start screen. It waits for the screen to take the last
  * one, which keeps the pace. */
@@ -604,13 +577,11 @@ void host_console_write(int fd, const void *buf, size_t len)
 	mutexUnlock(&print_lock);
 }
 
-#ifdef __SWITCH2__
 static ssize_t stderr_to_log(struct _reent *r, void *fd, const char *ptr, size_t len)
 {
 	host_console_write(2, ptr, len);
 	return len;
 }
-#endif
 
 static void sync_log(void)
 {
@@ -762,7 +733,6 @@ static Handle self;
  * override. The rest of the guest's memory is made otherwise: see "the
  * Switch 2's guest memory" below.
  */
-#ifdef __SWITCH2__
 enum { RO_MAP_JIT_CODE = 65010, RO_UNMAP_JIT_CODE = 65011, RO_RELEASE_JIT_CODE = 65012 };
 static Service ro;
 
@@ -789,24 +759,6 @@ static Result ro_call3(u32 cmd, u64 a, u64 b, u64 c)
 
 	return serviceDispatchIn(&ro, cmd, in, .in_send_pid = true);
 }
-#else
-static int ro_open(void) { return 0; }
-
-static Result code_map(u64 dst, u64 src, u64 len)
-{
-	return svcMapProcessCodeMemory(self, dst, src, len);
-}
-
-static Result code_unmap(u64 dst, u64 src, u64 len)
-{
-	return svcUnmapProcessCodeMemory(self, dst, src, len);
-}
-
-static Result code_permission(u64 addr, u64 len, u32 perm)
-{
-	return svcSetProcessMemoryPermission(self, addr, len, perm);
-}
-#endif
 
 /*
  * Where the arena goes. The address space of the process is 512 GB with a
@@ -933,85 +885,6 @@ int host_reserved_hole(int index, void **addr, size_t *len)
 	*len = spans[index + 1].start - spans[index].end;
 	return 1;
 }
-
-#ifndef __SWITCH2__
-/* Data and images anywhere in the window. */
-void host_arena_window(int kind, uint64_t *start, uint64_t *end)
-{
-	(void)kind;
-	*start = window_start;
-	*end = window_end;
-}
-
-void *host_reserve(size_t *len)
-{
-	size_t size = 0, kept = HEAP_KEPT;
-	void *addr;
-
-	if (ro_open())
-		return NULL;
-	find_spans();
-	choose_window(*len);
-	if (!span_count)
-		return NULL;
-	/* So that libnx maps nothing of its own where the guest will be. */
-	virtmemLock();
-	for (int i = 0; i < span_count; i++)
-		virtmemAddReservation((void *)spans[i].start, spans[i].end - spans[i].start);
-	virtmemUnlock();
-	addr = (void *)window_start;
-	*len = window_end - window_start;
-	arena = addr;
-	leaves = calloc(*len / GX_PAGE / LEAF_PAGES + 1, sizeof(*leaves));
-
-	/* The pool is all the heap but what the host keeps for itself, by
-	 * count: what the heap has not handed out yet, less what is kept. Not
-	 * by asking for pool and kept at once, as before, nor by asking for
-	 * what is kept after the pool: newlib's malloc refuses 2 GB or more
-	 * (which held the pool to 1648 MB when the heap had 1940 for it), and
-	 * says yes to sizes it does not have. */
-	{
-		extern char *fake_heap_start, *fake_heap_end;
-		struct mallinfo mi = mallinfo();
-		size_t heap = fake_heap_end - fake_heap_start;
-		size_t free_now = heap > mi.uordblks ? heap - mi.uordblks : 0;
-
-		if (free_now < kept + POOL_WORTH_IT)
-			kept = HEAP_KEPT_SMALL;
-		size = free_now > kept ? (free_now - kept) & ~((16UL << 20) - 1) : 0;
-		if (size > POOL_MAX)
-			size = POOL_MAX;
-		for (; size >= (32UL << 20) && !pool; size -= 16UL << 20)
-			pool = memalign(GX_PAGE, size);
-		if (pool)
-			size += 16UL << 20;   /* the loop went one step past it */
-	}
-	if (!leaves || !pool) {
-		extern char *fake_heap_start, *fake_heap_end;
-
-		host_log("gx: not enough memory for the guest (heap %lu MB at %p, %lu MB of it in use)\n",
-			 (unsigned long)((fake_heap_end - fake_heap_start) >> 20), fake_heap_start,
-			 (unsigned long)(mallinfo().uordblks >> 20));
-		return NULL;
-	}
-	pool_pages = pool_free = size / GX_PAGE;
-	pool_used = calloc(pool_pages, 1);
-	if (!pool_used)
-		return NULL;
-	self = envGetOwnProcessHandle();
-	{
-		extern char *fake_heap_start, *fake_heap_end;
-		struct mallinfo mi = mallinfo();
-
-		host_log("gx: %lu MB for the guest, %lu MB for shared memory (heap %lu MB, "
-			 "%lu MB of it in use; pool at %p, heap at %p)\n",
-			 (unsigned long)(size >> 20), (unsigned long)(shared_budget >> 20),
-			 (unsigned long)((fake_heap_end - fake_heap_start) >> 20),
-			 (unsigned long)(mi.uordblks >> 20), pool, fake_heap_start);
-	}
-	return addr;
-}
-#endif
 
 static size_t page_of(void *addr) { return ((uint8_t *)addr - arena) / GX_PAGE; }
 
@@ -1153,191 +1026,6 @@ static int records_short(void)
 	return 1;
 }
 
-#ifndef __SWITCH2__
-static int unmap_pages(size_t p, size_t n)
-{
-	while (n) {
-		size_t run;
-		Result rc;
-
-		if (!(flags_at(p) & PG_MAPPED)) {
-			p++;
-			n--;
-			continue;
-		}
-		run = run_of(p, n);
-		rc = code_unmap((u64)(arena + p * GX_PAGE),
-					       (u64)(pool + (u64)src_at(p) * GX_PAGE),
-					       run * GX_PAGE);
-		if (R_FAILED(rc)) {
-			host_log("gx: unmap of %p failed (%#x)\n", arena + p * GX_PAGE, rc);
-			return -1;
-		}
-		pool_give(src_at(p), run);
-		set_flags(p, run, 0);
-		p += run;
-		n -= run;
-	}
-	return 0;
-}
-
-static int set_protection(size_t p, size_t n, int prot)
-{
-	int write = prot & GX_PROT_WRITE, exec = prot & GX_PROT_EXEC;
-	u32 perm = write ? Perm_Rw : exec ? Perm_Rx : (prot & GX_PROT_READ) ? Perm_R : Perm_None;
-	uint8_t code = write ? P_RW : exec ? P_RX : (prot & GX_PROT_READ) ? P_R : P_NONE;
-
-	if (write && exec)
-		return -1;
-	while (n) {
-		size_t run = run_of(p, n);
-		u64 addr = (u64)(arena + p * GX_PAGE), len = run * GX_PAGE;
-		u64 src = (u64)(pool + (u64)src_at(p) * GX_PAGE);
-		Result rc;
-
-		if (!(flags_at(p) & PG_MAPPED))
-			return -1;
-		if ((flags_at(p) & PG_PERM) == code) {
-			rc = 0;
-		} else if (!(flags_at(p) & PG_DATA)) {
-			rc = code_permission(addr, len, perm);
-			if (R_SUCCEEDED(rc))
-				set_flags(p, run, PG_MAPPED | (write ? PG_DATA : 0) | code);
-		} else if (!exec) {
-			rc = svcSetMemoryPermission((void *)addr, len, perm);
-			if (R_SUCCEEDED(rc))
-				set_flags(p, run, PG_MAPPED | PG_DATA | code);
-		} else {
-			/* Data to code: only a fresh mapping is code again. What
-			 * was just written there (a compiler's code) goes to
-			 * memory first, out of the data cache, whatever the
-			 * kernel does to the caches when it maps the pages again;
-			 * and the instruction cache forgets the range after. A
-			 * page of code just compiled was once run as if it held
-			 * zeroes (an undefined instruction, in a page that was
-			 * mapped and executable). */
-			if (exec)
-				armDCacheFlush((void *)addr, len);
-			rc = code_unmap(addr, src, len);
-			if (R_SUCCEEDED(rc))
-				rc = code_map(addr, src, len);
-			if (R_SUCCEEDED(rc)) {
-				set_flags(p, run, PG_MAPPED | P_FRESH);
-				rc = code_permission(addr, len, perm);
-			}
-			if (R_SUCCEEDED(rc)) {
-				set_flags(p, run, PG_MAPPED | code);
-				if (exec)
-					armICacheInvalidate((void *)addr, len);
-			}
-		}
-		if (R_FAILED(rc)) {
-			host_log("gx: protection %d of %p+%#lx failed (%#x)\n", prot,
-				 (void *)addr, (unsigned long)len, rc);
-			return -1;
-		}
-		p += run;
-		n -= run;
-	}
-	return 0;
-}
-
-int host_commit(void *addr, size_t len, int prot)
-{
-	size_t first = page_of(addr), n = len / GX_PAGE, done = 0;
-	int ret = 0;
-
-	if (records_short())
-		return -1;
-	mutexLock(&mem_lock);
-	if (n > pool_free) {
-		ran_out = 1;
-		host_log("gx: out of guest memory (%lu KB asked, %lu KB left)\n",
-			 (unsigned long)(len >> 10), (unsigned long)(pool_free * 4));
-		ret = -1;
-	}
-	while (!ret && done < n) {
-		size_t src = 0, run = pool_take(n - done, &src);
-		Result rc;
-
-		/* The pool is ordinary memory until it is mapped: zero it here. */
-		memset(pool + src * GX_PAGE, 0, run * GX_PAGE);
-		rc = code_map((u64)addr + done * GX_PAGE,
-					     (u64)(pool + src * GX_PAGE), run * GX_PAGE);
-		if (R_FAILED(rc)) {
-			MemoryInfo si = { 0 }, di = { 0 };
-			u32 pi;
-
-			/* What the kernel says of both ends: their state is what it
-			 * refuses (0xd401). */
-			svcQueryMemory(&si, &pi, (u64)(pool + src * GX_PAGE));
-			svcQueryMemory(&di, &pi, (u64)addr + done * GX_PAGE);
-			host_log("gx: map of %p failed (%#x): %lu KB from pool page %lu of %lu; source type %#x "
-				 "attr %#x perm %#x %#lx+%#lx, destination type %#x %#lx+%#lx\n",
-				 (uint8_t *)addr + done * GX_PAGE, rc, (unsigned long)(run * 4),
-				 (unsigned long)src, (unsigned long)pool_pages, si.type, si.attr, si.perm,
-				 (unsigned long)si.addr, (unsigned long)si.size, di.type,
-				 (unsigned long)di.addr, (unsigned long)di.size);
-			/* Pages of the pool the kernel will not map (an attribute
-			 * left on them: memset() could write them, so they are
-			 * there) are set aside for good, and others taken: a browser
-			 * died of it, unable to make a thread. Not if the fault is
-			 * the destination's. */
-			static int set_aside;
-
-			if ((si.type != MemType_Heap || si.attr || si.perm != Perm_Rw) && set_aside < 64) {
-				set_aside++;
-				host_log("gx: %lu KB of the pool set aside\n", (unsigned long)(run * 4));
-				continue;
-			}
-			pool_give(src, run);
-			ret = -1;
-			break;
-		}
-		for (size_t i = 0; i < run; i++) {
-			set_page(first + done + i, src + i, PG_MAPPED | P_FRESH);
-		}
-		/* Two more records for the kernel, until they are next counted:
-		 * the guard at the top looks at this number. */
-		kernel_blocks += 2;
-		done += run;
-	}
-	if (!ret)
-		ret = set_protection(first, n, prot);
-	if (ret)
-		unmap_pages(first, done);
-	mutexUnlock(&mem_lock);
-	return ret;
-}
-
-int host_protect(void *addr, size_t len, int prot)
-{
-	int ret;
-
-	mutexLock(&mem_lock);
-	ret = set_protection(page_of(addr), len / GX_PAGE, prot);
-	mutexUnlock(&mem_lock);
-	return ret;
-}
-
-/* Short: less than a quarter of the pool left. A browser's pages come and go
- * by hundreds of megabytes (a game of a page, then another site in the same
- * tab, ran out of the 1.6 GB). */
-int host_memory_low(void)
-{
-	return pool_free < pool_pages / 4;
-}
-
-int host_decommit(void *addr, size_t len)
-{
-	int ret;
-
-	mutexLock(&mem_lock);
-	ret = unmap_pages(page_of(addr), len / GX_PAGE);
-	mutexUnlock(&mem_lock);
-	return ret;
-}
-#else
 /* ---------- the Switch 2's guest memory ----------
  *
  * With kaiHEN as it is, without the code mapping syscalls (see above), from
@@ -1813,7 +1501,6 @@ int host_decommit(void *addr, size_t len)
 	mutexUnlock(&mem_lock);
 	return ret;
 }
-#endif
 
 /*
  * Shared memory is the kernel's, the one kind of memory it maps at several
@@ -1888,7 +1575,6 @@ void host_shared_free(int handle)
  * heap is whole), which is why gx ends the process; on the Switch 2 it makes
  * the heap whole again first (hand_back()). */
 #define SHARED_BUDGET (384UL << 20)
-#ifdef __SWITCH2__
 static u64 heap_whole;            /* what svcSetHeapSize() had been given; 0: not changed */
 static u64 threads_free_before;   /* how many more the process could have had */
 /* None on the Switch 2: the game's process homebrew runs in may not create
@@ -1898,9 +1584,6 @@ static u64 threads_free_before;   /* how many more the process could have had */
  * that FFmpeg decodes takes up to 800 MB, 25 for each picture.) */
 #define HEAP_WORTH_SHARING (~0UL)
 #define HOST_HEAP (LOW_SIZE + (3072UL << 20))
-#else
-#define HEAP_WORTH_SHARING (1UL << 30)
-#endif
 
 void __libnx_initheap(void)
 {
@@ -1914,7 +1597,6 @@ void __libnx_initheap(void)
 		size = envGetHeapOverrideSize();
 		svcGetInfo(&region, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0);
 		total = (u64)addr + size - region;
-#ifdef __SWITCH2__
 		/* The host keeps HOST_HEAP (its own memory, the GPU's, the pool
 		 * of the images: host_reserve()); the rest goes back, for the
 		 * guest's data, which svcMapPhysicalMemory takes from what the
@@ -1929,18 +1611,6 @@ void __libnx_initheap(void)
 			}
 		}
 		svcGetInfo(&threads_free_before, InfoType_FreeThreadCount, CUR_PROCESS_HANDLE, 0);
-#else
-		/* Only when the numbers are what a heap looks like. */
-		if (size >= HEAP_WORTH_SHARING && region && region <= (u64)addr &&
-		    !(total & 0x1fffff)) {
-			void *base;
-
-			if (R_SUCCEEDED(svcSetHeapSize(&base, total - SHARED_BUDGET))) {
-				size -= SHARED_BUDGET;
-				shared_budget = SHARED_BUDGET;
-			}
-		}
-#endif
 	} else {
 		u64 available = 0, used = 0;
 
@@ -2099,7 +1769,6 @@ static int start_thread(void (*fn)(void *), void *arg, size_t stack)
 	return 0;
 }
 
-#ifdef __SWITCH2__
 /* Threads that libraries start with pthread_create() and no stack size
  * (the GL driver's shader compilers) get 128 KB from libounce: 1 MB here,
  * for the reason of THREAD_STACK. build-nx.sh links with
@@ -2180,9 +1849,7 @@ int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
 		free(t);
 	return ret;
 }
-#endif
 
-#ifdef __SWITCH2__
 /*
  * Ends of the process on purpose: abort() (a Rust panic of the GL driver's
  * shader compiler ends there), a failed assert(), diagAbortWithResult(),
@@ -2422,7 +2089,6 @@ void __wrap_exit(int code)
 	say_who_ends("exit()", __builtin_return_address(0));
 	__real_exit(code);
 }
-#endif
 
 int host_thread_start(void (*fn)(void *), void *arg)
 {
@@ -2516,12 +2182,10 @@ void host_exit(int code)
 	finished = 1;
 	/* With a window its last picture stays on the screen, as if it hung:
 	 * out, or the error dialog first. */
-	if (wayland) {
-		if (code)
-			crashed = 1;
-		else
-			__atomic_store_n(&quit_wanted, 1, __ATOMIC_SEQ_CST);
-	}
+	if (code)
+		crashed = 1;
+	else
+		__atomic_store_n(&quit_wanted, 1, __ATOMIC_SEQ_CST);
 	/* Other guest threads are left alone: Horizon cannot stop them, and
 	 * quitting ends the whole process. */
 	for (;;)
@@ -2569,472 +2233,7 @@ uint64_t host_now_ns(void) { return armTicksToNs(armGetSystemTick()); }
 
 uint64_t host_hwcap(int which)
 {
-#ifdef __SWITCH2__
 	return which ? 0 : GX_HWCAP_A78C;
-#else
-	return which ? 0 : GX_HWCAP_A57;
-#endif
-}
-
-/* ---------- host functions for the guest: EGL and GLES ---------- */
-
-/* Every EGL and GLES function of the libraries linked in (Mesa), made by
- * build-nx.sh: there is no dlsym() here. */
-extern const struct gx_gl_entry {
-	const char *name;
-	void (*fn)(void);
-} gx_gl_table[];
-
-/* Whatever the guest asks for, the console's own display. Said once in the
- * log, with what came of it, and whenever it fails. */
-static EGLDisplay gl_display_for(const char *how, unsigned platform)
-{
-	static int said;
-	EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-
-	if (dpy == EGL_NO_DISPLAY || !said++)
-		host_log("gx: gl: %s (platform %#x): display %p (%#x)\n", how, platform, dpy,
-			 dpy == EGL_NO_DISPLAY ? eglGetError() : EGL_SUCCESS);
-	/* ANGLE takes the display only if eglGetError() then says
-	 * EGL_SUCCESS: no error left by an earlier call (the driver's own
-	 * device query). Reading it clears it. */
-	if (dpy != EGL_NO_DISPLAY)
-		eglGetError();
-	return dpy;
-}
-
-static EGLDisplay gl_get_display(void *native)
-{
-	return gl_display_for("eglGetDisplay", 0);
-}
-
-/*
- * EGL devices. ANGLE (Chromium's GL) on Wayland reaches a display only
- * through a device: eglQueryDevicesEXT(), then eglGetPlatformDisplayEXT()
- * with EGL_PLATFORM_DEVICE_EXT, which gl_get_platform_display() answers with
- * the console's display. Mesa for the Switch lists a device; OunceVK, the
- * Switch 2's, lists none, and ANGLE then gives up ("Failed to get system egl
- * display") without asking for a display at all. A driver without one gets
- * this one, which is nothing else: no DRM file (ANGLE then skips its choice
- * of a DRM device), no attributes.
- */
-#define GX_EGL_DEVICE ((void *)0x67786576)   /* "gxev" */
-
-static EGLBoolean gl_query_devices(EGLint max, void **devices, EGLint *count)
-{
-	EGLBoolean (*real)(EGLint, void **, EGLint *) =
-		(EGLBoolean (*)(EGLint, void **, EGLint *))eglGetProcAddress("eglQueryDevicesEXT");
-	EGLint n = 0;
-	EGLBoolean ret = real ? real(max, devices, &n) : EGL_FALSE;
-	static int said;
-
-	if (!said++)
-		host_log("gx: gl: the driver lists %d EGL devices%s\n", ret ? n : -1,
-			 ret && n ? "" : ": the guest gets gx's");
-	if (ret && n) {
-		*count = n;
-		return ret;
-	}
-	if (devices && max > 0)
-		devices[0] = GX_EGL_DEVICE;
-	*count = 1;
-	return EGL_TRUE;
-}
-
-static const char *gl_query_device_string(void *device, EGLint name)
-{
-	const char *(*real)(void *, EGLint) =
-		(const char *(*)(void *, EGLint))eglGetProcAddress("eglQueryDeviceStringEXT");
-
-	if (device == GX_EGL_DEVICE || !real)
-		return NULL;
-	return real(device, name);
-}
-
-static EGLBoolean gl_query_device_attrib(void *device, EGLint attribute, EGLAttrib *value)
-{
-	EGLBoolean (*real)(void *, EGLint, EGLAttrib *) =
-		(EGLBoolean (*)(void *, EGLint, EGLAttrib *))eglGetProcAddress("eglQueryDeviceAttribEXT");
-
-	if (device == GX_EGL_DEVICE || !real)
-		return EGL_FALSE;
-	return real(device, attribute, value);
-}
-
-static EGLDisplay gl_get_platform_display(EGLenum platform, void *native, const EGLAttrib *attribs)
-{
-	return gl_display_for("eglGetPlatformDisplay", platform);
-}
-
-static EGLSurface window_surface = EGL_NO_SURFACE;
-
-static volatile unsigned gl_swaps;
-
-/* A function of the EGL and GLES linked in, the real one, by its name. */
-static void *gl_raw(const char *name)
-{
-	for (const struct gx_gl_entry *e = gx_gl_table; e->name; e++)
-		if (!strcmp(name, e->name))
-			return (void *)e->fn;
-	return (void *)eglGetProcAddress(name);
-}
-
-/* The screen, for glwin.c, which the console gives up. */
-static void *gl_screen(void *dpy, void *config)
-{
-	NWindow *win = nwindowGetDefault();
-	int portrait = wl_height > wl_width;
-
-	console_off();
-	/* In pixels: on a TV, 1.5 of them to the window's every unit (wl.h). */
-	u32 w = (u32)(wl_width * wl_scale + 0.5f), h = (u32)(wl_height * wl_scale + 0.5f);
-
-	/* Portrait: the window's pictures are as tall as the screen is wide.
-	 * The screen is a square as long as that, so that they fit, and the
-	 * console shows its top, as wide as the screen, where glwin.c lays the
-	 * picture turned a quarter to the left (its top on the left of the
-	 * screen). The console's own turning is not used: a TV shows nothing
-	 * of a picture taller than itself. See poll_input() for the touch
-	 * screen and the pad. */
-	nwindowReleaseBuffers(win);
-	nwindowSetTransform(win, 0);
-#ifdef __SWITCH2__
-	/* The Switch 2 neither crops nor turns (it stretched any buffer to the
-	 * screen): the screen stays as the console is held flat, and glwin.c
-	 * draws the tall window in it turned (its canvas). */
-	if (portrait) {
-		nwindowSetDimensions(win, h, w);
-		nwindowSetCrop(win, 0, 0, h, w);
-	} else {
-		nwindowSetDimensions(win, w, h);
-		nwindowSetCrop(win, 0, 0, w, h);
-	}
-#else
-	if (portrait) {
-		nwindowSetDimensions(win, h, h);
-		nwindowSetCrop(win, 0, 0, h, w);
-	} else {
-		nwindowSetDimensions(win, w, h);
-		nwindowSetCrop(win, 0, 0, w, h);
-	}
-#endif
-	window_surface = eglCreateWindowSurface(dpy, config, win, NULL);
-	/* Refused while the window's buffers are not all back from the old
-	 * screen (Zink, VK_ERROR_NATIVE_WINDOW_IN_USE_KHR): then the picture
-	 * froze and the program died. A moment, and again. */
-	for (int tries = 0; window_surface == EGL_NO_SURFACE && tries < 20; tries++) {
-		host_log("gx: gl: the screen is refused (%#x), again in 50 ms\n", eglGetError());
-		svcSleepThread(50000000ULL);
-		nwindowReleaseBuffers(win);
-		window_surface = eglCreateWindowSurface(dpy, config, win, NULL);
-	}
-	if (window_surface == EGL_NO_SURFACE)
-		host_log("gx: gl: no window surface (%#x)\n", eglGetError());
-	else
-		host_log("gx: gl: the guest has the screen\n");
-	return window_surface == EGL_NO_SURFACE ? NULL : window_surface;
-}
-
-/* How smooth the pictures came: gaps between two of them over 50 and 100 ms,
- * and the longest, since the watchdog last said. */
-static volatile unsigned gl_gaps50, gl_gaps100;
-static volatile uint64_t gl_gap_max, gl_last_ns;
-
-static void gl_presented(void *dpy, void *screen)
-{
-	uint64_t now = host_now_ns(), gap = gl_last_ns ? now - gl_last_ns : 0;
-
-	gl_last_ns = now;
-	gl_swaps++;
-	if (gap > 50000000ULL)
-		gl_gaps50++;
-	if (gap > 100000000ULL) {
-		gl_gaps100++;
-		/* When, to be set against what else happened then. */
-		if (profiling)
-			host_log("gx: gl: no picture for %lu ms\n", (unsigned long)(gap / 1000000));
-	}
-	if (gap > gl_gap_max)
-		gl_gap_max = gap;
-}
-
-static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height);
-/* The screen, between the guest's thread that draws and the one that shows
- * the pointer moving (pointer_painter()). */
-static Mutex gl_screen_lock;
-
-static void gl_lock(int on)
-{
-	if (on)
-		mutexLock(&gl_screen_lock);
-	else
-		mutexUnlock(&gl_screen_lock);
-}
-
-static const struct glwin_host gl_host = { gl_raw, gl_screen, gl_presented, overlay_picture, gl_cursor, gl_lock };
-
-/* The guest's windows are glwin.c's: it puts them together on the screen. */
-static EGLSurface gl_create_window_surface(EGLDisplay dpy, EGLConfig config, void *window,
-					   const void *attribs)
-{
-	void *surface = glwin_create(dpy, config, window);
-
-	if (!surface)
-		host_log("gx: gl: no surface for a window (%#x)\n", eglGetError());
-	return surface ? surface : EGL_NO_SURFACE;
-}
-
-static EGLSurface gl_get_current_surface(EGLint which)
-{
-	return glwin_current_surface(which);
-}
-
-static EGLBoolean gl_surface_attrib(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint value)
-{
-	return eglSurfaceAttrib(dpy, glwin_surface(surface), attribute, value);
-}
-
-static EGLBoolean gl_destroy_surface(EGLDisplay dpy, EGLSurface surface)
-{
-	int done = glwin_destroy(dpy, surface);
-
-	return done < 0 ? eglDestroySurface(dpy, surface) : done;
-}
-
-/* Mesa on the Switch says a window surface is 0 by 0 (seen on hardware, at
- * least before the first frame); the window knows better. */
-static EGLBoolean gl_query_surface(EGLDisplay dpy, EGLSurface surface, EGLint attribute,
-				   EGLint *value)
-{
-	EGLBoolean ret;
-	u32 width = 0, height = 0;
-
-	int done = glwin_query(dpy, surface, attribute, value);
-
-	if (done >= 0)
-		return done;
-	ret = eglQuerySurface(dpy, surface, attribute, value);
-	if (ret && value && *value <= 0 && surface == window_surface &&
-	    (attribute == EGL_WIDTH || attribute == EGL_HEIGHT) &&
-	    R_SUCCEEDED(nwindowGetDimensions(nwindowGetDefault(), &width, &height)))
-		*value = attribute == EGL_WIDTH ? width : height;
-	return ret;
-}
-
-static EGLBoolean gl_terminate(EGLDisplay dpy)
-{
-	EGLBoolean ret = eglTerminate(dpy);
-
-#ifndef __SWITCH2__
-	/* Not on the Switch 2: the console's frame registration would stand in
-	 * the way of the GPU's next one (gl_initialize()). The log has it all. */
-	console_back();
-#endif
-	return ret;
-}
-
-/* What follows only watches: a guest that draws with the GPU (a Chromium told
- * to) says little about why it gave up, and the log is all there is to go by. */
-static EGLBoolean gl_swap_buffers(EGLDisplay dpy, EGLSurface surface)
-{
-	int done = glwin_swap(dpy, surface);
-
-	return done < 0 ? eglSwapBuffers(dpy, surface) : done;
-}
-
-/* With the parts that changed: the whole of it is shown all the same. */
-static EGLBoolean gl_swap_buffers_with_damage(EGLDisplay dpy, EGLSurface surface,
-					      const EGLint *rects, EGLint count)
-{
-	return gl_swap_buffers(dpy, surface);
-}
-
-static EGLBoolean gl_initialize(EGLDisplay dpy, EGLint *major, EGLint *minor)
-{
-	EGLBoolean ret;
-
-#ifdef __SWITCH2__
-	/* The console first: on the Switch 2 its framebuffer (libounce's CPU
-	 * window) holds the GPU service's frame registration, which a process
-	 * makes once, and the driver's own registration (OunceVK's GPU
-	 * bootstrap) was refused (stage 4, error 10, 0x200f3). */
-	console_off();
-	/* Setting gx_hostcall_tracing here puts each call the guest makes from
-	 * here on in the log (gx_hostcall_trace()): the way to find a fault on
-	 * the Switch 2, which ends the process without a word. Slow: off. */
-#endif
-	ret = eglInitialize(dpy, major, minor);
-
-	if (!ret)
-		host_log("gx: gl: eglInitialize failed (%#x)\n", eglGetError());
-	else
-		host_log("gx: gl: EGL %s, %s\n", eglQueryString(dpy, EGL_VERSION),
-			 eglQueryString(dpy, EGL_EXTENSIONS));
-	return ret;
-}
-
-static EGLBoolean gl_choose_config(EGLDisplay dpy, const EGLint *attribs, EGLConfig *configs,
-				   EGLint size, EGLint *count)
-{
-	EGLBoolean ret = eglChooseConfig(dpy, attribs, configs, size, count);
-
-	if (!ret || (count && !*count)) {
-		host_log("gx: gl: eglChooseConfig found nothing (%#x) for", ret ? 0 : eglGetError());
-		for (int i = 0; attribs && attribs[i] != EGL_NONE && i < 40; i += 2)
-			host_log(" %#x=%#x", attribs[i], attribs[i + 1]);
-		host_log("\n");
-	}
-	return ret;
-}
-
-static EGLContext gl_create_context(EGLDisplay dpy, EGLConfig config, EGLContext share,
-				    const EGLint *attribs)
-{
-	EGLContext ret = eglCreateContext(dpy, config, share, attribs);
-
-	/* EGL 1.5's robustness attributes (what ANGLE asks with), which a driver
-	 * of EGL 1.4 refuses (OunceVK): the same in EGL_EXT_create_context_robustness's
-	 * words. Without them ANGLE settled for less than OpenGL ES 3, and
-	 * Chromium, which wants that, went without its GPU features. */
-	if (ret == EGL_NO_CONTEXT && attribs) {
-		EGLint fixed[64];
-		int n = 0, changed = 0;
-
-		for (int i = 0; attribs[i] != EGL_NONE && n + 3 < 64; i += 2) {
-			EGLint name = attribs[i];
-
-			if (name == 0x31BD) {          /* EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY */
-				name = 0x3138;         /* ..._EXT */
-				changed = 1;
-			} else if (name == 0x31B2) {   /* EGL_CONTEXT_OPENGL_ROBUST_ACCESS */
-				name = 0x30BF;         /* EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT */
-				changed = 1;
-			}
-			fixed[n++] = name;
-			fixed[n++] = attribs[i + 1];
-		}
-		fixed[n] = EGL_NONE;
-		if (changed) {
-			ret = eglCreateContext(dpy, config, share, fixed);
-			host_log("gx: gl: eglCreateContext again with EGL_EXT_create_context_robustness: %s\n",
-				 ret == EGL_NO_CONTEXT ? "refused too" : "made");
-		}
-	}
-	if (ret != EGL_NO_CONTEXT)
-		host_log("gx: gl: context %p made (shares %p)\n", ret, share);
-	if (ret == EGL_NO_CONTEXT) {
-		host_log("gx: gl: eglCreateContext failed (%#x) for", eglGetError());
-		for (int i = 0; attribs && attribs[i] != EGL_NONE && i < 40; i += 2)
-			host_log(" %#x=%#x", attribs[i], attribs[i + 1]);
-		host_log("\n");
-	}
-	return ret;
-}
-
-static EGLBoolean gl_destroy_context(EGLDisplay dpy, EGLContext context)
-{
-	host_log("gx: gl: context %p destroyed\n", context);
-	return eglDestroyContext(dpy, context);
-}
-
-static EGLSurface gl_create_pbuffer_surface(EGLDisplay dpy, EGLConfig config, const EGLint *attribs)
-{
-	EGLSurface ret = eglCreatePbufferSurface(dpy, config, attribs);
-
-	if (ret == EGL_NO_SURFACE)
-		host_log("gx: gl: eglCreatePbufferSurface failed (%#x)\n", eglGetError());
-	return ret;
-}
-
-static EGLBoolean gl_make_current(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext context)
-{
-	static int said, failures;
-	EGLBoolean ret = glwin_make_current(dpy, draw, read, context) > 0;
-
-	if (!ret && failures++ < 8) {
-		host_log("gx: gl: eglMakeCurrent failed (%#x), surface %p, context %p\n",
-			 eglGetError(), draw, context);
-	} else if (ret && context != EGL_NO_CONTEXT && !said) {
-		said = 1;
-		host_log("gx: gl: %s, %s\n", (const char *)glGetString(GL_RENDERER),
-			 (const char *)glGetString(GL_VERSION));
-	}
-	return ret;
-}
-
-/* The driver would call the guest's function from the host's side of things,
- * which cannot be done (see gx_hostcall): it gets no messages. */
-static void gl_debug_message_callback(void *callback, const void *param)
-{
-}
-
-/*
- * The sample counts of a format, which ANGLE asks of every format it knows
- * when it starts. OunceVK (Zink over NVK, the Switch 2's) ended the process
- * in there (traced: the last call of the log, in a run of them), so they are
- * not asked of it: none, which GLES allows (no multisampling), and Chromium
- * does without. Anything else asked goes to the driver, said in the log
- * first while the calls are traced.
- */
-#ifdef __SWITCH2__
-#define GX_GL_SAMPLES 0x80A9
-#define GX_GL_NUM_SAMPLE_COUNTS 0x9380
-
-static void gl_get_internalformativ(GLenum target, GLenum internalformat, GLenum pname,
-				    GLsizei count, GLint *params)
-{
-	extern volatile int gx_hostcall_tracing;
-	void (*real)(GLenum, GLenum, GLenum, GLsizei, GLint *) =
-		(void (*)(GLenum, GLenum, GLenum, GLsizei, GLint *))eglGetProcAddress("glGetInternalformativ");
-
-	/* One count, 4: what OpenGL ES 3 asks at least (GL_MAX_SAMPLES), and
-	 * the GPU has. With none, ANGLE offered only OpenGL ES 2, which
-	 * Chromium refused ("eglCreateContext ES 3.0 failed"). */
-	if (pname == GX_GL_NUM_SAMPLE_COUNTS) {
-		if (count > 0 && params)
-			params[0] = 1;
-		return;
-	}
-	if (pname == GX_GL_SAMPLES) {
-		if (count > 0 && params)
-			params[0] = 4;
-		return;
-	}
-	if (gx_hostcall_tracing)
-		host_log("gx: gl: glGetInternalformativ(%#x, %#x, %#x, %d)\n", target, internalformat,
-			 pname, count);
-	if (real)
-		real(target, internalformat, pname, count, params);
-}
-#endif
-
-/* Textures of 32 MB or more: the GPU's memory comes out of the host's heap
- * in one piece, which a heap in pieces may not have although it has as much
- * in all; when the driver refuses one, the browser's GPU context is lost and
- * it dies. Said, to know what asked. */
-void glTexStorage2D(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
-
-static void big_texture(const char *what, int w, int h)
-{
-	static int said;
-
-	if ((uint64_t)w * h * 4 >= (32UL << 20) && said < 20 && ++said)
-		host_log("gx: gl: %s of %dx%d (%lu MB)\n", what, w, h,
-			 (unsigned long)((uint64_t)w * h * 4 >> 20));
-}
-
-static void gl_tex_storage_2d(GLenum target, GLsizei levels, GLenum format, GLsizei w, GLsizei h)
-{
-	big_texture("texture", w, h);
-	glTexStorage2D(target, levels, format, w, h);
-}
-
-static void gl_tex_image_2d(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei h,
-			    GLint border, GLenum format, GLenum type, const void *pixels)
-{
-	if (!level)
-		big_texture("image", w, h);
-	glTexImage2D(target, level, internal, w, h, border, format, type, pixels);
 }
 
 /* ---------- the processor's speed ---------- */
@@ -3242,11 +2441,7 @@ static Result open_audio_device(Service *device)
 	Service manager;
 	Result rc;
 
-#ifdef __SWITCH2__
 	rc = auduOpenAudioRendererManager(&manager);
-#else
-	rc = smGetService(&manager, "audren:u");
-#endif
 	if (R_FAILED(rc))
 		return rc;
 	/* GetAudioDeviceService */
@@ -3584,42 +2779,6 @@ static void gx_audio_close(void)
 
 static void *host_symbol_find(const char *name)
 {
-	static const struct {
-		const char *name;
-		void *fn;
-	} ours[] = {
-		{ "eglGetDisplay", gl_get_display },
-		{ "eglGetPlatformDisplay", gl_get_platform_display },
-		{ "eglGetPlatformDisplayEXT", gl_get_platform_display },
-		{ "eglQueryDevicesEXT", gl_query_devices },
-		{ "eglQueryDeviceStringEXT", gl_query_device_string },
-		{ "eglQueryDeviceAttribEXT", gl_query_device_attrib },
-		{ "eglCreateWindowSurface", gl_create_window_surface },
-		{ "eglCreatePlatformWindowSurface", gl_create_window_surface },
-		{ "eglCreatePlatformWindowSurfaceEXT", gl_create_window_surface },
-		{ "eglQuerySurface", gl_query_surface },
-		{ "eglTerminate", gl_terminate },
-		{ "eglSwapBuffers", gl_swap_buffers },
-		{ "eglDestroySurface", gl_destroy_surface },
-		{ "eglGetCurrentSurface", gl_get_current_surface },
-		{ "eglSurfaceAttrib", gl_surface_attrib },
-		{ "eglSwapBuffersWithDamageKHR", gl_swap_buffers_with_damage },
-		{ "eglSwapBuffersWithDamageEXT", gl_swap_buffers_with_damage },
-		{ "eglInitialize", gl_initialize },
-		{ "eglChooseConfig", gl_choose_config },
-		{ "eglCreateContext", gl_create_context },
-		{ "eglDestroyContext", gl_destroy_context },
-		{ "eglCreatePbufferSurface", gl_create_pbuffer_surface },
-		{ "eglMakeCurrent", gl_make_current },
-		{ "glDebugMessageCallback", gl_debug_message_callback },
-		{ "glDebugMessageCallbackKHR", gl_debug_message_callback },
-		{ "glTexStorage2D", gl_tex_storage_2d },
-		{ "glTexImage2D", gl_tex_image_2d },
-#ifdef __SWITCH2__
-		{ "glGetInternalformativ", gl_get_internalformativ },
-#endif
-	};
-
 	if (!strcmp(name, "gx_start_say"))
 		return gx_start_say;
 	if (!strcmp(name, "gx_start_ask"))
@@ -3650,23 +2809,7 @@ static void *host_symbol_find(const char *name)
 		return video_symbol(name);
 	if (!strncmp(name, "gx_picture_", 11))
 		return picture_symbol(name);
-	if (strncmp(name, "egl", 3) && strncmp(name, "gl", 2))
-		return NULL;
-	glwin_init(&gl_host);
-	for (size_t i = 0; i < sizeof(ours) / sizeof(ours[0]); i++)
-		if (!strcmp(name, ours[i].name))
-			return ours[i].fn;
-	for (const struct gx_gl_entry *e = gx_gl_table; e->name; e++)
-		if (!strcmp(name, e->name))
-			return (void *)e->fn;
-	{
-		void *fn = (void *)eglGetProcAddress(name);
-
-		/* An EGL function the driver does not have (GL ones are many). */
-		if (!fn && !strncmp(name, "egl", 3))
-			host_log("gx: gl: the driver has no %s\n", name);
-		return fn;
-	}
+	return NULL;
 }
 
 /*
@@ -3725,7 +2868,6 @@ void gx_hostcall_trace(void *fn)
 }
 
 /* ---------- network ---------- */
-
 
 /* The device has to exist before the kernel starts. Returns its id, or a
  * negative value: the guest then runs without a network. */
@@ -4074,102 +3216,12 @@ static void mount_home(int disk)
 	if (err && lkl_sys_mount("tmpfs", "/gx-root/root", "tmpfs", 0, "size=32m,mode=0755"))
 		host_log("gx: no /root in memory either\n");
 
-	/* The downloads: a folder of the card (hostfs_nx.c), over the image. */
-	if (browser) {
-		hostfs_nx_mkdirs(SD_DIR "/Downloads");
-		lkl_sys_mkdir("/gx-root/root/Downloads", 0755);
-		err = lkl_sys_mount("none", "/gx-root/root/Downloads", "hostfs", 0,
-				    (void *)(SD_DIR "/Downloads" + 1));
-		if (err)
-			host_log("gx: cannot mount the downloads folder (%d)\n", err);
-		else
-			host_log("gx: downloads go to sdmc:" SD_DIR "/Downloads\n");
-	}
-
-	/* The whole card, read only: where the files a page asks for are taken
-	 * from (the file picker, overlay.c), and Stremio's package if it was
-	 * put there (stremio-start). Nothing is read of it until then. */
+	/* The whole card, read only: for Stremio's package if it was put there
+	 * (stremio-start). Nothing is read of it until then. */
 	lkl_sys_mkdir("/gx-root/root/SD", 0755);
 	err = lkl_sys_mount("none", "/gx-root/root/SD", "hostfs", 1 /* MS_RDONLY */, (void *)"");
 	if (err)
 		host_log("gx: cannot show the SD card to the program (%d)\n", err);
-}
-
-/*
- * Chromium draws its own title bar buttons (minimize, maximize, close) unless
- * its "Use system title bar and borders" setting is on; then it leaves the
- * frame to the compositor, which here draws none: the window is the screen
- * and cannot be minimized or closed but from the overlay. The setting is
- * turned on in the profile, unless it has been set already (by the user, in
- * Chromium's settings, whichever way).
- */
-static void system_title_bar(void)
-{
-	static const char path[] = "/root/profile/Default/Preferences", fresh[] = "/root/profile/Default/Preferences.gx";
-	static const char setting[] = "\"custom_chrome_frame\":false";
-	struct lkl_stat st;
-	char *text, *out, *at;
-	long n = 0;
-	int fd;
-
-	if (lkl_sys_stat(path, &st)) {
-		/* A new profile: Chromium fills in the rest. */
-		lkl_sys_mkdir("/root/profile", 0700);
-		lkl_sys_mkdir("/root/profile/Default", 0700);
-		fd = lkl_sys_open(path, LKL_O_WRONLY | LKL_O_CREAT | LKL_O_EXCL, 0600);
-		if (fd >= 0) {
-			lkl_sys_write(fd, "{\"browser\":{\"custom_chrome_frame\":false}}", 41);
-			lkl_sys_close(fd);
-		}
-		return;
-	}
-	if (st.st_size <= 2 || st.st_size > (16 << 20) || !(text = malloc(st.st_size + 1)))
-		return;
-	fd = lkl_sys_open(path, LKL_O_RDONLY, 0);
-	while (fd >= 0 && n < st.st_size) {
-		long got = lkl_sys_read(fd, text + n, st.st_size - n);
-
-		if (got <= 0)
-			break;
-		n += got;
-	}
-	if (fd >= 0)
-		lkl_sys_close(fd);
-	text[n] = 0;
-	if (n != st.st_size || text[0] != '{' || strstr(text, "\"custom_chrome_frame\"") ||
-	    !(out = malloc(n + 64))) {
-		free(text);
-		return;
-	}
-	/* Into the "browser" object if there is one, else a new one at the top. */
-	at = strstr(text, "\"browser\":{");
-	if (at) {
-		at += strlen("\"browser\":{");
-		n = snprintf(out, n + 64, "%.*s%s%s%s", (int)(at - text), text, setting, *at == '}' ? "" : ",", at);
-	} else {
-		n = snprintf(out, n + 64, "{\"browser\":{%s}%s%s", setting, text[1] == '}' ? "" : ",", text + 1);
-	}
-	fd = lkl_sys_open(fresh, LKL_O_WRONLY | LKL_O_CREAT | LKL_O_TRUNC, 0600);
-	if (fd >= 0) {
-		int whole = lkl_sys_write(fd, out, n) == n;
-
-		lkl_sys_close(fd);
-		if (whole && !lkl_sys_rename(fresh, path))
-			host_log("gx: Chromium is told to leave the title bar to us\n");
-		else
-			lkl_sys_unlink(fresh);
-	}
-	free(out);
-	free(text);
-}
-
-/* A browser leaves these in its profile to say it is running, and takes them
- * away when it ends as it should; here it never does, it is ended. */
-static void unlock_profile(void)
-{
-	lkl_sys_unlink("/root/profile/SingletonLock");
-	lkl_sys_unlink("/root/profile/SingletonCookie");
-	lkl_sys_unlink("/root/profile/SingletonSocket");
 }
 
 /* Under the name LKL's disk code looks for its default operations. */
@@ -4391,7 +3443,6 @@ static const struct video_shader *video_shader(int dovi, int hdr)
 	return s;
 }
 
-#ifdef __SWITCH2__
 /*
  * The window has the screen's size, also when that changes (the dock). By
  * itself it has 1280 x 720, which the console stretches. Nothing of ours has
@@ -4485,10 +3536,6 @@ static int picture_fits(void)
 		host_log("gx: screen: pictures stay at %dx%d\n", window_width, window_height);
 	return 0;
 }
-#else
-static int window_is_new(void) { return 0; }
-static int picture_fits(void) { return 1; }
-#endif
 
 /*
  * HDR (HDR10's PQ in BT.2020) while a film has it and the screen too. The
@@ -4500,7 +3547,6 @@ static int picture_fits(void) { return 1; }
 static int screen_hdr;                 /* the window's images are for HDR */
 static float hdr_peak, hdr_white;      /* the screen's, in nits; no HDR if hdr_peak is 0 */
 
-#ifdef __SWITCH2__
 #define HDR_SCREEN "hdr-screen"
 #define HDR_PICTURES 30                /* when so many were shown, all is well */
 
@@ -4608,9 +3654,6 @@ static void choose_light(const struct picture *video)
 	}
 	host_log("gx: screen: %s HDR\n", screen_hdr ? "with" : "without");
 }
-#else
-static void choose_light(const struct picture *video) { (void)video; }
-#endif
 
 /* The first picture after the start screen comes out of the dark that this
  * one went into, while the GPU was opened. */
@@ -4670,12 +3713,10 @@ static int screen_open(void)
 		host_log("gx: no EGL for the screen (%#x)\n", eglGetError());
 		return -1;
 	}
-#ifdef __SWITCH2__
 	if (trial_failed(LARGE_SCREEN))
 		large_screen = NO_LARGE;
 	size_window();
 	window_changed();
-#endif
 	screen_surface = eglCreateWindowSurface(screen_display, config, nwindowGetDefault(), NULL);
 	context = eglCreateContext(screen_display, config, EGL_NO_CONTEXT, context_attribs);
 	if (screen_surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT ||
@@ -4913,65 +3954,7 @@ static void show_picture(const char *path)
 	free(pixels);
 }
 
-/* ---------- a screen and a user for Chromium (cdp.c) ---------- */
-
-/* Writes a number in the top left corner of a picture: the pictures per
- * second, while smoothness is what is being worked on. */
-static void draw_number(u8 *pixels, int width, int height, int number)
-{
-	/* Digits of 3 by 5 dots, a row per three bits, top row first. */
-	static const u16 digits[10] = {
-		075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717,
-	};
-	enum { DOT = 6, GAP = 3 };
-	char text[8];
-	int count = snprintf(text, sizeof(text), "%d", number < 0 ? 0 : number > 999 ? 999 : number);
-	int box_w = count * (3 * DOT + GAP) + GAP, box_h = 5 * DOT + 2 * GAP;
-
-	if (box_w > width || box_h > height)
-		return;
-	for (int y = 0; y < box_h; y++)
-		memset(pixels + (size_t)y * width * 4, 0, box_w * 4);
-	for (int i = 0; i < count; i++) {
-		u16 shape = digits[text[i] - '0'];
-
-		for (int dot = 0; dot < 15; dot++) {
-			int x0 = GAP + i * (3 * DOT + GAP) + dot % 3 * DOT, y0 = GAP + dot / 3 * DOT;
-
-			if (!(shape >> (14 - dot) & 1))
-				continue;
-			for (int y = y0; y < y0 + DOT; y++)
-				for (int x = x0; x < x0 + DOT; x++)
-					memcpy(pixels + ((size_t)y * width + x) * 4, "\x30\xff\x30\xff", 4);
-		}
-	}
-}
-
-void host_frame(const uint8_t *jpeg, size_t len)
-{
-	static tjhandle decoder;
-	static u8 *pixels;
-	static int room, frames;
-	int width = 0, height = 0, subsampling = 0, colorspace = 0;
-
-	if (!decoder)
-		decoder = tjInitDecompress();
-	if (!decoder || tjDecompressHeader3(decoder, jpeg, len, &width, &height, &subsampling,
-					    &colorspace) || width <= 0 || height <= 0)
-		return;
-	if (width * height * 4 > room) {
-		free(pixels);
-		room = width * height * 4;
-		pixels = malloc(room);
-	}
-	if (!pixels || tjDecompress2(decoder, jpeg, len, pixels, width, 0, height, TJPF_RGBA,
-				     TJFLAG_FASTDCT))
-		return;
-	if (!frames++)
-		host_log("gx: first picture of the page (%dx%d); the rest is in the log\n", width, height);
-	draw_number(pixels, width, height, cdp_frames_per_second);
-	screen_show(pixels, width, height, 0, height, 0, 1, NULL);
-}
+/* ---------- a screen and a user ---------- */
 
 /* Whether a picture has one colour only. */
 static int is_empty(const uint8_t *pixels, int width, int height, int stride)
@@ -4982,16 +3965,13 @@ static int is_empty(const uint8_t *pixels, int width, int height, int stride)
 	return 1;
 }
 
-/* The window of a Chromium that has one (wl.c): its pixels as they are. */
+/* The window's picture (wl.c): its pixels as they are. */
 uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, int top, int bottom,
 		      const struct picture *video, int now)
 {
 	static u8 *packed;
 	static int room;
 
-	/* The screen is the guest's own once it draws with the GPU. */
-	if (window_surface != EGL_NO_SURFACE)
-		return 0;
 	/* The start screen stays until there is something to see. */
 	if (console_on == SCREEN_START && (!pixels || is_empty(pixels, width, height, stride)))
 		return 0;
@@ -5011,7 +3991,6 @@ uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, 
 	return screen_show(pixels, width, height, top, bottom, 1, now ? 1 : 0, video);
 }
 
-#ifdef __SWITCH2__
 /*
  * When the pictures of a video really come on the screen, for pace.c. The
  * system says when the screen lets go of a picture, which is when the next one
@@ -5165,17 +4144,8 @@ Result __wrap_vi2PresentLayer(Vi2Layer *layer, u8 slot, u32 image, const Vi2Pres
 	before = mine;
 	return rc;
 }
-#endif
 
-/*
- * The user: a finger on the screen is a finger on the page; the sticks
- * scroll; R is the Enter key and L the Backspace key. With the Chromium that
- * has a window (wl.c), the d-pad moves the focus about the page, A chooses
- * what has it (text gets the keyboard) and Y brings up the keyboard on the
- * address. With the headless one
- * (cdp.c), the d-pad scrolls too, A asks for text to type, B goes back, X
- * reloads and Y asks for an address. (+ quits, in main().)
- */
+/* The on-screen keyboard. */
 static int ask_text(const char *guide, const char *initial, char *out, size_t room)
 {
 	SwkbdConfig keyboard;
@@ -5192,43 +4162,6 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
 	return R_SUCCEEDED(rc) && out[0];
 }
 
-/* -T: YouTube's TV page. It sends other browsers to the desktop site, so the
- * browser says it is the Switch's own; it fills the screen, and the pad is a
- * remote control (tv_buttons()). */
-static int tv_mode;
-static int start_full_screen;   /* -F */
-static int stay_720p;           /* -l */
-
-/* 1920 x 1080 in the dock, 1280 x 720 out of it (wl.h); said to wl.c when
- * it changes. On the Switch 2, whose own screen is 1920 x 1080, that in both:
- * pages are laid out the same, and drawn as sharp as each screen is. */
-static u64 screen_changed;   /* when tv_screen() last changed it */
-
-#ifdef __SWITCH2__
-#define HANDHELD_WIDTH 1920
-#define HANDHELD_HEIGHT 1080
-#else
-#define HANDHELD_WIDTH 1280
-#define HANDHELD_HEIGHT 720
-#endif
-
-static void tv_screen(void)
-{
-	static int was = -1;
-	int docked = appletGetOperationMode() == AppletOperationMode_Console;
-	int width = docked ? 1920 : HANDHELD_WIDTH, height = docked ? 1080 : HANDHELD_HEIGHT;
-
-	if (docked == was)
-		return;
-	if (was >= 0)
-		screen_changed = armGetSystemTick();
-	was = docked;
-	wl_set_screen(width, height);
-	host_log("gx: %s: %d x %d\n", docked ? "on a TV" : "handheld", width, height);
-}
-#define TV_USER_AGENT "Mozilla/5.0 (Nintendo Switch; WebApplet) AppleWebKit/609.4 (KHTML, like Gecko) " \
-	"NF/6.0.2.20.5 NintendoBrowser/5.1.0.22023 Dalvik/2.1.0 (Linux; U; Android 5.1.1; AEOBC Build/LVY48f)"
-
 int host_ask_text(char *text, size_t room)
 {
 	char initial[512];
@@ -5240,13 +4173,12 @@ int host_ask_text(char *text, size_t room)
 /* What host_input() still has to give, when one look at the pad makes more
  * than one thing. */
 #define QUEUED 64
-static struct cdp_input queued[QUEUED];
+static struct input queued[QUEUED];
 static int queue_head, queue_count;
-static int to_launcher;   /* and the launcher after (the overlay's Launcher) */
 
 static void push(int type, int x, int y)
 {
-	struct cdp_input *q;
+	struct input *q;
 
 	if (queue_count == QUEUED)
 		return;
@@ -5255,7 +4187,6 @@ static void push(int type, int x, int y)
 	q->x = x;
 	q->y = y;
 	q->finger = 0;
-	q->text[0] = 0;
 }
 
 static void push_touch(int type, int finger, int x, int y)
@@ -5263,49 +4194,6 @@ static void push_touch(int type, int finger, int x, int y)
 	push(type, x, y);
 	if (queue_count)
 		queued[(queue_head + queue_count - 1) % QUEUED].finger = finger;
-}
-
-/* Keyboard and mouse mode (chosen in the overlay): the pad is a keyboard and
- * a mouse, for games made for them. What each input gives (keys.h) is the
- * launcher's to change: -K<key>,<key>,... in the order of keys.h. */
-static const u64 game_buttons[GX_INPUTS] = {
-	HidNpadButton_StickLUp, HidNpadButton_StickLDown, HidNpadButton_StickLLeft, HidNpadButton_StickLRight,
-	HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y,
-	HidNpadButton_L, HidNpadButton_R, HidNpadButton_ZL, HidNpadButton_ZR,
-	HidNpadButton_Up, HidNpadButton_Down, HidNpadButton_Left, HidNpadButton_Right,
-	HidNpadButton_Minus, HidNpadButton_StickL, HidNpadButton_StickR,
-};
-static int game_bindings[GX_INPUTS];
-static u64 game_held;
-
-static void game_bindings_parse(const char *list)
-{
-	for (int i = 0; i < GX_INPUTS; i++)
-		game_bindings[i] = gx_inputs[i].default_key;
-	for (int i = 0; list && *list && i < GX_INPUTS; i++) {
-		char *end;
-		long key = strtol(list, &end, 0);
-
-		if (end == list)
-			break;
-		game_bindings[i] = (int)key;
-		list = *end == ',' ? end + 1 : end;
-	}
-}
-
-static void game_key(int key, int down)
-{
-	if (!key)
-		return;
-	if (key == GX_WHEEL_UP || key == GX_WHEEL_DOWN) {
-		/* A notch of the wheel for each press. */
-		if (down)
-			push(CDP_SCROLL, 0, key == GX_WHEEL_UP ? -53 : 53);
-	} else if (key >= 0x110) {
-		push(CDP_BUTTON, key, down);
-	} else {
-		push(down ? CDP_KEY_DOWN : CDP_KEY_UP, key, 0);
-	}
 }
 
 /*
@@ -5363,318 +4251,11 @@ static void keyboard_poll(void)
 
 			if (now == before || !key || pass != its_pass)
 				continue;
-			push(now ? CDP_KEY_DOWN : CDP_KEY_UP, key, 0);
+			push(now ? INPUT_KEY_DOWN : INPUT_KEY_UP, key, 0);
 		}
 	memcpy(was, keys, sizeof(was));
 }
 
-/* Everything held is let go: when the overlay opens, or the mode changes. */
-static void game_release(void)
-{
-	for (int i = 0; i < GX_INPUTS; i++)
-		if (game_held & game_buttons[i])
-			game_key(game_bindings[i], 0);
-	game_held = 0;
-}
-
-static void game_input(PadState *pad)
-{
-	static u64 last;
-	static float carry_x, carry_y;
-	u64 held = padGetButtons(pad), now = armGetSystemTick();
-	HidAnalogStickState stick = padGetStickPos(pad, 1);
-	float seconds = armTicksToNs(now - last) / 1e9f, v[2] = { stick.x / 32767.0f, -stick.y / 32767.0f };
-
-	for (int i = 0; i < GX_INPUTS; i++)
-		if ((held ^ game_held) & game_buttons[i])
-			game_key(game_bindings[i], !!(held & game_buttons[i]));
-	game_held = held;
-	/* The right stick moves the mouse: slowly near the middle, up to 1000
-	 * pixels a second, however often the pad is looked at. */
-	last = now;
-	if (seconds > 0.05f)
-		seconds = 0.05f;
-	for (int i = 0; i < 2; i++) {
-		float a = fabsf(v[i]);
-
-		a = a < 0.12f ? 0 : (a - 0.12f) / 0.88f;
-		v[i] = copysignf(a * a * 1000.0f * seconds, v[i]);
-	}
-	carry_x += v[0];
-	carry_y += v[1];
-	if ((int)carry_x || (int)carry_y) {
-		push(CDP_MOTION, (int)carry_x, (int)carry_y);
-		carry_x -= (int)carry_x;
-		carry_y -= (int)carry_y;
-	}
-}
-
-/*
- * Controller mode (chosen in the overlay): pages see the pad as a game
- * controller, through the Gamepad API. Chromium finds controllers the way it
- * does on any Linux: devices of the input subsystem in sysfs that udev has
- * marked as joysticks, read through joydev (/dev/input/js*). So the kernel
- * is given one (uinput) when it starts, before Chromium looks, and what udev
- * would have written about it is written here (there is no udev). It says it
- * is an Xbox 360 pad, with the buttons and axes of Linux's driver for one, so
- * that Chromium maps it as a standard controller. The buttons go by where they
- * are: the Switch's B is the Xbox's A.
- */
-#define UI_DEV_CREATE 0x5501
-#define UI_DEV_SETUP 0x405c5503
-#define UI_ABS_SETUP 0x401c5504
-#define UI_SET_EVBIT 0x40045564
-#define UI_SET_KEYBIT 0x40045565
-#define UI_SET_ABSBIT 0x40045567
-#define EV_SYN 0
-#define EV_KEY 1
-#define EV_ABS 3
-
-static int gamepad_fd = -1;
-
-/* Linux's buttons of an Xbox 360 pad, in the order joydev numbers them, and
- * the Switch buttons that press them (0: none, the Xbox button). */
-static const struct {
-	int code;
-	u64 button;
-} gamepad_buttons[] = {
-	{ 0x130, HidNpadButton_B },       /* BTN_A */
-	{ 0x131, HidNpadButton_A },       /* BTN_B */
-	{ 0x133, HidNpadButton_Y },       /* BTN_X */
-	{ 0x134, HidNpadButton_X },       /* BTN_Y */
-	{ 0x136, HidNpadButton_L },       /* BTN_TL */
-	{ 0x137, HidNpadButton_R },       /* BTN_TR */
-	{ 0x13a, HidNpadButton_Minus },   /* BTN_SELECT */
-	{ 0x13b, 0 },                     /* BTN_START: + let go quickly, see gamepad_input() */
-	{ 0x13c, 0 },                     /* BTN_MODE */
-	{ 0x13d, HidNpadButton_StickL },  /* BTN_THUMBL */
-	{ 0x13e, HidNpadButton_StickR },  /* BTN_THUMBR */
-};
-/* Its axes: the sticks, the triggers (0 to 255), the d-pad (-1 to 1). */
-enum { AX_X, AX_Y, AX_Z, AX_RX, AX_RY, AX_RZ, AX_HAT_X, AX_HAT_Y, AXES };
-static const int gamepad_axis_codes[AXES] = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x10, 0x11 };
-static int gamepad_state[sizeof(gamepad_buttons) / sizeof(gamepad_buttons[0]) + AXES];
-
-static void read_small_file(const char *path, char *out, size_t room)
-{
-	int fd = lkl_sys_open(path, LKL_O_RDONLY, 0);
-	long n = fd >= 0 ? lkl_sys_read(fd, out, room - 1) : 0;
-
-	out[n > 0 ? n : 0] = 0;
-	if (fd >= 0)
-		lkl_sys_close(fd);
-}
-
-static void write_small_file(const char *path, const char *text)
-{
-	int fd = lkl_sys_open(path, LKL_O_WRONLY | LKL_O_CREAT | LKL_O_TRUNC, 0644);
-
-	if (fd >= 0) {
-		lkl_sys_write(fd, text, strlen(text));
-		lkl_sys_close(fd);
-	}
-}
-
-static void gamepad_create(void)
-{
-	struct {
-		uint16_t bustype, vendor, product, version;
-		char name[80];
-		uint32_t ff_effects_max;
-	} setup = { 0x03, 0x045e, 0x028e, 0x0114, "Microsoft X-Box 360 pad", 0 };
-	struct {
-		uint16_t code, pad;
-		int32_t value, minimum, maximum, fuzz, flat, resolution;
-	} axis;
-	char path[64], dev[32];
-	int fd;
-
-	lkl_sys_mknod("/dev/uinput", LKL_S_IFCHR | 0600, 10 << 8 | 223);
-	fd = lkl_sys_open("/dev/uinput", LKL_O_WRONLY | LKL_O_NONBLOCK, 0);
-	if (fd < 0) {
-		host_log("gx: no controller for pages: no uinput (%d)\n", fd);
-		return;
-	}
-	lkl_sys_ioctl(fd, UI_SET_EVBIT, EV_KEY);
-	for (size_t i = 0; i < sizeof(gamepad_buttons) / sizeof(gamepad_buttons[0]); i++)
-		lkl_sys_ioctl(fd, UI_SET_KEYBIT, gamepad_buttons[i].code);
-	lkl_sys_ioctl(fd, UI_SET_EVBIT, EV_ABS);
-	for (int i = 0; i < AXES; i++) {
-		memset(&axis, 0, sizeof(axis));
-		axis.code = gamepad_axis_codes[i];
-		axis.minimum = i == AX_Z || i == AX_RZ ? 0 : i >= AX_HAT_X ? -1 : -32768;
-		axis.maximum = i == AX_Z || i == AX_RZ ? 255 : i >= AX_HAT_X ? 1 : 32767;
-		lkl_sys_ioctl(fd, UI_SET_ABSBIT, axis.code);
-		lkl_sys_ioctl(fd, UI_ABS_SETUP, (long)&axis);
-	}
-	if (lkl_sys_ioctl(fd, UI_DEV_SETUP, (long)&setup) < 0 || lkl_sys_ioctl(fd, UI_DEV_CREATE, 0) < 0) {
-		host_log("gx: no controller for pages: uinput said no\n");
-		lkl_sys_close(fd);
-		return;
-	}
-	gamepad_fd = fd;
-	/* Its nodes in /dev, and udev's word that they are a joystick. */
-	lkl_sys_mkdir("/dev/input", 0755);
-	lkl_sys_mkdir("/run/udev", 0755);
-	lkl_sys_mkdir("/run/udev/data", 0755);
-	for (int kind = 0; kind < 2; kind++)
-		for (int n = 0; n < 8; n++) {
-			unsigned major, minor;
-
-			snprintf(path, sizeof(path), "/sys/class/input/%s%d/dev", kind ? "event" : "js", n);
-			read_small_file(path, dev, sizeof(dev));
-			if (sscanf(dev, "%u:%u", &major, &minor) != 2)
-				continue;
-			snprintf(path, sizeof(path), "/dev/input/%s%d", kind ? "event" : "js", n);
-			lkl_sys_mknod(path, LKL_S_IFCHR | 0666, major << 8 | minor);
-			snprintf(path, sizeof(path), "/run/udev/data/c%u:%u", major, minor);
-			write_small_file(path, "I:1000000\nE:ID_INPUT=1\nE:ID_INPUT_JOYSTICK=1\n"
-					       "E:ID_BUS=usb\nE:ID_VENDOR_ID=045e\nE:ID_MODEL_ID=028e\n");
-			host_log("gx: a controller for pages: /dev/input/%s%d (%u:%u)\n", kind ? "event" : "js", n,
-				 major, minor);
-		}
-}
-
-static void gamepad_send(int type, int code, int value)
-{
-	struct {
-		int64_t seconds, microseconds;
-		uint16_t type, code;
-		int32_t value;
-	} event = { 0, 0, (uint16_t)type, (uint16_t)code, value };
-
-	lkl_sys_write(gamepad_fd, (const char *)&event, sizeof(event));
-}
-
-/* The pad as it is now (neutral: nothing pressed), to Chromium. + pressed
- * and let go within half a second is Start, held longer the overlay. */
-static u64 gamepad_start_until;   /* Start is pressed until then (gamepad_plus()) */
-
-static void gamepad_input(PadState *pad, int neutral)
-{
-	const int buttons = sizeof(gamepad_buttons) / sizeof(gamepad_buttons[0]);
-	u64 held = neutral ? 0 : padGetButtons(pad), now = armGetSystemTick();
-	HidAnalogStickState left = neutral ? (HidAnalogStickState){ 0 } : padGetStickPos(pad, 0);
-	HidAnalogStickState right = neutral ? (HidAnalogStickState){ 0 } : padGetStickPos(pad, 1);
-	int state[sizeof(gamepad_state) / sizeof(gamepad_state[0])], changed = 0;
-
-	if (gamepad_fd < 0)
-		return;
-	for (int i = 0; i < buttons; i++)
-		state[i] = gamepad_buttons[i].button && (held & gamepad_buttons[i].button);
-	state[7] = !neutral && gamepad_start_until && now < gamepad_start_until;   /* Start */
-	if (!state[7])
-		gamepad_start_until = 0;
-	state[buttons + AX_X] = left.x;
-	state[buttons + AX_Y] = -left.y;
-	state[buttons + AX_RX] = right.x;
-	state[buttons + AX_RY] = -right.y;
-	state[buttons + AX_Z] = held & HidNpadButton_ZL ? 255 : 0;
-	state[buttons + AX_RZ] = held & HidNpadButton_ZR ? 255 : 0;
-	state[buttons + AX_HAT_X] = (held & HidNpadButton_Right ? 1 : 0) - (held & HidNpadButton_Left ? 1 : 0);
-	state[buttons + AX_HAT_Y] = (held & HidNpadButton_Down ? 1 : 0) - (held & HidNpadButton_Up ? 1 : 0);
-	for (int i = 0; i < buttons + AXES; i++) {
-		if (state[i] == gamepad_state[i])
-			continue;
-		if (i < buttons)
-			gamepad_send(EV_KEY, gamepad_buttons[i].code, state[i]);
-		else
-			gamepad_send(EV_ABS, gamepad_axis_codes[i - buttons], state[i]);
-		gamepad_state[i] = state[i];
-		changed = 1;
-	}
-	if (changed)
-		gamepad_send(EV_SYN, 0, 0);
-}
-
-/* + in controller mode: 1 when it has been held long enough to open the
- * overlay; let go sooner, it presses Start for a tenth of a second. */
-static int gamepad_plus(PadState *pad, u64 down)
-{
-	static u64 since;
-	static int used;
-	u64 now = armGetSystemTick();
-
-	if (padGetButtons(pad) & HidNpadButton_Plus) {
-		/* Only a press seen from its start: not the + that closed the
-		 * overlay, still held. */
-		if (!since && !(down & HidNpadButton_Plus))
-			return 0;
-		if (!since) {
-			since = now;
-			used = 0;
-		}
-		if (!used && armTicksToNs(now - since) > 500000000ULL) {
-			used = 1;
-			return 1;
-		}
-		return 0;
-	}
-	if (since && !used)
-		gamepad_start_until = now + armNsToTicks(100000000ULL);
-	since = 0;
-	return 0;
-}
-
-/* What was chosen in the overlay; it closes. */
-static int overlay_chose(int what, struct cdp_input *in)
-{
-	if (what == OVERLAY_NONE)
-		return 0;
-	overlay_close();
-	switch (what) {
-	case OVERLAY_FULL_SCREEN:
-		in->type = CDP_KEY;
-		in->x = 87;   /* F11 */
-		return 1;
-	case OVERLAY_ORIENTATION:
-		wl_set_portrait(!wl_portrait());
-		return 0;
-	case OVERLAY_COPY:
-	case OVERLAY_PASTE:
-		in->type = CDP_CONTROL_KEY;
-		in->x = what == OVERLAY_COPY ? 46 /* C */ : 47 /* V */;
-		return 1;
-	case OVERLAY_PICKED: {
-		/* The card is /root/SD in the guest (mount_home()). */
-		char path[1100];
-
-		snprintf(path, sizeof(path), "/root/SD/%s", overlay_picked() + strlen("sdmc:/"));
-		cdp_file_chosen(path);
-		return 0;
-	}
-	case OVERLAY_KEYBOARD:
-		if (ask_text("Text to type", "", in->text, sizeof(in->text))) {
-			in->type = CDP_TEXT;
-			return 1;
-		}
-		return 0;
-	case OVERLAY_LAUNCHER:
-		to_launcher = 1;
-		/* fall through */
-	case OVERLAY_QUIT:
-		__atomic_store_n(&quit_wanted, 1, __ATOMIC_SEQ_CST);
-		return 0;
-	}
-	return 0;
-}
-
-/* The browser's controls (overlay mode Browser): the left stick moves a
- * mouse pointer, which A clicks with while it is shown; the right stick
- * scrolls, both ways. The pointer is drawn over the screen by glwin.c
- * (gl_cursor()); it goes when a finger or the d-pad is used. */
-static int cursor_shown, a_is_click, zr_is_click;
-static u64 cursor_moved;   /* when it last moved or went: the page is drawn meanwhile */
-
-static void cursor_hide(u64 now)
-{
-	if (cursor_shown) {
-		cursor_shown = 0;
-		cursor_moved = now;
-	}
-}
-
-#ifdef __SWITCH2__
 /*
  * The Joy-Con 2 as a mouse (libounce's PadPointer): slid on a table, its
  * sensor moves the pointer, its L/ZL or R/ZR click (left, and right or
@@ -5703,7 +4284,7 @@ static int joycon_mouse(PadState *pad, u64 now)
 	int moved, in_use;
 
 	if (!joycon_state) {
-		Result rc = padPointerInitialize(&joycon, wl_width, wl_height);
+		Result rc = padPointerInitialize(&joycon, WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT);
 
 		joycon_state = R_SUCCEEDED(rc) ? 1 : -1;
 		host_log("gx: Joy-Con mouse: %s (%#x)\n", joycon_state > 0 ? "ready" : "none", rc);
@@ -5734,16 +4315,14 @@ static int joycon_mouse(PadState *pad, u64 now)
 		/* Out of use, what it held is let go. */
 		for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
 			if (joycon_held & buttons[i].bit)
-				push(CDP_BUTTON, buttons[i].code, 0);
+				push(INPUT_BUTTON, buttons[i].code, 0);
 		joycon_held = 0;
 		return 0;
 	}
 	if (moved || joycon.wheel_delta_y || joycon.buttons_cur != joycon_held)
 		joycon_last = now;
 	if (moved) {
-		cursor_shown = 1;
-		cursor_moved = now;
-		push(CDP_MOTION, joycon.delta_x, joycon.delta_y);
+		push(INPUT_MOTION, joycon.delta_x, joycon.delta_y);
 	}
 	if (joycon.wheel_delta_y) {
 		/* A step of the stick is a notch of a wheel (53 pixels, as
@@ -5754,178 +4333,14 @@ static int joycon_mouse(PadState *pad, u64 now)
 		if (wheel_said < 4 && ++wheel_said)
 			host_log("gx: Joy-Con mouse: wheel %d\n", w);
 		if (notches)
-			push(CDP_SCROLL, 0, -notches * 53);
+			push(INPUT_SCROLL, 0, -notches * 53);
 	}
 	for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
 		if ((joycon.buttons_cur ^ joycon_held) & buttons[i].bit) {
-			cursor_shown = 1;
-			cursor_moved = now;
-			push(CDP_BUTTON, buttons[i].code, !!(joycon.buttons_cur & buttons[i].bit));
+			push(INPUT_BUTTON, buttons[i].code, !!(joycon.buttons_cur & buttons[i].bit));
 		}
 	joycon_held = joycon.buttons_cur;
 	return 1;
-}
-#endif
-
-static void browser_sticks(PadState *pad, u64 now)
-{
-	static u64 last, last_scroll;
-	static float carry_x, carry_y;
-	HidAnalogStickState l = padGetStickPos(pad, 0), r = padGetStickPos(pad, 1);
-	float seconds = last ? armTicksToNs(now - last) / 1e9f : 0, v[2] = { l.x / 32767.0f, -l.y / 32767.0f };
-	int moving = 0;
-
-	/* Portrait: the console is held turned, its left side up. */
-	if (wl_portrait()) {
-		HidAnalogStickState t = l;
-
-		v[0] = t.y / 32767.0f;
-		v[1] = t.x / 32767.0f;
-		t = r;
-		r.x = t.y;
-		r.y = -t.x;
-	}
-
-	last = now;
-	if (seconds > 0.05f)
-		seconds = 0.05f;
-	for (int i = 0; i < 2; i++) {
-		float a = fabsf(v[i]);
-
-		a = a < 0.15f ? 0 : (a - 0.15f) / 0.85f;
-		moving |= a > 0;
-		/* Up to 900 pixels a second, slowly near the middle. */
-		v[i] = copysignf(a * a * 900.0f * seconds, v[i]);
-	}
-	if (moving) {
-		cursor_shown = 1;
-		cursor_moved = now;
-		carry_x += v[0];
-		carry_y += v[1];
-		if ((int)carry_x || (int)carry_y) {
-			push(CDP_MOTION, (int)carry_x, (int)carry_y);
-			carry_x -= (int)carry_x;
-			carry_y -= (int)carry_y;
-		}
-	}
-	/* The right stick: sixty steps a second at most, one per picture. A
-	 * step of Wayland's unit is about 13 pixels to Chromium, so the steps
-	 * are fractions of one: from a fifth (150 pixels a second) just past
-	 * the middle to 3.2 (2400 a second) pushed all the way. Whole units,
-	 * the slowest was 800 a second and the fastest too fast to read. */
-	if (armTicksToNs(now - last_scroll) > 16000000ULL &&
-	    (abs(r.x) > 6000 || abs(r.y) > 6000)) {
-		float sx = abs(r.x) > 6000 ? (abs(r.x) - 6000) / 26767.0f : 0;
-		float sy = abs(r.y) > 6000 ? (abs(r.y) - 6000) / 26767.0f : 0;
-		int fx = abs(r.x) > 6000 ? (int)((0.2f + 3.0f * sx * sx) * 256) : 0;
-		int fy = abs(r.y) > 6000 ? (int)((0.2f + 3.0f * sy * sy) * 256) : 0;
-
-		last_scroll = now;
-		push(CDP_SCROLL_FINE, r.x > 0 ? fx : -fx, r.y > 0 ? -fy : fy);
-	}
-}
-
-/* The page drawn at every frame while something of ours over it changes:
- * the overlay, or the pointer moving (cdp_repaint()); and for a while after
- * the console went into its dock or out of it, when the screen is made
- * again and shows nothing until it is drawn on (tv_screen()). */
-#ifdef __SWITCH2__
-/*
- * The pointer shown at the pace it moves whatever the page does: drawn over
- * the page's last picture by a thread of ours (glwin_repaint()) when the
- * guest has drawn nothing for POINTER_LATE_NS. Over the guest's pictures
- * only, it went at the pace of the page, which was a slow one while a page
- * loaded or ran a lot of script. The overlay the same way.
- */
-/* Looked at every 4 ms; a picture when nothing was shown for 10 (ours or
- * the guest's): at 60 a second the guest's carry the pointer, slower and
- * ours go between them. Waiting 20 ms after the guest's, it was late. */
-#define POINTER_TICK_NS 4000000ULL
-#define POINTER_LATE_NS 10000000ULL
-
-static volatile int painter_works;   /* glwin_repaint() has shown the screen */
-
-static void pointer_painter(void *arg)
-{
-	u64 shown = 0, report = 0, ours = 0;
-	int failures = 0;
-	unsigned pictures = 0;
-
-	(void)arg;
-	for (;;) {
-		u64 now_ns = host_now_ns();
-		u64 moved = cursor_moved;
-		int open = overlay_is_open();
-
-		if (now_ns - report > 10000000000ULL) {
-			if (pictures)
-				host_log("gx: gl: %u pictures of ours in 10 s (the pointer, the overlay)\n", pictures);
-			pictures = 0;
-			report = now_ns;
-		}
-		svcSleepThread(POINTER_TICK_NS);
-		if ((moved == shown && !open) || now_ns - gl_last_ns < POINTER_LATE_NS ||
-		    now_ns - ours < POINTER_LATE_NS)
-			continue;
-		if (glwin_repaint()) {
-			shown = moved;
-			ours = host_now_ns();
-			failures = 0;
-			pictures++;
-			if (!painter_works) {
-				painter_works = 1;
-				host_log("gx: gl: the pointer is shown apart from the page\n");
-			}
-		} else if (++failures == 50 && painter_works) {
-			/* Back to the page's pictures (update_repaint()). */
-			painter_works = 0;
-			host_log("gx: gl: the pointer is no longer shown apart\n");
-		}
-	}
-}
-
-static void pointer_painter_start(void)
-{
-	static Thread thread;
-	static int started;
-
-	if (started)
-		return;
-	started = 1;
-	if (R_FAILED(threadCreate(&thread, pointer_painter, NULL, NULL, 0x100000, 0x2C, -2))) {
-		host_log("gx: no thread for the pointer\n");
-		return;
-	}
-	svcSetThreadCoreMask(thread.handle, -3, cores);
-	know_thread(thread.handle, "pointer");
-	threadStart(&thread);
-}
-#endif
-
-static void update_repaint(u64 now)
-{
-	static int on;
-	int ours = overlay_is_open() || (cursor_moved && armTicksToNs(now - cursor_moved) < 500000000ULL);
-	int want = (screen_changed && armTicksToNs(now - screen_changed) < 2000000000ULL);
-
-#ifdef __SWITCH2__
-	pointer_painter_start();
-	/* Shown by our thread: the page need not be drawn for it. */
-	if (painter_works)
-		ours = 0;
-#endif
-	want |= ours;
-	if (want != on) {
-		cdp_repaint(want);
-		on = want;
-	}
-}
-
-static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
-{
-	if (!cursor_shown || overlay_is_open() || !wl_pointer_at(x, y))
-		return NULL;
-	return overlay_cursor(width, height);
 }
 
 /* The arrow key the left stick is pushed to, as Android makes one of a game
@@ -5950,7 +4365,7 @@ static int stick_arrow(PadState *pad)
 /* The pad as a TV's remote control (-T), for apps that know no pointer: the
  * arrows, OK and Back, and the keys of a player. The last key pressed counts,
  * for as long as it is held (wl.c repeats it). */
-static void tv_buttons(PadState *pad, u64 down, u64 now, struct cdp_input *in)
+static void tv_buttons(PadState *pad, u64 down, struct input *in)
 {
 	static const struct { u64 buttons; int key; } keys[] = {
 		{ HidNpadButton_Up, 103 },
@@ -5976,65 +4391,47 @@ static void tv_buttons(PadState *pad, u64 down, u64 now, struct cdp_input *in)
 		were = on ? were | 1U << i : were & ~(1U << i);
 	}
 	if (held && (pressed || released)) {
-		push(CDP_KEY_UP, held, 0);
+		push(INPUT_KEY_UP, held, 0);
 		held = 0;
 	}
 	if (pressed) {
-		cursor_hide(now);
-		push(CDP_KEY_DOWN, pressed, 0);
+		push(INPUT_KEY_DOWN, pressed, 0);
 		held = pressed;
 	}
 	if (held)   /* it goes on repeating, and the stick is no button */
 		button_until = host_now_ns() + BUTTON_BOOST_NS;
 	if (down & HidNpadButton_B) {
-		in->type = CDP_KEY;
+		in->type = INPUT_KEY;
 		in->x = 1;   /* Escape */
 	} else if ((down & HidNpadButton_Plus) && !picture_placed()) {
 		/* It quits, as in other homebrew; with a player open it is one of its keys. */
 		__atomic_store_n(&quit_wanted, 1, __ATOMIC_SEQ_CST);
 	} else if (down & (HidNpadButton_X | HidNpadButton_Plus)) {
-		in->type = CDP_KEY;
+		in->type = INPUT_KEY;
 		in->x = 164;   /* play or pause */
 	}
 }
 
-static int poll_input(struct cdp_input *in)
+static int poll_input(struct input *in)
 {
 	static PadState pad;
-	static int ready, touch_scaled, overlay_finger;
-	static u64 last_scroll, arrow_button;
-	static int arrow;   /* the arrow key held, and the button that holds it */
+	static int ready, touch_scaled;
 	HidTouchScreenState touch = { 0 };
-	HidAnalogStickState left, right;
 	u64 down, now = armGetSystemTick();
-	int dy;
 
 	if (!ready) {
 		padInitializeAny(&pad);
-#ifdef __SWITCH2__
 		/* its touches in the window's pixels */
 		Result rc = hidSetTouchScreenOutputRanges(WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT);
 
 		touch_scaled = R_SUCCEEDED(rc);
 		if (!touch_scaled)
 			host_log("gx: the touch screen keeps its own pixels (0x%x)\n", rc);
-#endif
 		hidInitializeTouchScreen();
 		ready = 1;
 	}
 	memset(in, 0, sizeof(*in));
-	if (wayland && !tv_mode) {
-		/* A page wants a file: the picker (overlay.c), over anything. */
-		if (cdp_file_wanted()) {
-			overlay_close();
-			game_release();
-			overlay_picker_open();
-		}
-		update_repaint(now);
-	}
-
-	/* The fingers on the touch screen, each told apart (two pinch: the page
-	 * zooms). Without a window, only the first. */
+	/* The fingers on the touch screen, each told apart (two make a pinch). */
 	{
 		static struct {
 			int used, x, y;
@@ -6045,12 +4442,9 @@ static int poll_input(struct cdp_input *in)
 
 		if (count > 16)
 			count = 16;
-		if (!wayland && count > 1)
-			count = 1;
 		for (int i = 0; i < count; i++) {
 			xs[i] = touch.touches[i].x;
 			ys[i] = touch.touches[i].y;
-#ifdef __SWITCH2__
 			/* In its own pixels, it is not known for every program
 			 * whether those are 1280 x 720, as on the Switch, or
 			 * 1920 x 1080: a touch past 1280 or 720 says. */
@@ -6065,30 +4459,9 @@ static int poll_input(struct cdp_input *in)
 				xs[i] = xs[i] * WL_SCREEN_WIDTH / touch_width;
 				ys[i] = ys[i] * WL_SCREEN_HEIGHT / touch_height;
 			}
-#endif
-			/* Portrait: the picture's top is on the screen's left (gl_screen()). */
-			if (wayland && wl_portrait()) {
-				int t = xs[i];
-
-				xs[i] = WL_SCREEN_HEIGHT - 1 - ys[i];
-				ys[i] = t;
-			}
 		}
 		for (int f = 0; f < WL_FINGERS; f++)
 			any |= fingers[f].used;
-		if (count) {
-			cursor_hide(now);
-			/* A finger put down while the overlay is open is the
-			 * overlay's, and all of them until they are lifted. */
-			if (!any && !overlay_finger && overlay_is_open()) {
-				overlay_finger = 1;
-				return overlay_chose(overlay_touch(xs[0], ys[0]), in);
-			}
-			if (overlay_finger)
-				return 0;
-		} else {
-			overlay_finger = 0;
-		}
 		/* Lifted. */
 		for (int f = 0; f < WL_FINGERS; f++) {
 			int still = 0;
@@ -6097,7 +4470,7 @@ static int poll_input(struct cdp_input *in)
 				still |= touch.touches[i].finger_id == fingers[f].id;
 			if (fingers[f].used && !still) {
 				fingers[f].used = 0;
-				push_touch(CDP_TOUCH_UP, f, fingers[f].x, fingers[f].y);
+				push_touch(INPUT_TOUCH_UP, f, fingers[f].x, fingers[f].y);
 			}
 		}
 		/* Put down, or moved. */
@@ -6117,11 +4490,11 @@ static int poll_input(struct cdp_input *in)
 				fingers[f].id = touch.touches[i].finger_id;
 				fingers[f].x = xs[i];
 				fingers[f].y = ys[i];
-				push_touch(CDP_TOUCH_DOWN, f, xs[i], ys[i]);
+				push_touch(INPUT_TOUCH_DOWN, f, xs[i], ys[i]);
 			} else if (abs(xs[i] - fingers[f].x) + abs(ys[i] - fingers[f].y) >= 2) {
 				fingers[f].x = xs[i];
 				fingers[f].y = ys[i];
-				push_touch(CDP_TOUCH_MOVE, f, xs[i], ys[i]);
+				push_touch(INPUT_TOUCH_MOVE, f, xs[i], ys[i]);
 			}
 		}
 		/* The pad is not looked at while fingers are down. */
@@ -6129,135 +4502,19 @@ static int poll_input(struct cdp_input *in)
 			return 0;
 	}
 
-	if (wayland && !overlay_is_open())
-		keyboard_poll();
+	keyboard_poll();
 	padUpdate(&pad);
 	down = padGetButtonsDown(&pad);
 	if (down)
 		button_until = host_now_ns() + BUTTON_BOOST_NS;
-	/* + opens the overlay (overlay.c), which has the pad until it closes;
-	 * held, in controller mode, where a short press is Start. */
-	if (wayland && !tv_mode && !overlay_is_open() &&
-	    (overlay_mode() == OVERLAY_CONTROLLER ? gamepad_plus(&pad, down) :!!(down & HidNpadButton_Plus))) {
-		game_release();
-		gamepad_input(&pad, 1);
-		overlay_open(wl_full_screen());
-		return 0;
-	}
-	if (wayland && overlay_is_open()) {
-		overlay_full_screen(wl_full_screen());
-		return overlay_chose(overlay_pad(down), in);
-	}
-#ifdef __SWITCH2__
 	/* A Joy-Con slid as a mouse: its triggers are its buttons. */
-	if (wayland && overlay_mode() != OVERLAY_CONTROLLER && joycon_mouse(&pad, now))
+	if (joycon_mouse(&pad, now))
 		down &= ~(HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR);
-#endif
-	if (tv_mode) {
-		tv_buttons(&pad, down, now, in);
-		return in->type != CDP_NONE;
-	}
-	if (wayland && overlay_mode() == OVERLAY_KEYBOARD_MOUSE) {
-		game_input(&pad);
-		return 0;
-	}
-	if (game_held)
-		game_release();
-	if (wayland && overlay_mode() == OVERLAY_CONTROLLER) {
-		gamepad_input(&pad, 0);
-		return 0;
-	}
-	if (wayland) {
-		u64 up = padGetButtonsUp(&pad);
-
-		browser_sticks(&pad, now);
-		/* A is the mouse's button while the pointer is shown, held as
-		 * long as A is (a drag). */
-		if (cursor_shown && (down & HidNpadButton_A)) {
-			push(CDP_BUTTON, 0x110, 1);
-			a_is_click = 1;
-			down &= ~HidNpadButton_A;
-		}
-		if (a_is_click && (up & HidNpadButton_A)) {
-			push(CDP_BUTTON, 0x110, 0);
-			a_is_click = 0;
-		}
-		/* And ZR its right button (the page's menu), which the browser
-		 * has no other use for. */
-		if (cursor_shown && (down & HidNpadButton_ZR)) {
-			push(CDP_BUTTON, 0x111, 1);
-			zr_is_click = 1;
-			cursor_moved = now;
-		}
-		if (arrow && !(padGetButtons(&pad) & arrow_button)) {
-			push(CDP_KEY_UP, arrow, 0);
-			arrow = 0;
-		}
-		if (zr_is_click && (up & HidNpadButton_ZR)) {
-			push(CDP_BUTTON, 0x111, 0);
-			zr_is_click = 0;
-		}
-		if (down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right))
-			cursor_hide(now);
-	}
-	if (down & HidNpadButton_B) {
-		in->type = CDP_BACK;
-	} else if (down & HidNpadButton_X) {
-		in->type = CDP_RELOAD;
-	} else if (down & HidNpadButton_R) {
-		in->type = CDP_ENTER;
-	} else if (down & HidNpadButton_L) {
-		in->type = CDP_BACKSPACE;
-	} else if (wayland && (down & HidNpadButton_A)) {
-		/* What has the focus is chosen: a link is followed, a button
-		 * pressed, and text gets the keyboard. */
-		in->type = CDP_ACTIVATE;
-	} else if (wayland && (down & HidNpadButton_Y)) {
-		/* The keyboard, on the address of the window. */
-		in->type = CDP_KEYBOARD;
-	} else if (wayland && (down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left |
-				       HidNpadButton_Right))) {
-		/* The arrow keys, which move the focus from one thing of the
-		 * page to the next in that direction (Chromium is started with
-		 * --enable-spatial-navigation); held for as long as the button
-		 * is (wl.c repeats them). */
-		if (arrow)
-			push(CDP_KEY_UP, arrow, 0);
-		arrow_button = down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left |
-				       HidNpadButton_Right);
-		arrow = (down & HidNpadButton_Up) ? 103 : (down & HidNpadButton_Down) ? 108 :
-			(down & HidNpadButton_Left) ? 105 : 106;
-		/* Portrait, the console turned: its up is the picture's right. */
-		if (wl_portrait())
-			arrow = arrow == 103 ? 106 : arrow == 106 ? 108 : arrow == 108 ? 105 : 103;
-		push(CDP_KEY_DOWN, arrow, 0);
-	} else if (wayland && (down & (HidNpadButton_B | HidNpadButton_X))) {
-		/* Nothing: the window has buttons of its own for those. */
-	} else if (down & HidNpadButton_Y) {
-		if (ask_text("Address", "https://", in->text, sizeof(in->text)))
-			in->type = CDP_NAVIGATE;
-	} else if (down & HidNpadButton_A) {
-		if (ask_text("Text to type", "", in->text, sizeof(in->text)))
-			in->type = CDP_TEXT;
-	} else if (down & (HidNpadButton_Up | HidNpadButton_Down)) {
-		in->type = CDP_SCROLL;
-		in->y = (down & HidNpadButton_Down) ? 240 : -240;
-	} else if (!wayland && armTicksToNs(now - last_scroll) > 16000000ULL) {
-		/* The sticks, sixty times a second while they are pushed: at
-		 * most one step per picture the screen can show. */
-		left = padGetStickPos(&pad, 0);
-		right = padGetStickPos(&pad, 1);
-		dy = abs(left.y) > abs(right.y) ? left.y : right.y;
-		if (abs(dy) > 6000) {
-			last_scroll = now;
-			in->type = CDP_SCROLL;
-			in->y = -dy / 1200;
-		}
-	}
-	return in->type != CDP_NONE;
+	tv_buttons(&pad, down, in);
+	return in->type != INPUT_NONE;
 }
 
-int host_input(struct cdp_input *in)
+int host_input(struct input *in)
 {
 	host_tick();
 	if (!queue_count && poll_input(in))
@@ -6400,23 +4657,8 @@ static int guest_argc;
 
 static void read_commands(void)
 {
-	FILE *f = fopen(GX_DIR "/launch.txt", "r");
+	FILE *f = fopen(GX_DIR "/programs.txt", "r");
 	char line[4096];
-
-	/* What the launcher (gx/launcher) chose, once: it then loaded us in its
-	 * place. Started otherwise, programs.txt as before. */
-	if (f) {
-		if (fgets(line, sizeof(line), f)) {
-			line[strcspn(line, "\r\n")] = 0;
-			if (line[0])
-				strcpy(commands[command_count++], line);
-		}
-		fclose(f);
-		remove(GX_DIR "/launch.txt");
-		if (command_count)
-			return;
-	}
-	f = fopen(GX_DIR "/programs.txt", "r");
 
 	while (f && command_count < MAX_COMMANDS && fgets(line, sizeof(line), f)) {
 		line[strcspn(line, "\r\n")] = 0;
@@ -6771,11 +5013,6 @@ static void run(void *arg)
 			host_exit(1);
 	}
 	populate_root();
-	if (wayland && !tv_mode) {
-		/* Before the browser looks for controllers, which it does once. */
-		gamepad_create();
-		overlay_bindings(game_bindings);
-	}
 	/* The card reads large pieces far faster than small ones, and what is
 	 * read is mostly whole programs and libraries. */
 	for (int i = 0; i < 2; i++) {
@@ -6786,10 +5023,6 @@ static void run(void *arg)
 			lkl_sys_write(fd, "2048\n", 5);
 			lkl_sys_close(fd);
 		}
-	}
-	if (browser) {
-		unlock_profile();
-		system_title_bar();
 	}
 	if (cpu_count)
 		gx_set_cpus(cpu_count);
@@ -6804,10 +5037,7 @@ static void run(void *arg)
 		host_log("gx: cannot set up the guest address space\n");
 		host_exit(1);
 	}
-	/* The pipe first: it wants the descriptors Chromium knows it by. */
-	if (browser && cdp_start(wayland))
-		host_log("gx: cannot set up the pipe to Chromium\n");
-	if (wayland && wl_start())
+	if (wl_start())
 		host_log("gx: cannot open the Wayland display\n");
 	host_log("gx: running %s\n\n", guest_argv[0]);
 	gx_exec(guest_argv[0], guest_argc, guest_argv, guest_env);
@@ -7035,7 +5265,6 @@ static void profiler(void *arg)
  * are what hangs. */
 static void watchdog(void *arg)
 {
-	unsigned swaps = 0;
 	int told = 0;
 
 	for (int seconds = 10;; seconds += 10) {
@@ -7063,9 +5292,7 @@ static void watchdog(void *arg)
 		bury_threads();
 		video_report();
 		if (profiling) {
-#ifdef __SWITCH2__
 			report_libraries();
-#endif
 			gmem_report();
 			host_log("gx: disk: %lu MB in %lu reads, %lu ms\n", (unsigned long)(disk_read_bytes >> 20), (unsigned long)disk_reads,
 				 (unsigned long)(disk_read_ns / 1000000));
@@ -7076,14 +5303,6 @@ static void watchdog(void *arg)
 			hostfs_nx_report();
 		}
 		say_load();
-		if (gl_swaps != swaps) {
-			host_log("gx: gl: %u pictures in 10 s; %u gaps over 50 ms, %u over 100, "
-				 "the longest %lu ms\n", gl_swaps - swaps, gl_gaps50, gl_gaps100,
-				 (unsigned long)(gl_gap_max / 1000000));
-			swaps = gl_swaps;
-			gl_gaps50 = gl_gaps100 = 0;
-			gl_gap_max = 0;
-		}
 		hostfs_nx_flush();   /* what the profile gathered: on the card within 10 s */
 		if (kernel_asked) {
 			host_log("gx: the kernel has not answered for 10 s\n");
@@ -7096,7 +5315,6 @@ static void watchdog(void *arg)
 	}
 }
 
-#ifdef __SWITCH2__
 /* On the Switch 2 a fault ends the process without a word, and the browser
  * was seen to end about 13 s in, whatever it was doing: from 10 s to 30 s,
  * where every guest thread is, twice a second, so that the last of these
@@ -7114,7 +5332,6 @@ static void beacon(void *arg)
 		svcSleepThread(500000000ULL);
 	}
 }
-#endif
 
 /* The only thread that draws: consoleUpdate() is not thread-safe, and the
  * console may stop for good in there (see console_off()). */
@@ -7130,10 +5347,8 @@ static void display(void *arg)
 		else if (console_on == SCREEN_LOG)
 			consoleUpdate(NULL);
 		mutexUnlock(&screen_lock);
-#ifdef __SWITCH2__
 		if (console_on == SCREEN_GIVEN)
 			return;   /* for good: only the Switch gets it back (console_back()) */
-#endif
 		if (!drawn)
 			svcSleepThread(16666666ULL);
 	}
@@ -7158,7 +5373,6 @@ static void NX_NORETURN leave(void)
 	__builtin_unreachable();
 }
 
-#ifdef __SWITCH2__
 /* libounce's own way out (its runtime/init.c, __libnx_exit()), in pieces, to
  * look in between whether it went well. */
 void __appInit(void);
@@ -7355,7 +5569,6 @@ static void hand_back(void)
 	svcSetThreadCoreMask(CUR_THREAD_HANDLE, main_core, main_cores);
 	__nx_exit(0, envGetExitFuncPtr());
 }
-#endif
 
 /* The start screen until Linux starts: the button pressed. */
 static char start_screen_ask(PadState *pad, const char *text, long done, const char *buttons)
@@ -7380,9 +5593,7 @@ static void say_and_wait(PadState *pad, const char *text)
 static NX_NORETURN void close_program(void)
 {
 	console_off();
-#ifdef __SWITCH2__
 	hand_back();
-#endif
 	leave();   /* not a return: see __libnx_initheap() */
 }
 
@@ -7557,17 +5768,13 @@ int main(int argc, char **argv)
 	PadState pad;
 	int choice = 0;
 	Result r = 0;
-#ifdef __SWITCH2__
 	int to_menu;
-#endif
 
 	cores_init();
-#ifdef __SWITCH2__
 	/* Before any thread: their stacks go anywhere in the stack region. */
 	images_reserve();
 	svcGetThreadPriority(&main_priority, CUR_THREAD_HANDLE);
 	svcGetThreadCoreMask(&main_core, &main_cores, CUR_THREAD_HANDLE);
-#endif
 	/* Any number of players, so that Joy-Con taken off, put back or paired
 	 * while we run are let in (with one, only the HOME menu takes them);
 	 * all of them read as one pad. */
@@ -7585,10 +5792,7 @@ int main(int argc, char **argv)
 		consoleClear();
 	}
 	/* Before all that takes time: the screen is black until then. */
-	if (strstr(commands[choice], "-w "))
-		r = start_screen_open();
-	else
-		console_back();
+	r = start_screen_open();
 	opened = host_now_ns();
 	if (R_SUCCEEDED(threadCreate(&display_thread, display, NULL, NULL, 0x8000, 0x2C, -2))) {
 		free_cores(display_thread.handle);
@@ -7613,7 +5817,6 @@ int main(int argc, char **argv)
 	booster_start();   /* its thread logs: once there is a log */
 	host_log("gx: the screen was open %lu ms after the program began (%#x)\n", (opened - begun) / 1000000, r);
 	host_log("gx: %d cores (mask %#lx)\n", core_count, (unsigned long)cores);
-#ifdef __SWITCH2__
 	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
 	 * with its EGL messages in full, while EGL on the Switch 2 is new. */
 	{
@@ -7624,69 +5827,33 @@ int main(int argc, char **argv)
 		/* NVK's own errors, with the stage the GPU failed to open at. */
 		setenv("NVK_DEBUG", "errors", 1);
 	}
-#endif
 
 	if (commands[choice][0] == '[' && strchr(commands[choice], ']'))
 		memmove(commands[choice], strchr(commands[choice], ']') + 1,
 			strlen(strchr(commands[choice], ']')));
-	game_bindings_parse(NULL);
-	/* The options, before the program (launch.txt, from the launcher):
-	 *   -w / -b       a Wayland display / the browser's debugging pipe
-	 *   @img / =img   the root image / the profile image, next to the NRO
+	/* The options, before the program:
+	 *   @img / =img   the root image / the data image, next to the NRO
 	 *   -c<n>         processors the guest is told about
-	 *   -T            YouTube's TV page, full screen
-	 *   -F / -R       start full screen / in portrait (My sites)
-	 *   -M<n>         the pad's mode: 0 browser, 1 keyboard and mouse, 2 controller
-	 *   -K<k>,...     the keyboard and mouse keys, in keys.h's order
-	 *   -N<url>       a page to go to once open (chrome:// ones)
-	 *   -A<l>,<t>,<r>,<b>  where the address bar is
-	 *   -l            720p on a TV too
 	 *   -p            diagnostics in the log; -t traces every syscall
-	 *   -x<letters>   experiments (b, h, p, d: see below) */
+	 *   -x<letters>   experiments (b, h, p, d: see below)
+	 *   ><file>       a guest file to copy out at the end */
 	for (char *word = strtok(commands[choice], " "); word && guest_argc < MAX_ARGS;
 	     word = strtok(NULL, " ")) {
-		/* Before the program: -t, -b, @<root image>, ><guest file to copy out>. */
 		if (!guest_argc && !strcmp(word, "-t"))
 			gx_trace = 1;
-		else if (!guest_argc && !strcmp(word, "-b"))
-			browser = 1;
-		else if (!guest_argc && !strcmp(word, "-w"))
-			wayland = 1;
-		else if (!guest_argc && !strcmp(word, "-T"))
-			tv_mode = 1;
-		else if (!guest_argc && !strcmp(word, "-l"))
-			stay_720p = 1;   /* not 1080p on a TV: faster */
-		else if (!guest_argc && !strcmp(word, "-F"))
-			start_full_screen = 1;   /* a site of the launcher's, full screen */
-		else if (!guest_argc && !strncmp(word, "-M", 2))
-			overlay_set_mode(atoi(word + 2));   /* the pad's mode from the start */
-		else if (!guest_argc && !strcmp(word, "-R"))
-			wl_set_portrait(1);   /* a site of the launcher's, in portrait */
-		else if (!guest_argc && !strncmp(word, "-N", 2))
-			cdp_start_url(word + 2);   /* a page Chromium will not open from its command line */
-		else if (!guest_argc && !strncmp(word, "-K", 2))
-			game_bindings_parse(word + 2);   /* the keyboard and mouse mode's keys */
 		else if (!guest_argc && !strcmp(word, "-p"))
-			profiling = cdp_network_log = 1;
+			profiling = 1;
 		else if (!guest_argc && !strncmp(word, "-x", 2)) {
 			experiment = word + 2;
 			no_kernel_prio = !!strchr(experiment, 'b');
 			gx_no_priorities = !!strchr(experiment, 'p');
 			lkl_blk_sync = !!strchr(experiment, 'd');
 		}
-		else if (!guest_argc && !strncmp(word, "-A", 2)) {
-			int l, t, r, b;   /* -A<left>,<top>,<right>,<bottom>: the address bar */
-
-			if (sscanf(word + 2, "%d,%d,%d,%d", &l, &t, &r, &b) == 4)
-				wl_address_bar(l, t, r, b);
-		}
 		else if (!guest_argc && !strncmp(word, "-c", 2) && word[2]) {
 			cpu_count = atoi(word + 2);
-#ifdef __SWITCH2__
 			/* -c3 is the Switch 1's three cores: as many as there are. */
 			if (cpu_count == 3 && core_count > 3)
 				cpu_count = core_count;
-#endif
 		}
 		else if (!guest_argc && word[0] == '@')
 			root_image_name = word + 1;
@@ -7694,58 +5861,18 @@ int main(int argc, char **argv)
 			profile_name = word + 1;
 		else if (!guest_argc && word[0] == '>')
 			export_path = word + 1;
+		else if (!guest_argc && word[0] == '-')
+			host_log("gx: there is no option %s any more\n", word);
 		else
 			guest_argv[guest_argc++] = word;
 	}
-	if (wayland)
-		ask_about_updates(&pad);
+	ask_about_updates(&pad);
 	if ((root_image_name && !is_there(root_image_name, &pad)) || (profile_name && !have_data(profile_name, &pad)))
 		close_program();
 	if (!guest_argc)
 		guest_argv[guest_argc++] = "/bin/hello";
-	/* The console's theme, which Chromium has no way to ask about here (it
-	 * asks GTK or the desktop over D-Bus): dark, its windows and the pages'
-	 * prefers-color-scheme are dark too, as its "Device" setting means. */
-	if (browser && guest_argc < MAX_ARGS) {
-		ColorSetId theme = ColorSetId_Light;
-
-		if (R_SUCCEEDED(setsysInitialize())) {
-			setsysGetColorSetId(&theme);
-			setsysExit();
-		}
-		if (theme == ColorSetId_Dark)
-			guest_argv[guest_argc++] = "--force-dark-mode";
-	}
-	/* On a TV (the console in its dock), 1080p: the screen is made
-	 * 1920 x 1080 (gl_screen()) and Chromium is told to draw at one and a
-	 * half times (wl.c, wp_fractional_scale_v1), so that pages are laid out
-	 * as on the console's own screen, only sharper. It follows the console
-	 * in and out of the dock (tv_screen()). */
-	if (wayland && !stay_720p)
-		tv_screen();
-	if (start_full_screen && !tv_mode && guest_argc < MAX_ARGS)
-		guest_argv[guest_argc++] = "--start-fullscreen";
-	if (tv_mode && browser && guest_argc + 2 <= MAX_ARGS) {
-		static char features[1024];
-
-		/* Nor does it say what Chromium it is in other headers (client
-		 * hints). Chromium takes only the last --disable-features. */
-		for (int i = 1; i < guest_argc; i++)
-			if (!strncmp(guest_argv[i], "--disable-features=", 19)) {
-				snprintf(features, sizeof(features), "%s,UserAgentClientHint", guest_argv[i]);
-				guest_argv[i] = features;
-			}
-		guest_argv[guest_argc++] = "--user-agent=" TV_USER_AGENT;
-		/* Full screen without the bubble that says how to leave it: since
-		 * Chromium 151 a full screen whose bubble is not seen presented
-		 * within 1.5 s is undone, and on the Switch 2 (and on the PC) it is
-		 * not seen. There is nothing to leave it for here. */
-		guest_argv[guest_argc++] = "--kiosk";
-		wl_address_bar(0, 0, 0, 0);   /* none on the screen */
-	}
-
 	/* Everything runs on created threads: on the main thread of a homebrew,
-	 * threadGetSelf() is not what LKL needs it to be (see nro/source/main.c). */
+	 * threadGetSelf() is not what LKL needs it to be. */
 	free_cores(CUR_THREAD_HANDLE);
 	know_thread(envGetMainThreadHandle(), "main");
 	/* These two at the guest's priority, the lowest: what they do every ten
@@ -7762,7 +5889,6 @@ int main(int argc, char **argv)
 		know_thread(probe_thread.handle, "probe");
 		threadStart(&probe_thread);
 	}
-#ifdef __SWITCH2__
 	{
 		static Thread beacon_thread;
 
@@ -7775,7 +5901,6 @@ int main(int argc, char **argv)
 			threadStart(&beacon_thread);
 		}
 	}
-#endif
 	if (profiling) {
 		static Thread profiler_thread;
 
@@ -7793,36 +5918,27 @@ int main(int argc, char **argv)
 
 	while (appletMainLoop()) {
 		padUpdate(&pad);
-		if (wayland && !stay_720p)
-			tv_screen();
 		start_screen_pressed(&pad);   /* gx_start_ask() waits for it */
-		/* With a window, + opens the overlay and Quit is in it. */
-		if (!wayland && (padGetButtonsDown(&pad) & HidNpadButton_Plus))
-			break;
 		if (__atomic_load_n(&quit_wanted, __ATOMIC_SEQ_CST))
 			break;
 		if (crashed) {
 			svcSleepThread(1000000000ULL);   /* what the others have to say */
 			say_crashed();
-			/* Straight out: the way below asks the browser to close
+			/* Straight out: the way below asks the program to close
 			 * and waits on locks the dead thread may hold. The log
 			 * was written when it died. */
 			leave();
 		}
 		svcSleepThread(16666666ULL);
 	}
-#ifdef __SWITCH2__
 	/* Not when the HOME menu closes us: it waits for the process to end. */
 	to_menu = __atomic_load_n(&quit_wanted, __ATOMIC_SEQ_CST);
-#endif
-	/* A browser first: asked to close, it writes what it was keeping in
-	 * memory (cookies among it) and ends by itself. */
-	if (wayland) {
-		wl_close();
-		for (int i = 0; i < 1000 && !finished && !wl_closed(); i++)
-			svcSleepThread(10000000ULL);
-		svcSleepThread(300000000ULL);
-	}
+	/* The program first: asked to close, it writes what it was keeping in
+	 * memory and ends by itself. */
+	wl_close();
+	for (int i = 0; i < 1000 && !finished && !wl_closed(); i++)
+		svcSleepThread(10000000ULL);
+	svcSleepThread(300000000ULL);
 	leaving = 1;
 	for (int i = 0; i < 500 && profile_mounted && !left; i++)
 		svcSleepThread(10000000ULL);   /* five seconds at most: the kernel may be stuck */
@@ -7838,19 +5954,8 @@ int main(int argc, char **argv)
 	else
 		mutexInit(&print_lock);   /* its holder is stuck */
 	sync_log();
-	/* Back to the launcher: the program started again, as its title does
-	 * it (no --browser, no launch.txt: the launcher). Only a title can; from
-	 * the album, Quit. Not on the Switch 2, where the title is the game the
-	 * Homebrew loader was started from (kaiHEN): the game would start. */
-#ifdef __SWITCH2__
-	to_launcher = 0;
 	if (to_menu)
 		hand_back();
-#endif
-	if (to_launcher && (appletGetAppletType() == AppletType_Application ||
-			    appletGetAppletType() == AppletType_SystemApplication) &&
-	    R_SUCCEEDED(appletRestartProgram(NULL, 0)))
-		svcSleepThread(5000000000ULL);   /* the system ends this process meanwhile */
 	leave();
 	return 0;
 }

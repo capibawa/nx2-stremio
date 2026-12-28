@@ -2,13 +2,8 @@
 /*
  * video - videos decoded by the host, for a guest that would do it itself.
  *
- * A browser decodes video with a copy of FFmpeg it carries, on the processor;
- * the Switch has a decoder in hardware and an FFmpeg of its own that drives
- * it (the "nvtegra" device). The guest's decoder is taken over where it is
- * handed its packets (guest/video.c): they come here, are decoded by the
- * host's FFmpeg, in hardware where it can, and the pictures are copied back
- * into the buffers the guest's player gave for them. The Switch 2's hardware
- * is not FFmpeg's to drive: video_nx2.c does.
+ * The player hands its packets to these functions (gxhost.h). They are decoded
+ * here, in hardware where it can be (video_nx2.c) and by FFmpeg where not.
  *
  * These are functions of the host for the guest (host_symbol()), called on
  * the host's side of things: nothing here calls back into the guest.
@@ -139,17 +134,6 @@ void video_report(void)
 	not_ready = not_smooth = left_out = 0;
 }
 
-#if defined(__SWITCH__) && !defined(__SWITCH2__)
-static enum AVPixelFormat pick_format(AVCodecContext *ctx, const enum AVPixelFormat *formats)
-{
-	/* The hardware's own kind of picture if it is offered. */
-	for (const enum AVPixelFormat *f = formats; *f != AV_PIX_FMT_NONE; f++)
-		if (*f == AV_PIX_FMT_NVTEGRA)
-			return *f;
-	return formats[0];
-}
-#endif
-
 static struct decoder *decoder_of(long handle)
 {
 	struct decoder *d = handle >= 0 && handle < MAX_DECODERS ? &decoders[handle] : NULL;
@@ -169,23 +153,10 @@ long gx_video_available(void)
 #endif
 }
 
-/* FFmpeg's decoder: the whole of it on the Switch and on a PC, on the
- * Switch 2 what the hardware does not take. */
+/* FFmpeg's decoder: the whole of it on a PC, on the Switch 2 what the hardware
+ * does not take. */
 static int open_ffmpeg(struct decoder *d)
 {
-#if defined(__SWITCH__) && !defined(__SWITCH2__)
-	{
-		AVBufferRef *device = NULL;
-
-		if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_NVTEGRA, NULL, NULL, 0) >= 0) {
-			d->ctx->hw_device_ctx = device;
-			d->ctx->get_format = pick_format;
-			d->hardware = 1;
-		} else {
-			host_log("gx: video: the hardware decoder cannot be had: on the processor\n");
-		}
-	}
-#endif
 	/* On the processor, a picture of 1080p took 26 to 30 ms on one core
 	 * while a page's scripts ran beside it: a 30 frames a second video
 	 * fell behind. Pictures decoded on several at once (a few pictures'
