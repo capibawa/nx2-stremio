@@ -7506,7 +7506,7 @@ index 5d9ba2e..9a70bf8 100644
  		goto out_free;
  
 diff --git a/gx/nat.c b/gx/nat.c
-index d8a1c4b..6e4a55c 100644
+index d8a1c4b..f6f20bf 100644
 --- a/gx/nat.c
 +++ b/gx/nat.c
 @@ -1,3 +1,4 @@
@@ -7514,7 +7514,7 @@ index d8a1c4b..6e4a55c 100644
  /*
   * nat.c - a network device for LKL made of host sockets.
   *
-@@ -49,6 +50,16 @@
+@@ -49,6 +50,17 @@
  #define FRAME_MAX 1514
  #define MSS 1460
  #define TCP_BUFFER 65536
@@ -7524,14 +7524,15 @@ index d8a1c4b..6e4a55c 100644
 +/* A server far away sends no more than one receive buffer of the host's socket
 + * for each round trip. Horizon's begin small (host_nx.c). So a connection that
 + * has brought this much, as a film's does, gets a large one, unless a few that
-+ * are in use have one already. */
-+#define TCP_BUSY (4 << 20)
++ * are in use have one already. Early, because the layer measures from the first
++ * second on whether one connection is enough for a film (PartsStream.java). */
++#define TCP_BUSY (1 << 20)
 +#define TCP_LARGE (1792 << 10)   /* Horizon grants no more */
 +#define MAX_LARGE 4
  #define WINDOW 65535
  #define RETRANSMIT_MS 1000
  #define CONNECT_MS 30000
-@@ -79,6 +90,8 @@ struct tcp_conn {
+@@ -79,6 +91,8 @@ struct tcp_conn {
  	uint64_t timer;                    /* last progress, for retransmission */
  	uint64_t active;                   /* last time anything went either way */
  	uint32_t life;                     /* which of the connections this slot has held */
@@ -7540,7 +7541,7 @@ index d8a1c4b..6e4a55c 100644
  };
  
  struct udp_flow {
-@@ -107,6 +120,10 @@ struct nat {
+@@ -107,6 +121,10 @@ struct nat {
  	int head, count;
  	int wake_fd;                       /* a UDP socket connected to itself */
  	int closing;
@@ -7551,7 +7552,7 @@ index d8a1c4b..6e4a55c 100644
  	uint32_t dns, dns2;                /* host byte order; dns2 may be 0 */
  	uint32_t lives;                    /* connections opened so far */
  	uint16_t ip_id;
-@@ -363,8 +380,7 @@ static void tcp_open(struct nat *nat, uint16_t gport, uint32_t remote, uint16_t
+@@ -363,8 +381,7 @@ static void tcp_open(struct nat *nat, uint16_t gport, uint32_t remote, uint16_t
  	c->timer = c->active = now_ms();
  	c->life = ++nat->lives;
  	if (connect(c->fd, (struct sockaddr *)&sa, sizeof(sa)) && errno != EINPROGRESS) {
@@ -7561,7 +7562,7 @@ index d8a1c4b..6e4a55c 100644
  		tcp_reset(nat, c);
  	}
  }
-@@ -422,6 +438,8 @@ static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size
+@@ -422,6 +439,8 @@ static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size
  			acked = c->buf_len;
  		}
  		memmove(c->buf, c->buf + acked, c->buf_len - acked);
@@ -7570,7 +7571,7 @@ index d8a1c4b..6e4a55c 100644
  		c->buf_len -= acked;
  		c->snd_una = ack;
  		c->dup_acks = 0;
-@@ -465,6 +483,23 @@ static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size
+@@ -465,6 +484,23 @@ static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size
  	tcp_output(nat, c);
  }
  
@@ -7594,7 +7595,7 @@ index d8a1c4b..6e4a55c 100644
  /* The host side of a connection has something to say. */
  static void tcp_host_event(struct nat *nat, struct tcp_conn *c, int revents)
  {
-@@ -476,9 +511,7 @@ static void tcp_host_event(struct nat *nat, struct tcp_conn *c, int revents)
+@@ -476,9 +512,7 @@ static void tcp_host_event(struct nat *nat, struct tcp_conn *c, int revents)
  			return;
  		if (getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &error, &len) || error ||
  		    (revents & (POLLERR | POLLHUP | POLLNVAL))) {
@@ -7605,7 +7606,7 @@ index d8a1c4b..6e4a55c 100644
  			tcp_reset(nat, c);
  			return;
  		}
-@@ -500,6 +533,10 @@ static void tcp_host_event(struct nat *nat, struct tcp_conn *c, int revents)
+@@ -500,6 +534,10 @@ static void tcp_host_event(struct nat *nat, struct tcp_conn *c, int revents)
  				c->timer = now_ms();
  			c->active = now_ms();
  			c->buf_len += n;
@@ -7616,7 +7617,7 @@ index d8a1c4b..6e4a55c 100644
  		} else if (n == 0) {
  			c->host_eof = 1;
  		} else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-@@ -594,6 +631,39 @@ static struct udp_flow *udp_flow(struct nat *nat, uint16_t gport)
+@@ -594,6 +632,39 @@ static struct udp_flow *udp_flow(struct nat *nat, uint16_t gport)
  	return f;
  }
  
@@ -7656,7 +7657,7 @@ index d8a1c4b..6e4a55c 100644
  static void udp_input(struct nat *nat, uint32_t remote, const uint8_t *udp, size_t len)
  {
  	struct sockaddr_in sa = { 0 };
-@@ -601,6 +671,8 @@ static void udp_input(struct nat *nat, uint32_t remote, const uint8_t *udp, size
+@@ -601,6 +672,8 @@ static void udp_input(struct nat *nat, uint32_t remote, const uint8_t *udp, size
  
  	if (len < 8 || get16(udp + 4) < 8 || get16(udp + 4) > len)
  		return;
@@ -7665,7 +7666,7 @@ index d8a1c4b..6e4a55c 100644
  	f = udp_flow(nat, get16(udp));
  	if (!f)
  		return;
-@@ -645,8 +717,13 @@ static void udp_host_event(struct nat *nat, struct udp_flow *f)
+@@ -645,8 +718,13 @@ static void udp_host_event(struct nat *nat, struct udp_flow *f)
  			return;
  		udp = slot->data + 34;
  		n = recvfrom(f->fd, udp + 8, FRAME_MAX - 42, 0, (struct sockaddr *)&sa, &sa_len);
@@ -7680,7 +7681,7 @@ index d8a1c4b..6e4a55c 100644
  		remote = ntohl(sa.sin_addr.s_addr);
  		if ((remote == nat->dns || (nat->dns2 && remote == nat->dns2)) && ntohs(sa.sin_port) == 53) {
  			remote = NAT_DNS;
-@@ -727,7 +804,9 @@ static int nat_tx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
+@@ -727,7 +805,9 @@ static int nat_tx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
  				udp_input(nat, get32(ip + 16), ip + ihl, ip_len - ihl);
  		}
  	}
@@ -7691,7 +7692,7 @@ index d8a1c4b..6e4a55c 100644
  		wake(nat);
  	pthread_mutex_unlock(&nat->lock);
  	return total;
-@@ -757,6 +836,26 @@ static int nat_rx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
+@@ -757,6 +837,26 @@ static int nat_rx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
  	return len;
  }
  
@@ -7718,7 +7719,7 @@ index d8a1c4b..6e4a55c 100644
  /* Waits for the host sockets and turns what they bring into frames. */
  static int nat_poll(struct lkl_netdev *nd)
  {
-@@ -781,11 +880,13 @@ static int nat_poll(struct lkl_netdev *nd)
+@@ -781,11 +881,13 @@ static int nat_poll(struct lkl_netdev *nd)
  		}
  		tcp_timers(nat, now);
  		udp_timers(nat, now);
@@ -7732,7 +7733,7 @@ index d8a1c4b..6e4a55c 100644
  		fds[n].fd = nat->wake_fd;
  		fds[n].events = POLLIN;
  		who[n++].index = -1;
-@@ -793,8 +894,9 @@ static int nat_poll(struct lkl_netdev *nd)
+@@ -793,8 +895,9 @@ static int nat_poll(struct lkl_netdev *nd)
  			struct tcp_conn *c = &nat->tcp[i];
  			short events = c->state == T_CONNECTING ? POLLOUT :
  				       (c->state == T_OPEN && !c->host_eof &&
@@ -7743,7 +7744,7 @@ index d8a1c4b..6e4a55c 100644
  			if (!events)
  				continue;
  			fds[n].fd = c->fd;
-@@ -833,6 +935,13 @@ static int nat_poll(struct lkl_netdev *nd)
+@@ -833,6 +936,13 @@ static int nat_poll(struct lkl_netdev *nd)
  
  			while (recv(nat->wake_fd, drain, sizeof(drain), 0) > 0)
  				;
