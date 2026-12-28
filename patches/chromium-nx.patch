@@ -10068,7 +10068,7 @@ index 0000000..64da89b
 +
 +#endif
 diff --git a/gx/version.h b/gx/version.h
-index 63d02b3..0fafb0b 100644
+index 63d02b3..8327b79 100644
 --- a/gx/version.h
 +++ b/gx/version.h
 @@ -1,9 +1,9 @@
@@ -10083,7 +10083,7 @@ index 63d02b3..0fafb0b 100644
   */
  #ifndef GX_VERSION
 -#define GX_VERSION "0.2.0"
-+#define GX_VERSION "1.1.0"
++#define GX_VERSION "1.2.0"
  #endif
 diff --git a/gx/video.c b/gx/video.c
 index 1b49e35..2c2c99f 100644
