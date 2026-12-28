@@ -48,6 +48,7 @@ static void end_trial(void)
 #define TEN_BITS_POLICY 6
 static __thread int ten_bits;   /* while such a decoder is opened */
 
+#ifdef __SWITCH__   /* not in test/decoder, whose decoder is a stand-in without these functions */
 /* Which step of videoDecoderCreate() failed (build-nx.sh: --wrap). */
 #define STEP(name, declared, passed) \
 	Result __real_##name declared; \
@@ -122,6 +123,7 @@ void __wrap_gsvSyncFreeSlot(GsvSync *s, u32 slot)
 {
 	gsvSyncDisarmEvent(s, slot);
 }
+#endif
 
 struct nx2_video {
 	VideoDecoder decoder;
