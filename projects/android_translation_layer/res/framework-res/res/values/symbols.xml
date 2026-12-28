@@ -61,7 +61,6 @@
   <java-symbol type="id" name="listContainer" />
   <java-symbol type="id" name="locale" />
   <java-symbol type="id" name="minute" />
-  <java-symbol type="id" name="mode_normal" />
   <java-symbol type="id" name="month" />
   <java-symbol type="id" name="next_button" />
   <java-symbol type="id" name="parentPanel" />
@@ -73,7 +72,6 @@
   <java-symbol type="id" name="progress" />
   <java-symbol type="id" name="progress_number" />
   <java-symbol type="id" name="progress_percent" />
-  <java-symbol type="id" name="progress_dialog_message" />
   <java-symbol type="id" name="progressContainer" />
   <java-symbol type="id" name="rowTypeId" />
   <java-symbol type="id" name="scrollView" />
@@ -352,7 +350,6 @@
   <java-symbol type="bool" name="config_enableAppCloningBuildingBlocks" />
   <java-symbol type="bool" name="config_enableTimeoutToDockUserWhenDocked" />
   <java-symbol type="integer" name="config_userTypePackageWhitelistMode"/>
-  <java-symbol type="xml" name="config_user_types" />
   <java-symbol type="integer" name="config_safe_media_volume_index" />
   <java-symbol type="integer" name="config_safe_media_volume_usb_mB" />
   <java-symbol type="integer" name="config_mobile_mtu" />
@@ -1250,26 +1247,7 @@
   <java-symbol type="menu" name="webview_copy" />
   <java-symbol type="menu" name="webview_find" />
 
-  <java-symbol type="xml" name="password_kbd_qwerty" />
-  <java-symbol type="xml" name="autotext" />
-  <java-symbol type="xml" name="password_kbd_numeric" />
-  <java-symbol type="xml" name="password_kbd_qwerty_shifted" />
-  <java-symbol type="xml" name="password_kbd_symbols" />
-  <java-symbol type="xml" name="password_kbd_symbols_shift" />
-  <java-symbol type="xml" name="power_profile" />
-  <java-symbol type="xml" name="power_profile_test" />
-  <java-symbol type="xml" name="irq_device_map" />
-  <java-symbol type="xml" name="sms_short_codes" />
-  <java-symbol type="xml" name="audio_assets" />
-  <java-symbol type="xml" name="global_keys" />
-  <java-symbol type="xml" name="default_zen_mode_config" />
-  <java-symbol type="xml" name="sms_7bit_translation_table" />
-  <java-symbol type="xml" name="color_extraction" />
 
-  <java-symbol type="raw" name="color_fade_vert" />
-  <java-symbol type="raw" name="color_fade_frag" />
-  <java-symbol type="raw" name="loaderror" />
-  <java-symbol type="raw" name="nodomain" />
 
   <java-symbol type="style" name="Animation.DropDownUp" />
   <java-symbol type="style" name="Animation.DropDownDown" />
@@ -1769,7 +1747,6 @@
   <java-symbol type="style" name="Theme.DeviceDefault.Dialog.AppError" />
   <java-symbol type="style" name="Theme.Leanback.Dialog.Alert" />
   <java-symbol type="style" name="Theme.Toast" />
-  <java-symbol type="xml" name="storage_list" />
   <java-symbol type="bool" name="config_dreamsSupported" />
   <java-symbol type="bool" name="config_dreamsEnabledByDefault" />
   <java-symbol type="bool" name="config_dreamsEnabledOnBattery" />
@@ -1916,7 +1893,6 @@
   <java-symbol type="integer" name="config_doublelineClockDefault"/>
 
   <!-- From SettingsProvider -->
-  <java-symbol type="raw" name="fallbackring" />
 
   <!-- From Settings -->
   <java-symbol type="array" name="config_mobile_hotspot_provision_app" />
@@ -1940,7 +1916,6 @@
   <java-symbol type="array" name="unloggable_phone_numbers" />
 
   <!-- From TelephonyProvider -->
-  <java-symbol type="xml" name="apns" />
 
   <!-- From ContactsProvider -->
   <java-symbol type="array" name="common_nicknames" />
@@ -1985,7 +1960,6 @@
   <!-- From Chromium-WebView -->
   <java-symbol type="attr" name="actionModeWebSearchDrawable" />
   <java-symbol type="string" name="websearch" />
-  <java-symbol type="xml" name="config_webview_packages" />
 
   <!-- From SubtitleView -->
   <java-symbol type="dimen" name="subtitle_corner_radius" />
@@ -2354,7 +2328,6 @@
 
   <java-symbol type="id" name="spacer" />
 
-  <java-symbol type="xml" name="bookmarks" />
 
   <java-symbol type="integer" name="config_defaultNightMode" />
 
@@ -2677,7 +2650,6 @@
 
   <java-symbol type="bool" name="config_sustainedPerformanceModeSupported" />
 
-  <java-symbol type="fraction" name="input_extract_layout_padding_right" />
 
   <java-symbol type="dimen" name="notification_action_list_height" />
   <java-symbol type="dimen" name="notification_action_emphasized_height" />
@@ -2894,7 +2866,6 @@
   <java-symbol type="string" name="app_category_productivity" />
   <java-symbol type="string" name="app_category_accessibility" />
 
-  <java-symbol type="raw" name="fallback_categories" />
 
   <java-symbol type="string" name="config_icon_mask" />
   <java-symbol type="string" name="config_batterymeterPerimeterPath" />
@@ -4502,7 +4473,6 @@
   <java-symbol type="bool" name="config_am_disablePssProfiling" />
   <java-symbol type="dimen" name="config_am_pssToRssThresholdModifier" />
 
-  <java-symbol type="raw" name="default_ringtone_vibration_effect" />
 
   <!-- For activity embedding divider -->
   <java-symbol type="dimen" name="activity_embedding_divider_touch_target_width" />

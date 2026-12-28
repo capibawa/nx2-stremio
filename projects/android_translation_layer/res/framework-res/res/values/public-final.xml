@@ -2598,9 +2598,7 @@
     <public type="transition" name="slide_left" id="0x010f0007" />
 
     <!-- WebView error page for when the load fails. @hide @SystemApi -->
-    <public type="raw" name="loaderror" id="0x01100000" />
     <!-- WebView error page for when domain lookup fails. @hide @SystemApi -->
-    <public type="raw" name="nodomain" id="0x01100001" />
 
     <!-- ===============================================================
          Resources added in version 22 of the platform
