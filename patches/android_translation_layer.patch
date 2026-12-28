@@ -1464,10 +1464,10 @@ index 8fa402c..cee0800 100644
  		}
  		xdp_settings = xdp_portal_get_settings(portal);
 diff --git a/src/api-impl-jni/graphics/AndroidPaint.h b/src/api-impl-jni/graphics/AndroidPaint.h
-index 0841da1..4dc071c 100644
+index 0841da1..47a65b6 100644
 --- a/src/api-impl-jni/graphics/AndroidPaint.h
 +++ b/src/api-impl-jni/graphics/AndroidPaint.h
-@@ -1,16 +1,39 @@
+@@ -1,16 +1,40 @@
 +#ifndef ANDROID_PAINT_H
 +#define ANDROID_PAINT_H
 +
@@ -1498,6 +1498,7 @@ index 0841da1..4dc071c 100644
 +	float letter_spacing; /* in ems */
  };
 +
++void android_paint_init(void);
 +/* what the paint says about text besides the font and the color; NULL: nothing */
 +PangoAttrList *android_paint_text_attributes(struct AndroidPaint *paint);
 +PangoLayout *android_paint_create_layout(JNIEnv *env, struct AndroidPaint *paint, jstring text, bool rtl);
@@ -2287,22 +2288,23 @@ index 71bd89c..673cfa1 100644
  	return _INTPTR(texture);
  }
 diff --git a/src/api-impl-jni/graphics/android_graphics_Paint.c b/src/api-impl-jni/graphics/android_graphics_Paint.c
-index b7a12a3..9cefeac 100644
+index b7a12a3..321a649 100644
 --- a/src/api-impl-jni/graphics/android_graphics_Paint.c
 +++ b/src/api-impl-jni/graphics/android_graphics_Paint.c
-@@ -1,8 +1,11 @@
+@@ -1,8 +1,12 @@
  #include <glib.h>
  #include <gsk/gsk.h>
  #include <gtk/gtk.h>
 +#include <hb.h>
 +#include <math.h>
++#include <pango/pangocairo.h>
  
  #include "../defines.h"
 +#include "../util.h"
  #include "AndroidPaint.h"
  #include "pango/pango-font.h"
  
-@@ -24,17 +27,35 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Paint_native_1clone(JNIEnv *env, j
+@@ -24,17 +28,35 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Paint_native_1clone(JNIEnv *env, j
  	struct AndroidPaint *clone = g_memdup2(paint, sizeof(struct AndroidPaint));
  	clone->gsk_stroke = gsk_stroke_copy(paint->gsk_stroke);
  	clone->font = pango_font_description_copy(paint->font);
@@ -2340,7 +2342,7 @@ index b7a12a3..9cefeac 100644
  JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1color(JNIEnv *env, jclass clazz, jlong paint_ptr, jint color)
  {
  	struct AndroidPaint *paint = _PTR(paint_ptr);
-@@ -141,15 +162,7 @@ JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1text_1size(JNI
+@@ -141,15 +163,7 @@ JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1text_1size(JNI
  JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1color_1filter(JNIEnv *env, jclass clazz, jlong paint_ptr, jint mode, jint color)
  {
  	struct AndroidPaint *paint = _PTR(paint_ptr);
@@ -2357,7 +2359,7 @@ index b7a12a3..9cefeac 100644
  	paint->use_color_filter = mode != -1;
  }
  
-@@ -158,13 +171,9 @@ extern GtkWidget *window;
+@@ -158,13 +172,9 @@ extern GtkWidget *window;
  JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1get_1text_1bounds(JNIEnv *env, jclass clazz, jlong paint_ptr, jstring text_ptr, jobject bounds)
  {
  	struct AndroidPaint *paint = _PTR(paint_ptr);
@@ -2373,7 +2375,7 @@ index b7a12a3..9cefeac 100644
  	rect.y -= (float)pango_layout_get_baseline(layout) / PANGO_SCALE;
  	if (paint->alignment == PANGO_ALIGN_CENTER)
  		rect.x -= rect.width / 2.f;
-@@ -183,40 +192,159 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1align(JNIE
+@@ -183,40 +193,194 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1align(JNIE
  	paint->alignment = align;
  }
  
@@ -2471,9 +2473,7 @@ index b7a12a3..9cefeac 100644
 +		(*env)->ReleaseStringUTFChars(env, family_jstr, family);
 +	} else {
 +		pango_font_description_unset_fields(paint->font, PANGO_FONT_MASK_FAMILY);
- 	}
--	pango_font_metrics_unref(font_metrics);
--	return height;
++	}
 +	pango_font_description_set_weight(paint->font, weight);
 +	pango_font_description_set_style(paint->font, italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
 +}
@@ -2504,6 +2504,41 @@ index b7a12a3..9cefeac 100644
 +	return attrs;
 +}
 +
++static hb_font_t *(*create_hb_font)(PangoFont *font);
++static hb_font_funcs_t *whole_widths;
++
++static hb_position_t get_whole_width(hb_font_t *font, void *font_data, hb_codepoint_t glyph, void *user_data)
++{
++	int width = (hb_font_get_glyph_h_advance(hb_font_get_parent(font), glyph) + PANGO_SCALE / 128) / (PANGO_SCALE / 64);
++	return (width + 32) / 64 * PANGO_SCALE;
++}
++
++static hb_font_t *create_whole_hb_font(PangoFont *font)
++{
++	hb_font_t *exact = create_hb_font(font);
++	hb_font_t *whole = hb_font_create_sub_font(exact);
++	hb_font_set_funcs(whole, whole_widths, NULL, NULL);
++	hb_font_destroy(exact);
++	return whole;
++}
++
++/* Letters are as wide as whole pixels on Android: FreeType rounds to 1/64 and then to whole ones. Pango only does the second,
++ * so a space of 4.498 had 4 in place of 5, and lines broke at other words. */
++void android_paint_init(void)
++{
++	PangoContext *context = pango_font_map_create_context(pango_cairo_font_map_get_default());
++	PangoFontDescription *any = pango_font_description_from_string("Sans");
++	PangoFont *font = pango_context_load_font(context, any);
++	PangoFontClass *class = g_type_class_ref(G_OBJECT_TYPE(font));
++	whole_widths = hb_font_funcs_create();
++	hb_font_funcs_set_glyph_h_advance_func(whole_widths, get_whole_width, NULL, NULL);
++	create_hb_font = class->create_hb_font;
++	class->create_hb_font = create_whole_hb_font;
++	g_object_unref(font);
++	pango_font_description_free(any);
++	g_object_unref(context);
++}
++
 +/* JNI's own UTF-8 writes characters beyond the first 65536 (emoji) in a way Pango refuses. */
 +PangoLayout *android_paint_create_layout(JNIEnv *env, struct AndroidPaint *paint, jstring text, bool rtl)
 +{
@@ -2525,7 +2560,9 @@ index b7a12a3..9cefeac 100644
 +		else if (c == 0 || (c >= 0xD800 && c < 0xE000))
 +			c = 0xFFFD;
 +		g_string_append_unichar(str, c);
-+	}
+ 	}
+-	pango_font_metrics_unref(font_metrics);
+-	return height;
 +	(*env)->ReleaseStringChars(env, text, chars);
 +	pango_layout_set_text(layout, str->str, str->len);
 +	g_string_free(str, TRUE);
@@ -30481,18 +30518,19 @@ index e055ce0..7604563 100644
  		fflush(stderr);
  	}
 diff --git a/src/main-executable/main.c b/src/main-executable/main.c
-index f88cbd5..ea46aa7 100644
+index f88cbd5..6f8fe62 100644
 --- a/src/main-executable/main.c
 +++ b/src/main-executable/main.c
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,8 @@
  #include "../api-impl-jni/util.h"
  #include "../api-impl-jni/app/android_app_Activity.h"
  #include "../api-impl-jni/content/android_content_Context.h"
++#include "../api-impl-jni/graphics/AndroidPaint.h"
 +#include "../api-impl-jni/graphics/painting.h"
  
  #include "actions.h"
  #include "back_button.h"
-@@ -81,13 +82,24 @@ char *construct_classpath(char *prefix, char **cp_array, size_t len)
+@@ -81,13 +83,24 @@ char *construct_classpath(char *prefix, char **cp_array, size_t len)
  #define JDWP_ARG    "-XjdwpOptions:transport=dt_socket,server=y,suspend=y,address="
  #define SDK_INT_ARG "-DBuild.VERSION.SDK_INT="
  
@@ -30518,7 +30556,7 @@ index f88cbd5..ea46aa7 100644
  	};
  	JavaVMOption *options;
  
-@@ -97,7 +109,10 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
+@@ -97,7 +110,10 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
  	char sdk_int_option_string[sizeof(SDK_INT_ARG) + 2] = SDK_INT_ARG; // 2 chars for SDK_INT, NULL byte is counted by sizeof
  
  	const char *jdwp_port = getenv("JDWP_LISTEN");
@@ -30529,7 +30567,7 @@ index f88cbd5..ea46aa7 100644
  	if (jdwp_port)
  		args.nOptions += 2;
  	if (sdk_int)
-@@ -117,7 +132,6 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
+@@ -117,7 +133,6 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
  	// ATLLoadedApp relies on the first element in atl.app.class.path being the main apk
  	options[2].optionString = construct_classpath("-Datl.app.class.path=", (char *[]){apk_classpath}, 1);
  	options[3].optionString = construct_classpath("-Datl.app.library.path=", (char *[]){api_impl_natives_dir, app_lib_dir}, 2);
@@ -30537,7 +30575,7 @@ index f88cbd5..ea46aa7 100644
  	if (jdwp_port) {
  		strncat(jdwp_option_string, jdwp_port, 5); // 5 chars is enough for a port number, and won't overflow our array
  		options[option_counter++].optionString = "-XjdwpProvider:internal";
-@@ -129,6 +143,9 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
+@@ -129,6 +144,9 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
  		options[option_counter++].optionString = sdk_int_option_string;
  	}
  
@@ -30547,7 +30585,7 @@ index f88cbd5..ea46aa7 100644
  	while (extra_jvm_options && *extra_jvm_options) {
  		options[option_counter++].optionString = *(extra_jvm_options++);
  	}
-@@ -350,6 +367,10 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
+@@ -350,6 +368,10 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
  		activity_start(env, activity);
  		return;
  	}
@@ -30558,15 +30596,16 @@ index f88cbd5..ea46aa7 100644
  	char *dex_install_dir;
  	char *api_impl_jar;
  	char *test_runner_jar = NULL;
-@@ -470,6 +491,7 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
+@@ -470,6 +492,8 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
  
  	/* -- misc -- */
  
 +	painting_init();
++	android_paint_init();
  	window = gtk_application_window_new(app);
  	GtkWidget *stack = gtk_stack_new();
  	gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
-@@ -865,6 +887,3 @@ int main(int argc, char **argv)
+@@ -865,6 +889,3 @@ int main(int argc, char **argv)
  
  	return status;
  }
