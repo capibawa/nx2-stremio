@@ -2,10 +2,12 @@ package android.atl;
 
 import android.atl.annotation.Export;
 import android.graphics.*;
+import android.text.Layout;
+import android.util.MissingApi;
 import android.view.DisplayListCanvas;
 import android.view.RenderNode;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Stack;
 
 /**
  * GskCanvas:
@@ -14,21 +16,40 @@ import java.util.Stack;
 public class GskCanvas extends DisplayListCanvas {
 	public long snapshot;
 	private int[] push_history = null;
-	private Stack<Matrix> state_stack = new Stack<>();
+	private final ArrayList<Matrix> states = new ArrayList<>(); // the saved ones and the current; those above are for the next saves
+	private int depth = 0; // of the current one
 
 	private static Paint default_paint = new Paint();
 
 	@Export
 	public GskCanvas(long snapshot) {
 		this.snapshot = snapshot;
-		state_stack.push(new Matrix());
+		states.add(new Matrix());
+	}
+
+	/** Starts anew on another snapshot. */
+	public void begin(long snapshot) {
+		this.snapshot = snapshot;
+		depth = 0;
+		states.get(0).reset();
+		if (push_history != null)
+			Arrays.fill(push_history, 0);
+	}
+
+	private Matrix state() {
+		return states.get(depth);
 	}
 
 	@Override
 	public int save() {
 		native_save(snapshot);
-		state_stack.push(new Matrix(state_stack.peek()));
-		return getSaveCount() - 1;
+		Matrix saved = state();
+		depth++;
+		if (depth == states.size())
+			states.add(new Matrix(saved));
+		else
+			state().set(saved);
+		return depth;
 	}
 
 	@Override
@@ -40,67 +61,77 @@ public class GskCanvas extends DisplayListCanvas {
 			native_pop(snapshot, push_history[save_count]);
 			push_history[save_count] = 0;
 		}
-		state_stack.pop();
+		depth--;
 		native_restore(snapshot);
 	}
 
 	@Override
 	public int getSaveCount() {
-		return state_stack.size();
+		return depth + 1;
 	}
 
 	@Override
 	public void translate(float dx, float dy) {
 		native_translate(snapshot, dx, dy);
-		state_stack.peek().preTranslate(dx, dy);
+		state().preTranslate(dx, dy);
 	}
 
 	@Override
 	public void rotate(float degrees) {
 		native_rotate(snapshot, degrees);
-		state_stack.peek().preRotate(degrees);
+		state().preRotate(degrees);
 	}
 
 	@Override
 	public void scale(float sx, float sy) {
 		native_scale(snapshot, sx, sy);
-		state_stack.peek().preScale(sx, sy);
+		state().preScale(sx, sy);
 	}
 
 	@Override
 	public void concat(Matrix matrix) {
 		if (matrix != null) {
 			native_concat(snapshot, matrix.native_instance);
-			state_stack.peek().preConcat(matrix);
+			state().preConcat(matrix);
 		}
 	}
 
 	@Override
 	public void getMatrix(Matrix matrix) {
-		matrix.set(state_stack.peek());
+		matrix.set(state());
 	}
 
-	@Override
-	public boolean clipRect(float left, float top, float right, float bottom) {
-		native_clipRect(snapshot, left, top, right, bottom);
+	/* called after each push, so that restore() can pop it */
+	private void countPush() {
 		int save_count = getSaveCount();
 		if (push_history == null)
 			push_history = new int[save_count + 1];
 		else if (push_history.length <= save_count)
 			push_history = Arrays.copyOf(push_history, save_count + 1);
 		push_history[save_count]++;
+	}
+
+	@Override
+	public int saveLayer(float left, float top, float right, float bottom, Paint paint) {
+		int count = save();
+		if (paint != null && paint.getAlpha() != 255) {
+			native_pushOpacity(snapshot, paint.getAlpha() / 255.f);
+			countPush();
+		}
+		return count;
+	}
+
+	@Override
+	public boolean clipRect(float left, float top, float right, float bottom) {
+		native_clipRect(snapshot, left, top, right, bottom);
+		countPush();
 		return right > left && bottom > top;
 	}
 
 	@Override
 	public boolean clipPath(Path path) {
 		native_clipPath(snapshot, path.getGskPath(), path.getFillType().fill_rule);
-		int save_count = getSaveCount();
-		if (push_history == null)
-			push_history = new int[save_count + 1];
-		else if (push_history.length <= save_count)
-			push_history = Arrays.copyOf(push_history, save_count + 1);
-		push_history[save_count]++;
+		countPush();
 		RectF bounds = new RectF();
 		path.computeBounds(bounds, true);
 		return !bounds.isEmpty();
@@ -122,10 +153,55 @@ public class GskCanvas extends DisplayListCanvas {
 
 	@Override
 	public void drawRect(float left, float top, float right, float bottom, Paint paint) {
-		// TODO: implement xfermode using gtk_snapshot_push_composite in GTK >= 4.22
-		if (paint != null && paint.getXfermode() != null)
+		BlendMode mode = paint != null ? paint.getBlendMode() : null;
+		if ((mode == BlendMode.DST_IN || mode == BlendMode.DST_OUT) && ownsSnapshot() && !isPushed()) {
+			mask(mode == BlendMode.DST_OUT, left, top, right, bottom, paint);
 			return;
+		}
+		if (mode != null && mode != BlendMode.SRC_OVER) {
+			MissingApi.called("Canvas.drawRect with " + mode);
+			return;
+		}
 		native_drawRect(snapshot, left, top, right, bottom, paint != null ? paint.paint : default_paint.paint);
+	}
+
+	/** whether the snapshot is this canvas' alone, so that what was drawn on it can still be changed */
+	public boolean ownsSnapshot() {
+		return false;
+	}
+
+	/** whether a clip or a group is open */
+	private boolean isPushed() {
+		if (push_history != null)
+			for (int pushes : push_history)
+				if (pushes > 0)
+					return true;
+		return false;
+	}
+
+	/** What was drawn so far stays as far as the rectangle covers it (DST_IN) or does not (DST_OUT): used to fade out an edge. */
+	private void mask(boolean inverted, float left, float top, float right, float bottom, Paint paint) {
+		for (int i = 1; i <= depth; i++)
+			native_restore(snapshot);
+		snapshot = native_maskRect(snapshot, state().native_instance, inverted, left, top, right, bottom, paint.paint);
+		// the new snapshot gets the same saved states
+		Matrix step = new Matrix();
+		for (int i = 0; i <= depth; i++) {
+			if (i > 0) {
+				native_save(snapshot);
+				states.get(i - 1).invert(step);
+			}
+			step.preConcat(states.get(i));
+			native_concat(snapshot, step.native_instance);
+		}
+	}
+
+	@Override
+	public void drawText(CharSequence text, int start, int end, float x, float y, Paint paint) {
+		if (text instanceof Layout.Lines)
+			((Layout.Lines)text).draw(this);
+		else
+			super.drawText(text, start, end, x, y, paint);
 	}
 
 	@Override
@@ -171,7 +247,9 @@ public class GskCanvas extends DisplayListCanvas {
 
 	protected native void native_drawBitmap(long snapshot, long texture, int x, int y, int width, int height, long paint);
 	protected native void native_drawBitmap(long snapshot, long texture, int x, int y, int width, int height, int src_x, int src_y, int src_width, int src_height, long paint);
+	protected native void native_pushOpacity(long snapshot, float opacity);
 	protected native void native_drawRect(long snapshot, float left, float top, float right, float bottom, long paint);
+	private static native long native_maskRect(long snapshot, long matrix, boolean inverted, float left, float top, float right, float bottom, long paint);
 	protected native void native_drawPath(long snapshot, long path, int fill_rule, long paint);
 	protected native void native_translate(long snapshot, float dx, float dy);
 	protected native void native_rotate(long snapshot, float degrees);

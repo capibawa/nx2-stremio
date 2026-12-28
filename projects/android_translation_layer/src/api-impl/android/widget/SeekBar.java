@@ -8,21 +8,24 @@ import android.view.MotionEvent;
 public class SeekBar extends AbsSeekBar {
 
 	public SeekBar(Context context) {
-		super(context);
+		this(context, null);
 	}
 
 	public SeekBar(Context context, AttributeSet attributeSet) {
 		super(context, attributeSet);
+		haveCustomMeasure = false;
 	}
 
 	@Override
 	protected native long native_constructor(Context context, AttributeSet attrs);
 	@Override
+	protected boolean isGtkWidget() {
+		return true;
+	}
+
 	protected native void native_setProgress(long widget, float fraction);
 	protected native int native_getProgress(long widget);
 	protected native void native_setMax(long widget, int max);
-	@Override
-	public void native_setIndeterminate(boolean indeterminate) {}
 
 	@Override
 	public boolean onTouchEvent(MotionEvent event) {

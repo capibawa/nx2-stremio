@@ -13,11 +13,9 @@ public class Html {
 		return Html.fromHtml(source, 0);
 	}
 
+	/** Pictures and tags for a TagHandler are left out. */
 	public static Spanned fromHtml(String source, int flags) {
-		return new SpannableString(source.replace("<br/>", "\n")
-		                               .replace("<br>", "\n")
-		                               .replace("&nbsp;", " "));
-		// TODO when JTidy is in use: s/<br \/>//g
+		return new HtmlText(source, flags).parse();
 	}
 
 	public static Spanned fromHtml(String source, ImageGetter imageGetter, TagHandler tagHandler) {

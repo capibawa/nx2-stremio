@@ -4,6 +4,9 @@ import android.os.Bundle;
 import android.os.LocaleList;
 
 public class EditorInfo {
+	public static final int IME_MASK_ACTION = 0x000000ff;
+	public static final int IME_ACTION_NONE = 1;
+
 	public int actionId = 0;
 	public CharSequence actionLabel = null;
 	public Bundle extras = null;

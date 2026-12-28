@@ -17,8 +17,8 @@
 package android.content.res;
 
 import android.content.pm.ActivityInfo;
-// import android.text.TextUtils;
 import android.os.LocaleList;
+import android.text.TextUtils;
 import android.view.View;
 import java.util.Locale;
 
@@ -70,7 +70,7 @@ public final class Configuration implements Comparable<Configuration> {
 	 * <a href="{@docRoot}guide/topics/resources/providing-resources.html#LocaleQualifier">locale</a>
 	 * resource qualifier.
 	 */
-	public Locale locale = Locale.getDefault();
+	public Locale locale;
 
 	/**
 	 * Locale should persist on setting.  This is hidden because it is really
@@ -1101,7 +1101,7 @@ public final class Configuration implements Comparable<Configuration> {
 	public void setToDefaults() {
 		fontScale = 1;
 		mcc = mnc = 0;
-		locale = new Locale("en", "US");
+		locale = null;
 		userSetLocale = false;
 		touchscreen = TOUCHSCREEN_UNDEFINED;
 		keyboard = KEYBOARD_UNDEFINED;
@@ -1520,9 +1520,7 @@ public final class Configuration implements Comparable<Configuration> {
 	* @return The locale list.
 	*/
 	public LocaleList getLocales() {
-		return LocaleList.getDefault();
-		/*fixUpLocaleList();
-		return mLocaleList;*/
+		return locale != null ? new LocaleList(locale) : LocaleList.getEmptyLocaleList();
 	}
 	/**
 	* Set the locale list. This is the preferred way for setting up the locales (instead of using
@@ -1536,9 +1534,7 @@ public final class Configuration implements Comparable<Configuration> {
 	* @param locales The locale list. If null, an empty LocaleList will be assigned.
 	*/
 	public void setLocales(LocaleList locales) {
-		/*mLocaleList = locales == null ? LocaleList.getEmptyLocaleList() : locales;
-		locale = mLocaleList.get(0);
-		setLayoutDirection(locale);*/
+		setLocale(locales != null ? locales.get(0) : null);
 	}
 
 	/**
@@ -1579,7 +1575,7 @@ public final class Configuration implements Comparable<Configuration> {
 	public void setLayoutDirection(Locale locale) {
 		// There is a "1" difference between the configuration values for
 		// layout direction and View constants for layout direction, just add "1".
-		final int layoutDirection = 1 /*+ TextUtils.getLayoutDirectionFromLocale(locale)*/;
+		final int layoutDirection = 1 + TextUtils.getLayoutDirectionFromLocale(locale);
 		screenLayout = (screenLayout & ~SCREENLAYOUT_LAYOUTDIR_MASK) | (layoutDirection << SCREENLAYOUT_LAYOUTDIR_SHIFT);
 	}
 

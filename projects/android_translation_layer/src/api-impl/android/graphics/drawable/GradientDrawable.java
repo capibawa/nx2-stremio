@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2006 The Android Open Source Project
  *
@@ -25,6 +26,7 @@ import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
+import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -684,6 +686,40 @@ public class GradientDrawable extends Drawable {
 		mGradientState.mTint = tint;
 		mTintFilter = updateTintFilter(mTintFilter, tint, mGradientState.mTintMode);
 		invalidateSelf();
+	}
+
+	@Override
+	public boolean isStateful() {
+		return mGradientState.mTint != null && mGradientState.mTint.isStateful();
+	}
+
+	@Override
+	protected boolean onStateChange(int[] stateSet) {
+		if (!isStateful())
+			return false;
+		mTintFilter = updateTintFilter(mTintFilter, mGradientState.mTint, mGradientState.mTintMode);
+		invalidateSelf();
+		return true;
+	}
+
+	@Override
+	public void getOutline(Outline outline) {
+		final GradientState st = mGradientState;
+		final Rect bounds = getBounds();
+		float radius = st.mRadius;
+		if (st.mRadiusArray != null) {
+			/* an outline has one radius for all corners */
+			radius = st.mRadiusArray[0];
+			for (float other : st.mRadiusArray) {
+				if (other != radius)
+					radius = 0;
+			}
+		}
+		if (st.mShape == OVAL)
+			outline.setOval(bounds);
+		else if (st.mShape == RECTANGLE)
+			outline.setRoundRect(bounds, Math.min(radius, Math.min(bounds.width(), bounds.height()) / 2f));
+		outline.setAlpha(st.mOpaque || st.mHasSolidColor ? mAlpha / 255f * Color.alpha(st.mSolidColor) / 255f : 0);
 	}
 
 	@Override

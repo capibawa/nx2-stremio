@@ -7,6 +7,7 @@ import android.content.res.TypedArray;
 import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
 import android.util.AttributeSet;
+import android.view.MotionEvent;
 import com.android.internal.R;
 
 public abstract class CompoundButton extends Button implements Checkable {
@@ -39,8 +40,22 @@ public abstract class CompoundButton extends Button implements Checkable {
 
 	@Override
 	protected native long native_constructor(Context context, AttributeSet attrs);
-	@Override
 	public native void native_setText(long widget, String text);
+
+	@Override
+	protected boolean isGtkWidget() {
+		return true;
+	}
+
+	@Override
+	public boolean onTouchEvent(MotionEvent event) {
+		return isClickable() && native_gtkEventPropagation();
+	}
+
+	@Override
+	public void setText(CharSequence text, BufferType type) {
+		native_setText(widget, text == null ? "" : text.toString());
+	}
 
 	public static interface OnCheckedChangeListener {
 		@Export

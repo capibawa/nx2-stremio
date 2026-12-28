@@ -1,52 +1,132 @@
 package android.app;
 
-import android.atl.ATLLoadedApp;
+import android.R;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.res.TypedArray;
+import android.graphics.Typeface;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup.LayoutParams;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
+/** Laid out like Material's alert: title, message or list, the caller's view, a row of buttons. */
 public class AlertDialog extends Dialog implements DialogInterface {
 
-	private Button[] buttons;
-	private View view;
-
-	private native void nativeConstruct(long ptr, long button_positive, long button_negative, long button_neutral);
-	private native void nativeSetMessage(long ptr, String message);
-	private native void nativeSetItems(long ptr, String[] items, DialogInterface.OnClickListener listener);
-	private native void nativeSetView(long ptr, long widget);
+	private final TextView title;
+	private final TextView message;
+	private final LinearLayout items;
+	private final FrameLayout custom;
+	private final LinearLayout bar;
+	private final Button[] buttons = new Button[3];
 
 	public AlertDialog(Context context) {
 		this(context, 0);
 	}
 
+	public AlertDialog(Context context, boolean cancelable, OnCancelListener onCancelListener) {
+		this(context);
+		setCancelable(cancelable);
+		setOnCancelListener(onCancelListener);
+	}
+
 	public AlertDialog(Context context, int themeResId) {
-		super(context, themeResId);
-		Context themeless = ATLLoadedApp.getSystemApplication().createContext(null, null, 0);
-		// three buttons: positive, negative, neutral
-		buttons = new Button[] {new Button(themeless), new Button(themeless), new Button(themeless)};
-		buttons[0].setVisibility(View.GONE);
-		buttons[1].setVisibility(View.GONE);
-		buttons[2].setVisibility(View.GONE);
-		nativeConstruct(nativePtr, buttons[0].widget, buttons[1].widget, buttons[2].widget);
+		super(context, themeResId != 0 ? themeResId : defaultTheme(context));
+		context = getContext();
+		int edge = pixels(24);
+
+		LinearLayout panel = new LinearLayout(context);
+		panel.setOrientation(LinearLayout.VERTICAL);
+		title = new TextView(context, null, R.attr.windowTitleStyle);
+		title.setTextSize(20);
+		title.setTypeface(title.getTypeface(), Typeface.BOLD);
+		title.setPadding(edge, pixels(18), edge, 0);
+		title.setVisibility(View.GONE);
+		panel.addView(title, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+		LinearLayout content = new LinearLayout(context);
+		content.setOrientation(LinearLayout.VERTICAL);
+		message = new TextView(context);
+		message.setTextSize(16);
+		message.setPadding(edge, pixels(16), edge, 0);
+		message.setVisibility(View.GONE);
+		content.addView(message, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+		items = new LinearLayout(context);
+		items.setOrientation(LinearLayout.VERTICAL);
+		content.addView(items, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+		custom = new FrameLayout(context);
+		content.addView(custom, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+		ScrollView scroll = new ScrollView(context);
+		scroll.addView(content);
+		panel.addView(scroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 1));
+
+		bar = new LinearLayout(context);
+		bar.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+		bar.setPadding(pixels(12), pixels(8), pixels(12), pixels(8));
+		bar.setVisibility(View.GONE);
+		/* neutral, negative, positive */
+		for (int i = 2; i >= 0; i--) {
+			buttons[i] = new Button(context, null, R.attr.buttonBarButtonStyle);
+			highlightFocus(buttons[i]);
+			buttons[i].setVisibility(View.GONE);
+			bar.addView(buttons[i], new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+		}
+		panel.addView(bar, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+		setContentView(panel);
 	}
 
-	public void setMessage(CharSequence message) {
-		System.out.println("AlertDialog setMessage called with: '" + message + "'");
-		nativeSetMessage(nativePtr, message != null ? String.valueOf(message) : null);
+	/** Android draws this over any focused view whose background shows no focus; here only the buttons of alerts need it */
+	private void highlightFocus(Button button) {
+		if (button.getBackground() != null && button.getBackground().isStateful())
+			return;
+		TypedArray a = getContext().obtainStyledAttributes(new int[] {R.attr.selectableItemBackground});
+		button.setBackground(a.getDrawable(0));
+		a.recycle();
 	}
 
-	public void setButton(int whichButton, CharSequence text, OnClickListener listener) {
+	private static int defaultTheme(Context context) {
+		TypedValue theme = new TypedValue();
+		context.getTheme().resolveAttribute(R.attr.alertDialogTheme, theme, true);
+		return theme.resourceId;
+	}
+
+	private int pixels(int dp) {
+		return (int)(dp * getContext().getResources().getDisplayMetrics().density);
+	}
+
+	@Override
+	public void setTitle(CharSequence text) {
+		super.setTitle(text);
+		title.setText(text);
+		title.setVisibility(text != null && text.length() > 0 ? View.VISIBLE : View.GONE);
+	}
+
+	public void setMessage(CharSequence text) {
+		message.setText(text);
+		message.setVisibility(text != null ? View.VISIBLE : View.GONE);
+	}
+
+	public void setButton(final int whichButton, CharSequence text, final OnClickListener listener) {
 		Button button = getButton(whichButton);
 		button.setText(text);
 		button.setOnClickListener(new View.OnClickListener() {
 			@Override
 			public void onClick(View v) {
-				listener.onClick(AlertDialog.this, whichButton);
+				if (listener != null)
+					listener.onClick(AlertDialog.this, whichButton);
 				dismiss();
 			}
 		});
 		button.setVisibility(text == null ? View.GONE : View.VISIBLE);
+		boolean any = false;
+		for (Button other : buttons)
+			any |= other.getVisibility() == View.VISIBLE;
+		bar.setVisibility(any ? View.VISIBLE : View.GONE);
 	}
 
 	public Button getButton(int whichButton) {
@@ -55,15 +135,37 @@ public class AlertDialog extends Dialog implements DialogInterface {
 	}
 
 	public void setView(View view) {
-		this.view = view;
-		nativeSetView(nativePtr, view.widget);
+		custom.removeAllViews();
+		if (view != null)
+			custom.addView(view);
+	}
+
+	private void setItems(CharSequence[] texts, final OnClickListener listener) {
+		items.removeAllViews();
+		for (int i = 0; i < texts.length; i++) {
+			final int which = i;
+			Button item = new Button(getContext(), null, R.attr.buttonBarButtonStyle);
+			highlightFocus(item);
+			item.setAllCaps(false); // that is for the buttons below
+			item.setText(texts[i]);
+			item.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+			item.setPadding(pixels(24), pixels(12), pixels(24), pixels(12));
+			item.setOnClickListener(new View.OnClickListener() {
+				@Override
+				public void onClick(View v) {
+					if (listener != null)
+						listener.onClick(AlertDialog.this, which);
+					dismiss();
+				}
+			});
+			items.addView(item, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+		}
 	}
 
 	public static class Builder {
 		private AlertDialog dialog;
 
 		public Builder(Context context) {
-			System.out.println("making an AlertDialog$Builder as we speak, my word!");
 			dialog = new AlertDialog(context);
 		}
 
@@ -71,18 +173,20 @@ public class AlertDialog extends Dialog implements DialogInterface {
 			dialog = new AlertDialog(context, themeResId);
 		}
 
+		public Context getContext() {
+			return dialog.getContext();
+		}
+
 		public AlertDialog.Builder setPositiveButton(int textId, DialogInterface.OnClickListener listener) {
 			return setPositiveButton(dialog.getContext().getText(textId), listener);
 		}
 
 		public AlertDialog.Builder setPositiveButton(CharSequence text, DialogInterface.OnClickListener listener) {
-			System.out.println("AlertDialog.Builder setPositiveButton called with text: '" + text + "'");
 			dialog.setButton(DialogInterface.BUTTON_POSITIVE, text, listener);
 			return this;
 		}
 
 		public AlertDialog.Builder setNegativeButton(CharSequence text, DialogInterface.OnClickListener listener) {
-			System.out.println("AlertDialog.Builder setNegativeButton called with text: '" + text + "'");
 			dialog.setButton(DialogInterface.BUTTON_NEGATIVE, text, listener);
 			return this;
 		}
@@ -92,7 +196,6 @@ public class AlertDialog extends Dialog implements DialogInterface {
 		}
 
 		public AlertDialog.Builder setNeutralButton(CharSequence text, DialogInterface.OnClickListener listener) {
-			System.out.println("AlertDialog.Builder setNeutralButton called with text: '" + text + "'");
 			dialog.setButton(DialogInterface.BUTTON_NEUTRAL, text, listener);
 			return this;
 		}
@@ -102,6 +205,7 @@ public class AlertDialog extends Dialog implements DialogInterface {
 		}
 
 		public AlertDialog.Builder setCancelable(boolean cancelable) {
+			dialog.setCancelable(cancelable);
 			return this;
 		}
 
@@ -110,7 +214,6 @@ public class AlertDialog extends Dialog implements DialogInterface {
 		}
 
 		public AlertDialog.Builder setTitle(CharSequence title) {
-			System.out.println("AlertDialog.Builder setTitle called with: '" + title + "'");
 			dialog.setTitle(title);
 			return this;
 		}
@@ -120,7 +223,6 @@ public class AlertDialog extends Dialog implements DialogInterface {
 		}
 
 		public AlertDialog.Builder setMessage(CharSequence message) {
-			System.out.println("AlertDialog.Builder setMessage called with: '" + message + "'");
 			dialog.setMessage(message);
 			return this;
 		}
@@ -135,11 +237,7 @@ public class AlertDialog extends Dialog implements DialogInterface {
 		}
 
 		public AlertDialog.Builder setItems(CharSequence[] items, final DialogInterface.OnClickListener listener) {
-			String[] stringItems = new String[items.length];
-			for (int i = 0; i < items.length; i++) {
-				stringItems[i] = String.valueOf(items[i]);
-			}
-			dialog.nativeSetItems(dialog.nativePtr, stringItems, listener);
+			dialog.setItems(items, listener);
 			return this;
 		}
 
@@ -148,6 +246,12 @@ public class AlertDialog extends Dialog implements DialogInterface {
 		}
 
 		public Builder setOnCancelListener(OnCancelListener onCancelListener) {
+			dialog.setOnCancelListener(onCancelListener);
+			return this;
+		}
+
+		public Builder setOnDismissListener(OnDismissListener onDismissListener) {
+			dialog.setOnDismissListener(onDismissListener);
 			return this;
 		}
 

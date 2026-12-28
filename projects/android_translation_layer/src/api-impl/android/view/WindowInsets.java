@@ -6,6 +6,9 @@ import android.view.DisplayCutout;
 import java.util.List;
 
 public class WindowInsets {
+	public Insets getSystemWindowInsets() {
+		return Insets.NONE;
+	}
 
 	public static final WindowInsets CONSUMED = new WindowInsets();
 

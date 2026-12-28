@@ -36,8 +36,6 @@ public class Spinner extends AbsSpinner {
 	protected native void native_setAdapter(long widget, SpinnerAdapter adapter);
 	@Override
 	protected native void native_setBackgroundDrawable(long widget, long paintable);
-	@Override
-	protected native void native_setBackgroundColor(long widget, int color);
 
 	@Override
 	public boolean onTouchEvent(MotionEvent event) {

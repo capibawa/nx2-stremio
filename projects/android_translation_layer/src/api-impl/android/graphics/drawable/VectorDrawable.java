@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2014 The Android Open Source Project
  *
@@ -364,18 +365,27 @@ class PathParser {
 			for (int k = 0; k < val.length; k += incr) {
 				switch (cmd) {
 					case 'm': // moveto - Start a new sub-path (relative)
-						path.rMoveTo(val[k + 0], val[k + 1]);
 						currentX += val[k + 0];
 						currentY += val[k + 1];
-						currentSegmentStartX = currentX;
-						currentSegmentStartY = currentY;
+						if (k > 0) {
+							// pairs after the first are lines
+							path.rLineTo(val[k + 0], val[k + 1]);
+						} else {
+							path.rMoveTo(val[k + 0], val[k + 1]);
+							currentSegmentStartX = currentX;
+							currentSegmentStartY = currentY;
+						}
 						break;
 					case 'M': // moveto - Start a new sub-path
-						path.moveTo(val[k + 0], val[k + 1]);
 						currentX = val[k + 0];
 						currentY = val[k + 1];
-						currentSegmentStartX = currentX;
-						currentSegmentStartY = currentY;
+						if (k > 0) {
+							path.lineTo(currentX, currentY);
+						} else {
+							path.moveTo(currentX, currentY);
+							currentSegmentStartX = currentX;
+							currentSegmentStartY = currentY;
+						}
 						break;
 					case 'l': // lineto - Draw a line from the current point (relative)
 						path.rLineTo(val[k + 0], val[k + 1]);
@@ -633,7 +643,7 @@ class PathParser {
 			// Taken from equations at: http://spaceroots.org/documents/ellipse/node8.html
 			// and http://www.spaceroots.org/documents/ellipse/node22.html
 			// Maximum of 45 degrees per cubic Bezier segment
-			int numSegments = Math.abs((int)Math.ceil(sweep * 4 / Math.PI));
+			int numSegments = (int)Math.ceil(Math.abs(sweep * 4 / Math.PI));
 			double eta1 = start;
 			double cosTheta = Math.cos(theta);
 			double sinTheta = Math.sin(theta);
@@ -1726,6 +1736,7 @@ public class VectorDrawable extends Drawable {
 					path.rLineTo(0, 0); // fix bug in measure
 				}
 				mRenderPath.addPath(path, mFinalPathMatrix);
+				mRenderPath.setFillType(fullPath.mFillType);
 
 				if (fullPath.mFillColor != Color.TRANSPARENT) {
 					if (mFillPaint == null) {
@@ -2127,6 +2138,7 @@ public class VectorDrawable extends Drawable {
 		float mStrokeWidth = 0;
 
 		int mFillColor = Color.TRANSPARENT;
+		Path.FillType mFillType = Path.FillType.WINDING;
 		float mStrokeAlpha = 1.0f;
 		int mFillRule;
 		float mFillAlpha = 1.0f;
@@ -2150,6 +2162,7 @@ public class VectorDrawable extends Drawable {
 			mStrokeWidth = copy.mStrokeWidth;
 			mStrokeAlpha = copy.mStrokeAlpha;
 			mFillColor = copy.mFillColor;
+			mFillType = copy.mFillType;
 			mFillRule = copy.mFillRule;
 			mFillAlpha = copy.mFillAlpha;
 			mTrimPathStart = copy.mTrimPathStart;
@@ -2224,6 +2237,8 @@ public class VectorDrawable extends Drawable {
 			mStrokeLineCap = getStrokeLineCap(a.getInt(
 							      R.styleable.VectorDrawablePath_strokeLineCap, -1),
 			                                  mStrokeLineCap);
+			if (a.getInt(R.styleable.VectorDrawablePath_fillType, 0) == 1)
+				mFillType = Path.FillType.EVEN_ODD;
 			mStrokeLineJoin = getStrokeLineJoin(a.getInt(
 								R.styleable.VectorDrawablePath_strokeLineJoin, -1),
 			                                    mStrokeLineJoin);

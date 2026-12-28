@@ -95,8 +95,9 @@ public class ActivityManager {
 		return new ConfigurationInfo();
 	}
 
-	public int getMemoryClass() { return 20; }      // suggested heap size in MB
-	public int getLargeMemoryClass() { return 60; } // value chosen arbitrarily
+	/* In MB; image loaders size their caches by it. The runtime has one limit, whether an app asks for a large heap or not. */
+	public int getMemoryClass() { return getLargeMemoryClass(); }
+	public int getLargeMemoryClass() { return (int)(Runtime.getRuntime().maxMemory() >> 20); }
 
 	public static void getMyMemoryState(RunningAppProcessInfo outInfo) {}
 
@@ -278,6 +279,10 @@ public class ActivityManager {
 
 	public List<ApplicationExitInfo> getHistoricalProcessExitReasons(String pkgname, int pid, int maxNum) {
 		return Collections.emptyList();
+	}
+
+	public static boolean isRunningInTestHarness() {
+		return false;
 	}
 
 	public static boolean isUserAMonkey() { return false; }

@@ -2,7 +2,15 @@ package android.graphics;
 
 public class LinearGradient extends Shader {
 
-	public LinearGradient(float x0, float y0, float x1, float y1, int[] colors, float[] positions, TileMode mode) {}
-	public LinearGradient(float x0, float y0, float x1, float y1, long[] colors, float[] positions, TileMode tile) {}
-	public LinearGradient(float x0, float y0, float x1, float y1, int color0, int color1, TileMode tile) {}
+	public LinearGradient(float x0, float y0, float x1, float y1, int[] colors, float[] positions, TileMode tile) {
+		init(native_create_gradient(LINEAR, new float[] {x0, y0, x1, y1}, colors, positions, tile.ordinal()));
+	}
+
+	public LinearGradient(float x0, float y0, float x1, float y1, long[] colors, float[] positions, TileMode tile) {
+		this(x0, y0, x1, y1, toArgb(colors), positions, tile);
+	}
+
+	public LinearGradient(float x0, float y0, float x1, float y1, int color0, int color1, TileMode tile) {
+		this(x0, y0, x1, y1, new int[] {color0, color1}, null, tile);
+	}
 }

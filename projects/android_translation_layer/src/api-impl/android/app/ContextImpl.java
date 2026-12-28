@@ -8,6 +8,7 @@ import android.app.job.JobScheduler;
 import android.atl.ATLLoadedApp;
 import android.atl.ATLLoadedAppManager;
 import android.bluetooth.BluetoothManager;
+import android.content.ActivityNotFoundException;
 import android.content.*;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageParser;
@@ -37,6 +38,7 @@ import android.view.WindowManagerImpl;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
 import android.view.inputmethod.InputMethodManager;
+import android.webkit.WebView;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
@@ -365,8 +367,13 @@ public final class ContextImpl extends Context {
 						e.printStackTrace();
 					}
 				}
-				Activity.nativeOpenURI(String.valueOf(intent.getData()));
-				return;
+				String scheme = intent.getData().getScheme();
+				if ("android.intent.action.VIEW".equals(intent.getAction()) && intent.getType() == null && ("https".equals(scheme) || "http".equals(scheme))) {
+					showPage(intent.getData().toString());
+					return;
+				}
+				// as on a TV without an app for it: the app says itself that it could not open it
+				throw new ActivityNotFoundException("No Activity found to handle " + intent);
 			}
 			for (PackageParser.Activity activity : this.atl_loaded_app.pkg.activities) {
 				for (PackageParser.IntentInfo intentInfo : activity.intents) {
@@ -401,6 +408,20 @@ public final class ContextImpl extends Context {
 				} catch (Exception e) {
 					e.printStackTrace();
 				}
+			}
+		});
+	}
+
+	/** In place of a browser: the page as a QR code in a window of its own, which Back closes. */
+	private void showPage(final String url) {
+		new Handler(Looper.getMainLooper()).post(new Runnable() {
+			@Override
+			public void run() {
+				Dialog browser = new Dialog(ContextImpl.this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+				WebView page = new WebView(browser.getContext());
+				page.internalShowLink(url);
+				browser.setContentView(page);
+				browser.show();
 			}
 		});
 	}

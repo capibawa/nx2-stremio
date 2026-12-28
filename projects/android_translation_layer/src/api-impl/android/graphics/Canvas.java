@@ -3,6 +3,7 @@ package android.graphics;
 import android.atl.GskCanvas;
 import android.atl.annotation.Export;
 import android.content.res.Resources;
+import android.text.Layout;
 import android.util.Log;
 
 public class Canvas {
@@ -168,6 +169,13 @@ public class Canvas {
 	 */
 	@Export
 	public void drawText(CharSequence text, int start, int end, float x, float y, Paint paint) {
+		if (text instanceof Layout.Lines) {
+			synchronized (bitmap) {
+				gsk_canvas.snapshot = bitmap.getSnapshot();
+				((Layout.Lines)text).draw(gsk_canvas);
+			}
+			return;
+		}
 		drawText(text.toString().substring(start, end), x, y, paint);
 		/*if (text instanceof String || text instanceof SpannedString
 		      || text instanceof SpannableString) {
@@ -456,10 +464,7 @@ public class Canvas {
 
 	public void drawRoundRect(float left, float top, float right, float bottom, float rx, float ry, Paint paint) {
 		synchronized (bitmap) {
-			if (paint.getShader() instanceof BitmapShader) {
-				BitmapShader shader = (BitmapShader)paint.getShader();
-				drawBitmap(shader.bitmap, 0, 0, paint);
-			} else if (paint.getXfermode() instanceof PorterDuffXfermode && ((PorterDuffXfermode)paint.getXfermode()).porterDuffMode == PorterDuff.Mode.CLEAR.nativeInt) {
+			if (paint.getXfermode() instanceof PorterDuffXfermode && ((PorterDuffXfermode)paint.getXfermode()).porterDuffMode == PorterDuff.Mode.CLEAR.nativeInt) {
 				int oldSaveCount = gsk_canvas.getSaveCount();
 				gsk_canvas.restoreToCount(1);
 				bitmap.eraseColor(0);
@@ -554,15 +559,19 @@ public class Canvas {
 	}
 
 	public int saveLayer(RectF bounds, Paint paint, int flags) {
-		return save();
+		return saveLayer(bounds, paint);
 	}
 
 	public int saveLayer(RectF bounds, Paint paint) {
-		return save();
+		return saveLayer(0, 0, 0, 0, paint);
 	}
 
+	/* the bounds are only a hint, so they are ignored */
 	public int saveLayer(float left, float top, float right, float bottom, Paint paint) {
-		return save();
+		synchronized (bitmap) {
+			gsk_canvas.snapshot = bitmap.getSnapshot();
+			return gsk_canvas.saveLayer(left, top, right, bottom, paint);
+		}
 	}
 
 	public void drawOval(RectF oval, Paint paint) {
@@ -658,5 +667,53 @@ public class Canvas {
 
 	public boolean quickReject(float left, float top, float right, float bottom, EdgeType edgeType) {
 		return false;
+	}
+
+	public int saveLayer(float left, float top, float right, float bottom, Paint paint, int flags) {
+		return saveLayer(left, top, right, bottom, paint);
+	}
+
+	public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha) {
+		Paint paint = new Paint();
+		paint.setAlpha(alpha);
+		return saveLayer(left, top, right, bottom, paint);
+	}
+
+	public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha, int flags) {
+		return saveLayerAlpha(left, top, right, bottom, alpha);
+	}
+
+	public int saveLayerAlpha(RectF bounds, int alpha) {
+		return saveLayerAlpha(bounds.left, bounds.top, bounds.right, bounds.bottom, alpha);
+	}
+
+	public int saveLayerAlpha(RectF bounds, int alpha, int flags) {
+		return saveLayerAlpha(bounds, alpha);
+	}
+
+	public void drawRGB(int r, int g, int b) {
+		drawColor(Color.rgb(r, g, b));
+	}
+
+	public void skew(float sx, float sy) {
+		Matrix matrix = new Matrix();
+		matrix.setSkew(sx, sy);
+		concat(matrix);
+	}
+
+	public void drawTextRun(CharSequence text, int start, int end, int contextStart, int contextEnd, float x, float y, boolean isRtl, Paint paint) {
+		drawText(text, start, end, x, y, paint);
+	}
+
+	public void drawTextRun(char[] text, int index, int count, int contextIndex, int contextCount, float x, float y, boolean isRtl, Paint paint) {
+		drawText(new String(text, index, count), x, y, paint);
+	}
+
+	public int getMaximumBitmapWidth() {
+		return 16384;
+	}
+
+	public int getMaximumBitmapHeight() {
+		return 16384;
 	}
 }

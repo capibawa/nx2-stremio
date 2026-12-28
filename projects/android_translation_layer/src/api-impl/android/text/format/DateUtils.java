@@ -22,20 +22,12 @@ public class DateUtils {
 	}
 
 	public static String formatElapsedTime(long elapsedSeconds) {
-		final long days = elapsedSeconds / (24 * 60 * 60L);
-		final long hours = elapsedSeconds / (60 * 60L) % 24L;
-		final long minutes = elapsedSeconds / (60L) % 60L;
-		final long seconds = elapsedSeconds % 60L;
-
-		if (elapsedSeconds < 0) {
-			return "0:00";
-		} else if (days > 0) {
-			return String.format("%d:%02d:%02d:%02d", days, hours, minutes, seconds);
-		} else if (hours > 0) {
+		long hours = elapsedSeconds / 3600;
+		long minutes = elapsedSeconds / 60 % 60;
+		long seconds = elapsedSeconds % 60;
+		if (hours > 0)
 			return String.format("%d:%02d:%02d", hours, minutes, seconds);
-		} else {
-			return String.format("%d:%02d", minutes, seconds);
-		}
+		return String.format("%02d:%02d", minutes, seconds);
 	}
 
 	public static String formatDateTime(Context context, long millis, int flags) {

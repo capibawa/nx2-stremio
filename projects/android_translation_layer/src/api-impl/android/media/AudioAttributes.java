@@ -1,35 +1,67 @@
 package android.media;
 
-public class AudioAttributes {
+public final class AudioAttributes {
+	public static final int CONTENT_TYPE_UNKNOWN = 0;
+	public static final int CONTENT_TYPE_SPEECH = 1;
+	public static final int CONTENT_TYPE_MUSIC = 2;
+	public static final int CONTENT_TYPE_MOVIE = 3;
+	public static final int CONTENT_TYPE_SONIFICATION = 4;
 
+	public static final int USAGE_UNKNOWN = 0;
 	public static final int USAGE_MEDIA = 1;
 
-	int streamType;
+	private int contentType;
+	private int usage;
+	private int flags;
 
-	public int getFlags() { return 0; }
+	public int getContentType() {
+		return contentType;
+	}
 
-	public int getUsage() { return 0; }
+	public int getUsage() {
+		return usage;
+	}
+
+	public int getFlags() {
+		return flags;
+	}
+
+	public int getVolumeControlStream() {
+		return AudioManager.STREAM_MUSIC;
+	}
 
 	public static class Builder {
+		private final AudioAttributes attributes = new AudioAttributes();
 
-		public Builder setContentType(int content_type) {
+		public Builder() {}
+
+		public Builder(AudioAttributes other) {
+			attributes.contentType = other.contentType;
+			attributes.usage = other.usage;
+			attributes.flags = other.flags;
+		}
+
+		public Builder setContentType(int contentType) {
+			attributes.contentType = contentType;
 			return this;
 		}
 
 		public Builder setUsage(int usage) {
+			attributes.usage = usage;
 			return this;
 		}
 
 		public Builder setFlags(int flags) {
+			attributes.flags |= flags;
 			return this;
 		}
 
-		public Builder setLegacyStreamType(int legacy_stream_type) {
+		public Builder setLegacyStreamType(int streamType) {
 			return this;
 		}
 
 		public AudioAttributes build() {
-			return new AudioAttributes();
+			return attributes;
 		}
 	}
 }

@@ -1,5 +1,4 @@
 #include <gtk/gtk.h>
-#include <libportal/portal.h>
 
 #include <jni.h>
 #include <string.h>
@@ -18,7 +17,7 @@ static jobject activity_current = NULL;
 static GtkWidget *get_decor_view(JNIEnv *env, jobject activity)
 {
 	jobject window_jobj = _GET_OBJ_FIELD(activity, "window", "Landroid/view/Window;");
-	jobject decor_view_jobj = _GET_OBJ_FIELD(window_jobj, "decorView", "Landroid/view/ViewGroup;");
+	jobject decor_view_jobj = _GET_OBJ_FIELD(window_jobj, "decorView", "Landroid/view/Window$DecorView;");
 	GtkWidget *decor_view = GTK_WIDGET(_PTR(_GET_LONG_FIELD(decor_view_jobj, "widget")));
 	return gtk_widget_get_parent(decor_view);
 }
@@ -33,7 +32,8 @@ static void activity_close(JNIEnv *env, jobject activity)
 
 	GtkWidget *decor_view = get_decor_view(env, activity);
 	GtkStack *stack = GTK_STACK(gtk_window_get_child(window));
-	gtk_stack_remove(stack, decor_view);
+	if (gtk_widget_get_parent(decor_view) == GTK_WIDGET(stack))
+		gtk_stack_remove(stack, decor_view);
 
 	J__Activity__dispatchActivityPreDestroyed(env, activity);
 	if ((*env)->ExceptionCheck(env))
@@ -83,10 +83,6 @@ static void activity_focus(JNIEnv *env, jobject activity)
 	if (_GET_BOOL_FIELD(activity, "finishing"))
 		return;
 
-	GtkWidget *decor_view = get_decor_view(env, activity);
-	GtkStack *stack = GTK_STACK(gtk_window_get_child(window));
-	gtk_stack_set_visible_child(stack, decor_view);
-
 	J__Activity__onResume(env, activity);
 	if ((*env)->ExceptionCheck(env))
 		(*env)->ExceptionDescribe(env);
@@ -101,6 +97,14 @@ static void activity_focus(JNIEnv *env, jobject activity)
 		(*env)->ExceptionDescribe(env);
 	if (_GET_BOOL_FIELD(activity, "finishing"))
 		return;
+
+	/* As on Android, views are attached to the window once the activity has
+	 * resumed, so that what they look up in each other's tags is there. */
+	GtkWidget *decor_view = get_decor_view(env, activity);
+	GtkStack *stack = GTK_STACK(gtk_window_get_child(window));
+	if (gtk_widget_get_parent(decor_view) != GTK_WIDGET(stack))
+		gtk_stack_add_child(stack, decor_view);
+	gtk_stack_set_visible_child(stack, decor_view);
 
 	J__Activity__onWindowFocusChanged(env, activity, true);
 	if ((*env)->ExceptionCheck(env))
@@ -215,10 +219,6 @@ void activity_start(JNIEnv *env, jobject activity_object)
 
 	activity_backlog = g_list_prepend(activity_backlog, _REF(activity_object));
 
-	GtkWidget *decor_view = get_decor_view(env, activity_object);
-	GtkStack *stack = GTK_STACK(gtk_window_get_child(window));
-	gtk_stack_add_child(stack, decor_view);
-
 	activity_update_current(env);
 }
 
@@ -278,18 +278,6 @@ JNIEXPORT jboolean JNICALL Java_android_app_Activity_nativeResumeActivity(JNIEnv
 	g_list_free(activities_to_close);
 
 	return found;
-}
-
-JNIEXPORT void JNICALL Java_android_app_Activity_nativeOpenURI(JNIEnv *env, jclass class, jstring uriString)
-{
-	static XdpPortal *portal = NULL;
-	if (!portal) {
-		portal = xdp_portal_new();
-	}
-
-	const char *uri = (*env)->GetStringUTFChars(env, uriString, NULL);
-	xdp_portal_open_uri(portal, NULL, uri, XDP_OPEN_URI_FLAG_NONE, NULL, NULL, NULL);
-	(*env)->ReleaseStringUTFChars(env, uriString, uri);
 }
 
 extern GtkWindow *window; // TODO: get this in a better way

@@ -71,6 +71,8 @@ public class PopupWindow {
 
 	public void setFocusable(boolean focusable) {
 		this.focusable = focusable;
+		if (focusable && contentView != null)
+			contentView.setWindowRoot();
 		setTouchModal(focusable || touchModal);
 	}
 
@@ -83,6 +85,8 @@ public class PopupWindow {
 		if (contentView != null) {
 			contentView.setBackground(getBackground());
 			contentView.native_registerTouchEventPropagation(contentView.widget);
+			if (focusable)
+				contentView.setWindowRoot();
 		}
 		native_setContentView(popover, view == null ? 0 : view.widget);
 	}

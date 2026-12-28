@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2015 The Android Open Source Project
  *
@@ -301,14 +302,14 @@ public abstract class DrawableWrapper extends Drawable implements Drawable.Callb
 		}
 	}
 
-	/*@Override
+	@Override
 	public ColorFilter getColorFilter() {
 		final Drawable drawable = getDrawable();
 		if (drawable != null) {
 			return drawable.getColorFilter();
 		}
 		return super.getColorFilter();
-	}*/
+	}
 
 	@Override
 	public void setTintList(@Nullable ColorStateList tint) {
@@ -363,10 +364,10 @@ public abstract class DrawableWrapper extends Drawable implements Drawable.Callb
 		}
 	}
 
-	/*@Override
+	@Override
 	protected boolean onLevelChange(int level) {
 		return mDrawable != null && mDrawable.setLevel(level);
-	}*/
+	}
 
 	@Override
 	protected void onBoundsChange(@NonNull Rect bounds) {
@@ -385,16 +386,16 @@ public abstract class DrawableWrapper extends Drawable implements Drawable.Callb
 		return mDrawable != null ? mDrawable.getIntrinsicHeight() : -1;
 	}
 
-	/*@Override
+	@Override
 	public void getOutline(@NonNull Outline outline) {
 		if (mDrawable != null) {
 			mDrawable.getOutline(outline);
 		} else {
 			super.getOutline(outline);
 		}
-	}*/
+	}
 
-	/*@Override
+	@Override
 	@Nullable
 	public ConstantState getConstantState() {
 		if (mState != null && mState.canConstantState()) {
@@ -402,7 +403,7 @@ public abstract class DrawableWrapper extends Drawable implements Drawable.Callb
 			return mState;
 		}
 		return null;
-	}*/
+	}
 
 	@Override
 	@NonNull

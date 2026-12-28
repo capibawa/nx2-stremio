@@ -102,8 +102,10 @@ EGLDisplay bionic_eglGetDisplay(EGLNativeDisplayType native_display)
 	GdkDisplay *display = gtk_root_get_display(GTK_ROOT(window));
 
 	if (GDK_IS_WAYLAND_DISPLAY(display)) {
-		struct wl_display *wl_display = gdk_wayland_display_get_wl_display(display);
-		return eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, wl_display, NULL);
+		/* gx has one surface and draws the whole screen on it itself. Told so here,
+		 * VLC falls back to pictures (ANativeWindow_lock). */
+		fprintf(stderr, "eglGetDisplay: apps cannot draw with GL here\n");
+		return EGL_NO_DISPLAY;
 	} else if (GDK_IS_X11_DISPLAY(display)) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"

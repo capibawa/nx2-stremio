@@ -13,11 +13,17 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.ResultReceiver;
+import android.view.KeyEvent;
 import java.util.List;
 
 public class MediaSession {
 
+	/** the one whose player gets the media keys */
+	private static MediaSession active;
+
 	private List<QueueItem> queue;
+	private Callback callback;
+	private PlaybackState state;
 
 	public static final class Token {}
 
@@ -40,18 +46,30 @@ public class MediaSession {
 	public void setFlags(int flags) {}
 
 	public void setCallback(Callback callback, Handler handler) {
-		nativeSetCallback(callback);
+		setCallback(callback);
 	}
 
 	public void setCallback(Callback callback) {
+		this.callback = callback;
 		nativeSetCallback(callback);
 	}
 
 	public void setMediaButtonReceiver(PendingIntent pendingIntent) {}
 
-	public void setActive(boolean active) {}
+	public void setActive(boolean active) {
+		if (active)
+			MediaSession.active = this;
+		else if (isActive())
+			MediaSession.active = null;
+	}
+
+	/** hidden in Android, but androidx asks for it at every media key */
+	public String getCallingPackage() {
+		return null;
+	}
 
 	public void setPlaybackState(PlaybackState state) {
+		this.state = state;
 		String title = null;
 		String subTitle = null;
 		String artUrl = null;
@@ -73,7 +91,11 @@ public class MediaSession {
 		this.queue = queue;
 	}
 
-	public void release() {}
+	public void release() {
+		if (isActive())
+			setCallback(null); // it holds the player and the film's picture
+		setActive(false);
+	}
 
 	public void setPlaybackToLocal(AudioAttributes audioAttributes) {}
 
@@ -82,6 +104,23 @@ public class MediaSession {
 	public void setSessionActivity(PendingIntent pendingIntent) {}
 
 	public boolean isActive() {
+		return active == this;
+	}
+
+	/** What Android does with a media key that no view has taken. */
+	public static boolean dispatchMediaKey(KeyEvent event) {
+		if (event.getKeyCode() != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || active == null || active.callback == null || active.state == null)
+			return false;
+		if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+			boolean playing = active.state.state == PlaybackState.STATE_PLAYING;
+			long wanted = PlaybackState.ACTION_PLAY_PAUSE | (playing ? PlaybackState.ACTION_PAUSE : PlaybackState.ACTION_PLAY);
+			if ((active.state.actions & wanted) != 0) {
+				if (playing)
+					active.callback.onPause();
+				else
+					active.callback.onPlay();
+			}
+		}
 		return true;
 	}
 

@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2006 The Android Open Source Project
  *
@@ -214,6 +215,15 @@ public class Process {
 	 * {@link java.lang.Thread} class.
 	 */
 	public static final int THREAD_PRIORITY_URGENT_DISPLAY = -8;
+
+	/**
+	 * Standard priority of video threads.  Applications can not normally
+	 * change to this priority.
+	 * Use with {@link #setThreadPriority(int)} and
+	 * {@link #setThreadPriority(int, int)}, <b>not</b> with the normal
+	 * {@link java.lang.Thread} class.
+	 */
+	public static final int THREAD_PRIORITY_VIDEO = -10;
 
 	/**
 	 * Standard priority of audio threads.  Applications can not normally
@@ -506,10 +516,8 @@ public class Process {
 	 * not have permission to modify the given thread, or to use the given
 	 * priority.
 	 */
-	public static final /*native*/ void setThreadPriority(int tid, int priority)
-	    throws IllegalArgumentException, SecurityException {
-		// TODO - this is clearly not critical
-	}
+	public static final native void setThreadPriority(int tid, int priority)
+	    throws IllegalArgumentException, SecurityException;
 
 	/**
 	 * Call with 'false' to cause future calls to {@link #setThreadPriority(int)} to
@@ -581,8 +589,10 @@ public class Process {
 	 *
 	 * @see #setThreadPriority(int, int)
 	 */
-	public static final /*native*/ void setThreadPriority(int priority)
-	    throws IllegalArgumentException, SecurityException {}
+	public static final void setThreadPriority(int priority)
+	    throws IllegalArgumentException, SecurityException {
+		setThreadPriority(0, priority);
+	}
 
 	/**
 	 * Return the current priority of a thread, based on Linux priorities.

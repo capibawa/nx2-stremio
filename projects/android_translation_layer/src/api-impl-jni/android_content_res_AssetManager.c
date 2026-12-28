@@ -39,11 +39,21 @@ void _AssetManager_unlock(struct AssetManager **asset_manager)
 	AssetManager_lock(asset_manager); \
 	__attribute__((__cleanup__(_AssetManager_unlock))) struct AssetManager *_RESERVED_am = asset_manager;
 
+/* Looks for the field only once: each value of each view's style comes through here. */
+static struct AssetManager *native_manager(JNIEnv *env, jobject this)
+{
+	static jfieldID field;
+
+	if (!field)
+		field = _FIELD_ID(_CLASS(this), "mObject", "J");
+	return _PTR((*env)->GetLongField(env, this, field));
+}
+
 JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_openAsset(JNIEnv *env, jobject this, jstring _file_name, jint mode)
 {
 	const char *file_name = _CSTRING(_file_name);
 
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	struct Asset *asset = AssetManager_openNonAsset(asset_manager, file_name, mode);
 	android_log_printf(ANDROID_LOG_VERBOSE, "[" __FILE__ "]", "AssetManager_openAsset(%p, %s, %d) returns %p\n", asset_manager, file_name, mode, asset);
@@ -59,7 +69,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_openAssetFd(JNIEnv 
 
 	const char *file_name = _CSTRING(_file_name);
 
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	struct Asset *asset = AssetManager_openNonAsset(asset_manager, file_name, mode);
 	android_log_printf(ANDROID_LOG_VERBOSE, "[" __FILE__ "]", "AssetManager_openAssetFd(%p, %s, %d, ...)\n", asset_manager, file_name, mode);
@@ -79,7 +89,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_openAssetFd(JNIEnv 
 
 JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_getAssetLength(JNIEnv *env, jobject this, jlong _asset)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	struct Asset *asset = _PTR(_asset);
@@ -95,7 +105,7 @@ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_getAssetRemainingL
 JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_readAsset(JNIEnv *env, jobject this, jlong _asset, jbyteArray b, jlong offset, jlong length)
 {
 	int ret;
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	struct Asset *asset = _PTR(_asset);
@@ -110,7 +120,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_readAssetChar(JNIEn
 {
 	int ret;
 	uint8_t byte;
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	struct Asset *asset = _PTR(_asset);
@@ -120,7 +130,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_readAssetChar(JNIEn
 
 JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_seekAsset(JNIEnv *env, jobject this, jlong _asset, jlong offset, jint whence)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	struct Asset *asset = _PTR(_asset);
@@ -129,7 +139,7 @@ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_seekAsset(JNIEnv *
 
 JNIEXPORT void JNICALL Java_android_content_res_AssetManager_destroyAsset(JNIEnv *env, jobject this, jlong _asset)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	struct Asset *asset = _PTR(_asset);
@@ -149,7 +159,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_init(JNIEnv *env, j
 
 JNIEXPORT void JNICALL Java_android_content_res_AssetManager_native_1setApkAssets(JNIEnv *env, jobject this, jobjectArray paths, int num_assets)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	const struct ApkAssets *apk_assets[num_assets];
 	int actual_count = 0;
@@ -175,7 +185,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_native_1setApkAsset
 
 JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadResourceValue(JNIEnv *env, jobject this, jint ident, jshort density, jobject outValue, jboolean resolve)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	uint32_t resId = ident;
 	struct Res_value value;
@@ -208,7 +218,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadResourceValue(J
 
 JNIEXPORT jobjectArray JNICALL Java_android_content_res_AssetManager_getArrayStringResource(JNIEnv *env, jobject this, jint ident)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	const struct ResolvedBag *bag = AssetManager_getBag(asset_manager, ident);
 	jobjectArray array = (*env)->NewObjectArray(env, bag->entry_count, _CACHED_CLASS(String), NULL);
@@ -241,7 +251,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getResourceIdentifi
 	const char *package = "";
 	uint32_t ret;
 
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	if (name_jstr)
 		name = (*env)->GetStringUTFChars(env, name_jstr, NULL);
@@ -262,7 +272,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getResourceIdentifi
 
 JNIEXPORT jobject JNICALL Java_android_content_res_AssetManager_getPooledString(JNIEnv *env, jobject this, jint cookie, jint index)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	const struct ResStringPool *string_pool = AssetManager_getStringPoolForCookie(asset_manager, NATIVE_COOKIE(cookie));
 	size_t len;
@@ -272,7 +282,7 @@ JNIEXPORT jobject JNICALL Java_android_content_res_AssetManager_getPooledString(
 
 JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_newTheme(JNIEnv *env, jobject this)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	struct Theme *theme = AssetManager_newTheme(asset_manager);
 	return _INTPTR(theme);
@@ -280,7 +290,7 @@ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_newTheme(JNIEnv *e
 
 JNIEXPORT void JNICALL Java_android_content_res_AssetManager_deleteTheme(JNIEnv *env, jobject this, jlong theme_ptr)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	Theme_delete(_PTR(theme_ptr));
@@ -288,7 +298,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_deleteTheme(JNIEnv 
 
 JNIEXPORT void JNICALL Java_android_content_res_AssetManager_applyThemeStyle(JNIEnv *env, jobject this, jlong theme_ptr, jint styleRes, jboolean force)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	Theme_applyStyle(_PTR(theme_ptr), styleRes, force);
@@ -296,7 +306,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_applyThemeStyle(JNI
 
 JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadThemeAttributeValue(JNIEnv *env, jobject this, jlong theme_ptr, jint ident, jobject outValue, jboolean resolve)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	struct Theme *theme = _PTR(theme_ptr);
 	struct Res_value value;
@@ -333,7 +343,7 @@ JNIEXPORT jboolean JNICALL Java_android_content_res_AssetManager_resolveAttrs(JN
                                                                               jintArray java_attrs, jintArray out_java_values,
                                                                               jintArray out_java_indices)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	struct Theme *theme = _PTR(theme_ptr);
@@ -405,7 +415,7 @@ JNIEXPORT jboolean JNICALL Java_android_content_res_AssetManager_retrieveAttribu
                                                                                     jintArray java_attrs, jint attrs_len,
                                                                                     jlong out_values, jlong out_indices)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	struct ResXMLParser *parser = (struct ResXMLParser *)_PTR(parser_ptr);
 
@@ -424,7 +434,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_applyStyle(JNIEnv *
                                                                         jintArray java_attrs, jint attrs_len,
                                                                         jlong out_values, jlong out_indices)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	struct Theme *theme = _PTR(theme_ptr);
@@ -439,7 +449,7 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_applyStyle(JNIEnv *
 
 JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getArraySize(JNIEnv *env, jobject this, jint ident)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	const struct ResolvedBag *bag = AssetManager_getBag(asset_manager, ident);
 	return bag->entry_count;
@@ -447,7 +457,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_getArraySize(JNIEnv
 
 JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_retrieveArray(JNIEnv *env, jobject this, jint ident, jintArray outArray)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	jint *array = (*env)->GetIntArrayElements(env, outArray, NULL);
@@ -473,7 +483,7 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_retrieveArray(JNIEn
 
 JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceName(JNIEnv *env, jobject this, jint ident)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	struct resource_name res_name;
 	bool ret = AssetManager_getResourceName(asset_manager, ident, &res_name);
@@ -497,7 +507,7 @@ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceName(
 
 JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourcePackageName(JNIEnv *env, jobject this, jint ident)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	struct resource_name res_name;
 	bool ret = AssetManager_getResourceName(asset_manager, ident, &res_name);
@@ -506,7 +516,7 @@ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourcePacka
 
 JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceTypeName(JNIEnv *env, jobject this, jint ident)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	struct resource_name res_name;
 	bool ret = AssetManager_getResourceName(asset_manager, ident, &res_name);
@@ -523,7 +533,7 @@ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceTypeN
 
 JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceEntryName(JNIEnv *env, jobject this, jint ident)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	struct resource_name res_name;
 	bool ret = AssetManager_getResourceName(asset_manager, ident, &res_name);
@@ -540,7 +550,7 @@ JNIEXPORT jstring JNICALL Java_android_content_res_AssetManager_getResourceEntry
 
 JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadResourceBagValue(JNIEnv *env, jobject this, jint ident, jint bagEntryId, jobject outValue, jboolean resolve)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	ApkAssetsCookie cookie = -1;
 
@@ -579,11 +589,14 @@ JNIEXPORT jint JNICALL Java_android_content_res_AssetManager_loadResourceBagValu
 
 JNIEXPORT void JNICALL Java_android_content_res_AssetManager_copyTheme(JNIEnv *env, jobject this, jlong dest, jlong src)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	Theme_setTo(_PTR(dest), _PTR(src));
 }
+
+/* androidfw's C interface has no call for it */
+void _ZN7android15ResTable_config14setBcp47LocaleEPKc(struct ResTable_config *config, const char *language_tag);
 
 JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setConfiguration(
     JNIEnv *env, jobject this, jint mcc, jint mnc, jstring locale,
@@ -592,9 +605,9 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setConfiguration(
     jint smallestScreenWidthDp, jint screenWidthDp, jint screenHeightDp,
     jint screenLayout, jint uiMode, jint majorVersion)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
-	const struct ResTable_config config = {
+	struct ResTable_config config = {
 		.mcc = mcc,
 		.mnc = mnc,
 		.orientation = orientation,
@@ -611,6 +624,11 @@ JNIEXPORT void JNICALL Java_android_content_res_AssetManager_setConfiguration(
 		.uiMode = uiMode,
 		.sdkVersion = majorVersion
 	};
+	if (locale) {
+		const char *language_tag = _CSTRING(locale);
+		_ZN7android15ResTable_config14setBcp47LocaleEPKc(&config, language_tag);
+		(*env)->ReleaseStringUTFChars(env, locale, language_tag);
+	}
 	AssetManager_setConfiguration(asset_manager, &config);
 }
 
@@ -622,7 +640,7 @@ JNIEXPORT jobjectArray JNICALL Java_android_content_res_AssetManager_list(JNIEnv
 	if (!path_jstr)
 		return NULL;
 
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 
 	struct AssetDir *asset_dir = AssetManager_openDir(asset_manager, path);
@@ -650,7 +668,7 @@ JNIEXPORT jobjectArray JNICALL Java_android_content_res_AssetManager_list(JNIEnv
 
 JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_openXmlAssetNative(JNIEnv *env, jobject this, jint cookie, jstring _file_name)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	const char *file_name = (*env)->GetStringUTFChars(env, _file_name, NULL);
 	struct Asset *asset = AssetManager_openNonAsset(asset_manager, file_name, ACCESS_BUFFER);
@@ -664,7 +682,7 @@ JNIEXPORT jlong JNICALL Java_android_content_res_AssetManager_openXmlAssetNative
 
 JNIEXPORT jobjectArray JNICALL Java_android_content_res_AssetManager_getLocales(JNIEnv *env, jobject this)
 {
-	struct AssetManager *asset_manager = _PTR(_GET_LONG_FIELD(this, "mObject"));
+	struct AssetManager *asset_manager = native_manager(env, this);
 	AM_SCOPEDLOCK(asset_manager)
 	char **locales = AssetManager_getLocales(asset_manager, false, true);
 	int i = 0;

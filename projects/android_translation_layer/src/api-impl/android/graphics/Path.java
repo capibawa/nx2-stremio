@@ -252,8 +252,7 @@ public class Path {
 	public void incReserve(int additionalPoints) {}
 
 	public boolean isConvex() {
-		Log.w("Path", "STUB: isConvex");
-		return false;
+		return false; // the caller then clips to the path itself
 	}
 
 	public void set(Path src) {

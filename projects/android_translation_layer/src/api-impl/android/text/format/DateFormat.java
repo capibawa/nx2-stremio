@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2006 The Android Open Source Project
  *
@@ -147,7 +148,9 @@ public class DateFormat {
 	 * @return true if 24 hour time format is selected, false otherwise.
 	 */
 	public static boolean is24HourFormat(Context context) {
-		return true;
+		// there is no such setting here, so the locale's way, as in AOSP
+		java.text.DateFormat natural = java.text.DateFormat.getTimeInstance(java.text.DateFormat.LONG, Locale.getDefault());
+		return !(natural instanceof SimpleDateFormat) || hasDesignator(((SimpleDateFormat)natural).toPattern(), 'H');
 	}
 
 	/**

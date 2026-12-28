@@ -131,7 +131,7 @@ public class AudioManager {
 	public void unloadSoundEffects() {}
 
 	public int generateAudioSessionId() {
-		return 0;
+		return AudioTrack.newSessionId();
 	}
 
 	public AudioDeviceInfo[] getDevices(int mode) {

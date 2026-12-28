@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2011 The Android Open Source Project
  *
@@ -909,13 +910,10 @@ public class GridLayout extends ViewGroup {
 
 	@Override
 	protected LayoutParams generateLayoutParams(ViewGroup.LayoutParams lp) {
-		/*if (sPreserveMarginParamsInLayoutParamConversion) {
-			if (lp instanceof LayoutParams) {
-				return new LayoutParams((LayoutParams)lp);
-			} else if (lp instanceof MarginLayoutParams) {
-				return new LayoutParams((MarginLayoutParams)lp);
-			}
-		}*/
+		if (lp instanceof LayoutParams)
+			return new LayoutParams((LayoutParams)lp);
+		if (lp instanceof MarginLayoutParams)
+			return new LayoutParams((MarginLayoutParams)lp);
 		return new LayoutParams(lp);
 	}
 

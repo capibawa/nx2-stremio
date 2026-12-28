@@ -3,17 +3,20 @@ package android.view;
 import android.R;
 import android.content.Context;
 import android.content.res.TypedArray;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.transition.Transition;
 import android.widget.FrameLayout;
 import android.widget.Toolbar;
+import com.android.internal.view.menu.ContextMenuBuilder;
 
 public class Window {
 	public static final int FEATURE_OPTIONS_PANEL = 0;
 	public static final int FEATURE_NO_TITLE = 1;
+	public static final int FEATURE_CONTEXT_MENU = 6;
 
 	public ViewTreeObserver view_tree_observer = null;
-	private WindowManager.LayoutParams params = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, 0, 0, 0);
+	private WindowManager.LayoutParams params = new WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, 0, 0, 0);
 
 	public static interface Callback {
 		public void onContentChanged();
@@ -29,20 +32,57 @@ public class Window {
 		public void onPanelClosed(int featureId, Menu menu);
 
 		public boolean onMenuOpened(int featureId, Menu menu);
+
+		public boolean dispatchKeyEvent(KeyEvent event);
 	}
 
 	public static interface OnFrameMetricsAvailableListener {}
 
 	public long native_window;
-	private ViewGroup decorView;
+	private DecorView decorView;
+
+	private class DecorView extends FrameLayout {
+		DecorView(Context context) {
+			super(context);
+		}
+
+		@Override
+		protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+			super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+			if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST && getMeasuredWidth() < minimum_width)
+				super.onMeasure(MeasureSpec.makeMeasureSpec(minimum_width, MeasureSpec.EXACTLY), heightMeasureSpec);
+		}
+
+		@Override
+		public boolean dispatchKeyEvent(KeyEvent event) {
+			return callback != null ? callback.dispatchKeyEvent(event) : superDispatchKeyEvent(event);
+		}
+
+		@Override
+		public boolean showContextMenuForChild(View originalView, float x, float y) {
+			return callback != null && new ContextMenuBuilder(getContext()).showPopup(originalView, x, y, callback);
+		}
+
+		boolean superDispatchKeyEvent(KeyEvent event) {
+			return super.dispatchKeyEvent(event);
+		}
+	}
+
+	/** passes a key on to the views */
+	public boolean superDispatchKeyEvent(KeyEvent event) {
+		return decorView.superDispatchKeyEvent(event);
+	}
 
 	private Window.Callback callback;
 	private Context context;
+	/** for windows as wide as what they show */
+	public int minimum_width = 0;
 
 	public Window(Context context, Window.Callback callback) {
 		this.callback = callback;
 		this.context = context;
-		decorView = new FrameLayout(context);
+		decorView = new DecorView(context);
+		decorView.setWindowRoot();
 		// DecorView grabs all touch events and propagates them in Java
 		decorView.native_registerTouchEventPropagation(decorView.widget);
 		decorView.setId(android.R.id.content);
@@ -53,9 +93,15 @@ public class Window {
 		set_jobject(native_window, this);
 	}
 
-	public void addFlags(int flags) {}
-	public void setFlags(int flags, int mask) {}
-	public void clearFlags(int flags) {}
+	public void addFlags(int flags) {
+		setFlags(flags, flags);
+	}
+	public void setFlags(int flags, int mask) {
+		params.flags = params.flags & ~mask | flags & mask;
+	}
+	public void clearFlags(int flags) {
+		setFlags(0, flags);
+	}
 
 	public final Callback getCallback() {
 		return this.callback;
@@ -107,6 +153,11 @@ public class Window {
 		if (!"com.whatsapp".equals(context.getPackageName()))
 			remove_gtk_background(native_window);
 		decorView.setBackgroundDrawable(drawable);
+		/* a dialog's background can have a margin around it */
+		Rect padding = new Rect();
+		if (drawable != null)
+			drawable.getPadding(padding);
+		decorView.setPadding(padding.left, padding.top, padding.right, padding.bottom);
 	}
 
 	public void setAttributes(WindowManager.LayoutParams params) {
@@ -180,7 +231,9 @@ public class Window {
 
 	public void setEnterTransition(Transition transition) {}
 
-	public void setGravity(int gravity) {}
+	public void setGravity(int gravity) {
+		params.gravity = gravity;
+	}
 
 	public void setDecorFitsSystemWindows(boolean fits) {}
 
@@ -200,7 +253,9 @@ public class Window {
 
 	public void setWindowAnimations(int resId) {}
 
-	public void setDimAmount(float dimAmount) {}
+	public void setDimAmount(float dimAmount) {
+		params.dimAmount = dimAmount;
+	}
 
 	private native void set_title(long native_window, String title);
 	public native void take_input_queue(long native_window, InputQueue.Callback callback, InputQueue queue);

@@ -3,30 +3,17 @@
 	border: unset;
 }
 
-/* Font styling */
-.ATL-font-bold > * {
-	font-weight: bold;
+/* Android's pop-ups bring their own edge and background */
+.ATL-popup > contents {
+	padding: 0;
+	border: none;
+	background: none;
+	box-shadow: none;
 }
 
-.ATL-font-italic > * {
-	font-style: italic;
-}
-
-/* Text styling */
-.ATL-text-uppercase > * {
-	text-transform: uppercase;
-}
-
-.ATL-text-align-left > * {
-	text-align: left;
-}
-
-.ATL-text-align-center > * {
-	text-align: center;
-}
-
-.ATL-text-align-right > * {
-	text-align: right;
+/* the shadow of a menu 8 dp above the page, see draw_shadow() for others */
+.ATL-raised > contents {
+	box-shadow: 0 17px 22px rgba(0,0,0,0.3);
 }
 
 .ATL-no-background {

@@ -1,6 +1,8 @@
 package android.graphics;
 
 import android.atl.annotation.Export;
+import android.os.Binder;
+import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.DisplayMetrics;
 import java.io.IOException;
@@ -44,6 +46,7 @@ public final class Bitmap implements Parcelable {
 	private int width;
 	private int height;
 	private int stride;
+	private int allocated;
 	private long texture;
 	private long snapshot;
 	private Config config = Config.ARGB_8888;
@@ -63,8 +66,12 @@ public final class Bitmap implements Parcelable {
 		this.config = config;
 		this.width = width;
 		this.height = height;
-		int stride = width * config.bytes_per_pixel;
-		this.stride = (stride + 3) & ~3; // 4-byte alignment
+		this.stride = strideFor(width, config);
+		this.allocated = height * stride;
+	}
+
+	private static int strideFor(int width, Config config) {
+		return (width * config.bytes_per_pixel + 3) & ~3; // 4-byte alignment
 	}
 
 	public static Bitmap createBitmap(int width, int height, Config config) {
@@ -96,7 +103,9 @@ public final class Bitmap implements Parcelable {
 	}
 
 	public static Bitmap createBitmap(int[] colors, int width, int height, Config config) {
-		return createBitmap(width, height, config);
+		Bitmap dest = createBitmap(width, height, config);
+		dest.setPixels(colors, 0, width, 0, 0, width, height);
+		return dest;
 	}
 
 	public static Bitmap createBitmap(Bitmap src) {
@@ -173,6 +182,7 @@ public final class Bitmap implements Parcelable {
 		this.width = src.width;
 		this.height = src.height;
 		this.stride = src.stride;
+		this.allocated = src.allocated;
 		this.config = src.config;
 		this.hasAlpha = src.hasAlpha;
 		this.mutable = src.mutable;
@@ -192,7 +202,7 @@ public final class Bitmap implements Parcelable {
 	}
 
 	public int getAllocationByteCount() {
-		return height * getRowBytes();
+		return allocated;
 	}
 
 	public void prepareToDraw() {
@@ -243,11 +253,11 @@ public final class Bitmap implements Parcelable {
 			System.exit(1);
 		}
 		native_copy_to_buffer(getTexture(), buffer, config.gdk_memory_format, getRowBytes());
-		buffer.position(buffer.position() + getAllocationByteCount());
+		buffer.position(buffer.position() + getByteCount());
 	}
 
 	public int getByteCount() {
-		return getAllocationByteCount();
+		return height * getRowBytes();
 	}
 
 	public boolean isMutable() {
@@ -273,7 +283,21 @@ public final class Bitmap implements Parcelable {
 		native_set_pixels(getSnapshot(), pixels, 0, 1, x, y, 1, 1);
 	}
 
-	public void reconfigure(int width, int height, Bitmap.Config config) {}
+	// What is in it afterwards is not defined: here nothing.
+	public void reconfigure(int width, int height, Bitmap.Config config) {
+		if (recycled || !mutable)
+			throw new IllegalStateException("only mutable bitmaps in use may be reconfigured");
+		if (height * width * config.bytes_per_pixel > allocated)
+			throw new IllegalArgumentException("Bitmap not large enough to support new configuration");
+		native_recycle(texture, snapshot);
+		texture = 0;
+		snapshot = 0;
+		this.width = width;
+		this.height = height;
+		this.stride = strideFor(width, config);
+		this.config = config;
+		notifyPixelsChanged();
+	}
 
 	public void setPremultiplied(boolean premultiplied) {}
 
@@ -284,6 +308,37 @@ public final class Bitmap implements Parcelable {
 	public int getDensity() {
 		return DisplayMetrics.DENSITY_DEFAULT;
 	}
+
+	/* A parcel never leaves the process here: it carries the picture itself, not its pixels. */
+	private static class InParcel extends Binder {
+		final Bitmap bitmap;
+
+		InParcel(Bitmap bitmap) {
+			this.bitmap = bitmap;
+		}
+	}
+
+	@Override
+	public int describeContents() {
+		return 0;
+	}
+
+	@Override
+	public void writeToParcel(Parcel out, int flags) {
+		out.writeStrongBinder(new InParcel(createBitmap(this)));
+	}
+
+	public static final Parcelable.Creator<Bitmap> CREATOR = new Parcelable.Creator<Bitmap>() {
+		@Override
+		public Bitmap createFromParcel(Parcel in) {
+			return createBitmap(((InParcel)in.readStrongBinder()).bitmap);
+		}
+
+		@Override
+		public Bitmap[] newArray(int size) {
+			return new Bitmap[size];
+		}
+	};
 
 	@SuppressWarnings("deprecation")
 	@Override

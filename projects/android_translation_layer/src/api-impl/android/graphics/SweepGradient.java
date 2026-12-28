@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2007 The Android Open Source Project
  *
@@ -62,7 +63,7 @@ public class SweepGradient extends Shader {
 		mCy = cy;
 		mColors = colors;
 		mPositions = positions;
-		init(nativeCreate1(cx, cy, colors, positions));
+		init(native_create_gradient(SWEEP, new float[] {cx, cy}, colors, positions, TileMode.CLAMP.ordinal()));
 	}
 
 	/**
@@ -79,7 +80,7 @@ public class SweepGradient extends Shader {
 		mCy = cy;
 		mColor0 = color0;
 		mColor1 = color1;
-		init(nativeCreate2(cx, cy, color0, color1));
+		init(native_create_gradient(SWEEP, new float[] {cx, cy}, new int[] {color0, color1}, null, TileMode.CLAMP.ordinal()));
 	}
 
 	/**
@@ -103,7 +104,4 @@ public class SweepGradient extends Shader {
 		copyLocalMatrix(copy);
 		return copy;
 	}
-
-	private static native long nativeCreate1(float x, float y, int colors[], float positions[]);
-	private static native long nativeCreate2(float x, float y, int color0, int color1);
 }

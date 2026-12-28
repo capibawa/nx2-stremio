@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2006 The Android Open Source Project
  *
@@ -54,6 +55,7 @@ import android.util.Printer;
  */
 public final class Looper {
 	private static final String TAG = "Looper";
+	private static final long SLOW_MESSAGE_MILLIS = 32; // two pictures
 
 	// sThreadLocal.get() will return null unless you've called prepare().
 	static final ThreadLocal<Looper> sThreadLocal = new ThreadLocal<Looper>();
@@ -140,7 +142,11 @@ public final class Looper {
 				logging.println(">>>>> Dispatching to " + msg.target + " " + msg.callback + ": " + msg.what);
 			}
 
+			final long start = SystemClock.uptimeMillis();
 			msg.target.dispatchMessage(msg);
+			final long took = SystemClock.uptimeMillis() - start;
+			if (took >= SLOW_MESSAGE_MILLIS && me == sMainLooper)
+				Log.w(TAG, "slow: " + took + " ms in " + (msg.callback != null ? msg.callback.getClass() : msg.target.getClass() + " " + msg.what));
 
 			if (logging != null) {
 				logging.println("<<<<< Finished to " + msg.target + " " + msg.callback);

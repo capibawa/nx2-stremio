@@ -10,18 +10,24 @@
 
 extern GtkWindow *window;
 
-JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1addView(JNIEnv *env, jclass clazz, jlong widget_ptr, jint type, jint x, jint y, jint width, jint height)
+JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1addView(JNIEnv *env, jclass clazz, jlong widget_ptr, jint type, jint x, jint y, jint width, jint height, jboolean raised)
 {
 	GtkWidget *widget = _PTR(widget_ptr);
 	if (type < FIRST_SUB_WINDOW || type > LAST_SUB_WINDOW) {
 		// TODO: handle toplevel windows properly
 		printf("WARNING: non subwindow types not implemented properly in WindowManagerImpl\n");
 	}
-	GtkPopover *popover = GTK_POPOVER(g_object_ref(gtk_popover_new()));
+	GtkPopover *popover = GTK_POPOVER(g_object_ref_sink(gtk_popover_new()));
 	gtk_popover_set_child(popover, gtk_widget_get_parent(widget));
 	printf("::: x=%d, y=%d, width=%d, height=%d\n", x, y, width, height);
 	gtk_popover_set_autohide(popover, FALSE);
-	gtk_popover_set_pointing_to(popover, &(GdkRectangle){.x = x, .y = y});
+	gtk_popover_set_has_arrow(popover, FALSE);
+	gtk_widget_add_css_class(GTK_WIDGET(popover), "ATL-popup");
+	if (raised)
+		gtk_widget_add_css_class(GTK_WIDGET(popover), "ATL-raised");
+	/* x and y are where its corner goes, which GTK puts below a place that it takes to be a dot high */
+	gtk_widget_set_halign(GTK_WIDGET(popover), GTK_ALIGN_START);
+	gtk_popover_set_pointing_to(popover, &(GdkRectangle){.x = x, .y = y - 1});
 	GtkStack *stack = GTK_STACK(gtk_window_get_child(window));
 	GtkWidget *decor_view = gtk_stack_get_visible_child(stack);
 	gtk_widget_insert_before(GTK_WIDGET(popover), decor_view, NULL);
@@ -34,7 +40,7 @@ JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1updateViewLay
 {
 	GtkPopover *popover = GTK_POPOVER(gtk_widget_get_parent(gtk_widget_get_parent(gtk_widget_get_parent(GTK_WIDGET(_PTR(widget_ptr))))));
 	printf("updateViewLayout::: x=%d, y=%d, width=%d, height=%d\n", x, y, width, height);
-	gtk_popover_set_pointing_to(popover, &(GdkRectangle){.x = x, .y = y});
+	gtk_popover_set_pointing_to(popover, &(GdkRectangle){.x = x, .y = y - 1});
 }
 
 JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1removeView(JNIEnv *env, jclass clazz, jlong widget_ptr)

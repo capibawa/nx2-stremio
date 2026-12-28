@@ -3,6 +3,7 @@ package android.app;
 import android.app.ActionBar;
 import android.atl.ATLLoadedApp;
 import android.atl.annotation.Export;
+import android.content.ComponentCallbacks2;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -18,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.AttributeSet;
 import android.util.Slog;
+import android.view.ContextMenu;
 import android.view.ContextThemeWrapper;
 import android.view.Display;
 import android.view.KeyEvent;
@@ -39,7 +41,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public class Activity extends ContextThemeWrapper implements Window.Callback, LayoutInflater.Factory2 {
+public class Activity extends ContextThemeWrapper implements Window.Callback, KeyEvent.Callback, LayoutInflater.Factory2, ComponentCallbacks2, View.OnCreateContextMenuListener {
 	private final static String TAG = "Activity";
 
 	public static final int RESULT_CANCELED = 0;
@@ -181,6 +183,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 		return;
 	}
 
+	private static Activity inFront;
+
+	/** the resumed activity, or null */
+	public static Activity internalGetInFront() {
+		return inFront;
+	}
+
 	@Export
 	protected void onResume() {
 		Slog.i(TAG, "- onResume - yay!");
@@ -190,6 +199,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 		}
 
 		paused = false;
+		inFront = this;
 		return;
 	}
 
@@ -208,6 +218,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 		}
 
 		paused = true;
+		if (inFront == this)
+			inFront = null;
 		return;
 	}
 
@@ -246,6 +258,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 
 	public void onConfigurationChanged(Configuration newConfig) {
 	}
+
+	public void onTrimMemory(int level) {}
 
 	public void onLowMemory() {
 	}
@@ -473,7 +487,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 		if (featureId == Window.FEATURE_OPTIONS_PANEL) {
 			return onOptionsItemSelected(item);
 		}
-		return false;
+		return featureId == Window.FEATURE_CONTEXT_MENU && onContextItemSelected(item);
 	}
 
 	public boolean onOptionsItemSelected(MenuItem item) {
@@ -483,9 +497,20 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 	public void onOptionsMenuClosed(Menu menu) {}
 
 	@Override
+	public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo) {}
+
+	public boolean onContextItemSelected(MenuItem item) {
+		return false;
+	}
+
+	public void onContextMenuClosed(Menu menu) {}
+
+	@Override
 	public void onPanelClosed(int featureId, Menu menu) {
 		if (featureId == Window.FEATURE_OPTIONS_PANEL) {
 			onOptionsMenuClosed(menu);
+		} else if (featureId == Window.FEATURE_CONTEXT_MENU) {
+			onContextMenuClosed(menu);
 		}
 	}
 
@@ -504,7 +529,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 	@Export
 	public void onBackPressed() {
 		System.out.println("onBackPressed() called");
-		finish();
+		// Since Android 12 Back leaves the first activity as it is and shows the home screen; there is none here.
+		if (!isTaskRoot())
+			finish();
 	}
 
 	public void setIntent(Intent newIntent) {
@@ -589,13 +616,17 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 	private native void nativeFinish(long native_window);
 	public static native void nativeStartActivity(Activity activity);
 	public static native boolean nativeResumeActivity(Class<? extends Activity> activityClass, Intent intent);
-	public static native void nativeOpenURI(String uri);
 	public native void nativeFileChooser(int action, String type, String title, int requestCode);
 	public void reportFullyDrawn() {}
 	public void setVisible(boolean visible) {}
 	public Uri getReferrer() { return null; }
 	public void setDefaultKeyMode(int flag) {}
-	public void registerForContextMenu(View view) {}
+	public void registerForContextMenu(View view) {
+		view.setOnCreateContextMenuListener(this);
+	}
+	public void unregisterForContextMenu(View view) {
+		view.setOnCreateContextMenuListener(null);
+	}
 	public native boolean isInMultiWindowMode();
 
 	// we never put an activity into picture-in-picture, so this is always false
@@ -660,6 +691,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 		return view;
 	}
 
+	@Override
+	public View onCreateView(String name, Context context, AttributeSet attrs) {
+		return null;
+	}
+
 	public View onCreateView(View parent, String name, Context context, AttributeSet attrs) {
 		return null;
 	}
@@ -702,7 +738,32 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
 		finish();
 	}
 
+	public void onUserInteraction() {
+	}
+
+	@Override
 	public boolean dispatchKeyEvent(KeyEvent event) {
+		onUserInteraction();
+		return window.superDispatchKeyEvent(event) || event.dispatch(this, window.getDecorView().getKeyDispatcherState(), this);
+	}
+
+	@Override
+	public boolean onKeyDown(int keyCode, KeyEvent event) {
+		return false;
+	}
+
+	@Override
+	public boolean onKeyUp(int keyCode, KeyEvent event) {
+		return false;
+	}
+
+	@Override
+	public boolean onKeyLongPress(int keyCode, KeyEvent event) {
+		return false;
+	}
+
+	@Override
+	public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
 		return false;
 	}
 

@@ -12,6 +12,12 @@ JNIEXPORT jboolean JNICALL Java_android_os_Process_is64Bit(JNIEnv *env, jclass t
 #endif
 }
 
+/* A desktop refuses what is above 0, which leaves the thread as it was. */
+JNIEXPORT void JNICALL Java_android_os_Process_setThreadPriority(JNIEnv *env, jclass this, jint tid, jint priority)
+{
+	setpriority(PRIO_PROCESS, tid, priority);
+}
+
 JNIEXPORT jint JNICALL Java_android_os_Process_getThreadPriority(JNIEnv *env, jclass this, jint tid)
 {
 	return getpriority(PRIO_PROCESS, tid);

@@ -45,6 +45,22 @@ JNIEnv *_gdb_get_jni_env(void)
 	return get_jni_env();
 }
 
+void report_exception(JNIEnv *env)
+{
+	if (!(*env)->ExceptionCheck(env))
+		return;
+	(*env)->ExceptionDescribe(env);
+	(*env)->ExceptionClear(env);
+}
+
+void release_on_main_thread(GDestroyNotify release, gpointer object)
+{
+	if (g_main_context_is_owner(g_main_context_default()))
+		release(object);
+	else
+		g_idle_add_once(release, object);
+}
+
 void _gdb_get_java_stack_trace(void)
 {
 	JNIEnv *env = get_jni_env();
@@ -204,6 +220,13 @@ void atl_ensure_widget_snapshotability(GtkWidget *widget)
 			atl_ensure_widget_snapshotability(parent);
 		}
 	}
+}
+
+/* What asks for a redraw in the update phase has to be drawn in the same frame, as on Android: Compose composes
+ * some of its content while drawing, and the app's next message counts on it. GTK does not allow it in a snapshot. */
+gboolean atl_can_invalidate(void)
+{
+	return !snapshot_in_progress && g_main_context_is_owner(NULL);
 }
 
 void atl_safe_gtk_label_set_text(GtkLabel *label, const char *str)

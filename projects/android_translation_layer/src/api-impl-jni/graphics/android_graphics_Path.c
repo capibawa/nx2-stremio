@@ -1,6 +1,7 @@
 #include <gsk/gsk.h>
 
 #include "../defines.h"
+#include "../util.h"
 
 #include "../generated_headers/android_graphics_Path.h"
 
@@ -33,7 +34,7 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Path_native_1ref_1path(JNIEnv *env
 JNIEXPORT void JNICALL Java_android_graphics_Path_native_1reset(JNIEnv *env, jclass this, jlong path_ptr, jlong builder_ptr)
 {
 	if (path_ptr)
-		gsk_path_unref(_PTR(path_ptr));
+		release_on_main_thread((GDestroyNotify)gsk_path_unref, _PTR(path_ptr)); /* what draws it holds it too, and its count is not atomic */
 	if (builder_ptr)
 		gsk_path_builder_unref(_PTR(builder_ptr));
 }

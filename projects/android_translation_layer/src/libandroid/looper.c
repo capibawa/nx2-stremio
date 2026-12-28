@@ -17,18 +17,6 @@ struct sp {
 
 /* --- */
 
-struct sp _ZN7android6Looper12getForThreadEv(void);
-ALooper *ALooper_forThread(void)
-{
-	return _ZN7android6Looper12getForThreadEv().ptr;
-}
-
-struct sp _ZN7android6Looper7prepareEi(int opts);
-ALooper *ALooper_prepare(int opts)
-{
-	return _ZN7android6Looper7prepareEi(opts).ptr;
-}
-
 void _ZNK7android7RefBase9incStrongEPKv(ALooper *this, void *unused);
 void ALooper_acquire(ALooper *looper)
 {
@@ -39,6 +27,26 @@ void _ZNK7android7RefBase9decStrongEPKv(ALooper *this, void *unused);
 void ALooper_release(ALooper *looper)
 {
 	_ZNK7android7RefBase9decStrongEPKv(looper, (void *)ALooper_acquire);
+}
+
+/* As in Android the thread holds its looper, not the caller: what the strong pointer held is given back. */
+static ALooper *borrow(struct sp looper)
+{
+	if (looper.ptr)
+		ALooper_release(looper.ptr);
+	return looper.ptr;
+}
+
+struct sp _ZN7android6Looper12getForThreadEv(void);
+ALooper *ALooper_forThread(void)
+{
+	return borrow(_ZN7android6Looper12getForThreadEv());
+}
+
+struct sp _ZN7android6Looper7prepareEi(int opts);
+ALooper *ALooper_prepare(int opts)
+{
+	return borrow(_ZN7android6Looper7prepareEi(opts));
 }
 
 int _ZN7android6Looper7pollAllEiPiS1_PPv(ALooper *this, int timeoutMillis, int *outFd, int *outEvents, void **outData);

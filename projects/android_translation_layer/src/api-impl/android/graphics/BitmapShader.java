@@ -6,7 +6,6 @@ public class BitmapShader extends Shader {
 
 	public BitmapShader(Bitmap bitmap, TileMode tileX, TileMode tileY) {
 		this.bitmap = bitmap;
+		init(native_create_bitmap(bitmap.getTexture(), tileX.ordinal(), tileY.ordinal()));
 	}
-
-	public void setLocalMatrix(Matrix matrix) {}
 }

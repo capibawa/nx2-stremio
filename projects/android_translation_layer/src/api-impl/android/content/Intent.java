@@ -11,6 +11,7 @@ import android.os.Parcelable;
 import android.util.AttributeSet;
 import com.android.internal.R;
 import java.io.Serializable;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Objects;
@@ -20,6 +21,7 @@ import org.xmlpull.v1.XmlPullParser;
 public class Intent implements Parcelable {
 	public static final int FLAG_ACTIVITY_CLEAR_TOP = 1 << 26;
 	public static final int FLAG_ACTIVITY_NEW_TASK = 1 << 28;
+	public static final int FLAG_ACTIVITY_CLEAR_TASK = 1 << 15;
 
 	public static final String ACTION_ACTIVITY_RECOGNIZER = "android.intent.action.ACTIVITY_RECOGNIZER";
 	public static final String ACTION_ADVANCED_SETTINGS_CHANGED = "android.intent.action.ADVANCED_SETTINGS";
@@ -725,6 +727,10 @@ public class Intent implements Parcelable {
 		return (Bundle)extras.get(name);
 	}
 
+	public static Intent makeRestartActivityTask(ComponentName mainActivity) {
+		return new Intent("android.intent.action.MAIN").setComponent(mainActivity).addFlags(FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK);
+	}
+
 	public Intent setComponent(ComponentName component) {
 		this.component = component;
 		return this;
@@ -762,9 +768,51 @@ public class Intent implements Parcelable {
 		return this;
 	}
 
+	public static Intent parseUri(String uri, int flags) throws URISyntaxException {
+		Intent intent = new Intent("android.intent.action.VIEW");
+		int details = uri.lastIndexOf("#Intent;");
+		if (details < 0) {
+			intent.setData(Uri.parse(uri));
+			return intent;
+		}
+		String scheme = null;
+		for (String detail : uri.substring(details + "#Intent;".length()).split(";")) {
+			if (detail.equals("end"))
+				break;
+			int equals = detail.indexOf('=');
+			if (equals < 0)
+				throw new URISyntaxException(uri, "no value for " + detail);
+			String name = detail.substring(0, equals);
+			String value = Uri.decode(detail.substring(equals + 1));
+			if (name.equals("action"))
+				intent.setAction(value);
+			else if (name.equals("category"))
+				intent.addCategory(value);
+			else if (name.equals("type"))
+				intent.type = value;
+			else if (name.equals("launchFlags"))
+				intent.setFlags(Integer.decode(value));
+			else if (name.equals("package"))
+				intent.setPackage(value);
+			else if (name.equals("scheme"))
+				scheme = value;
+			else if (name.startsWith("S."))
+				intent.putExtra(Uri.decode(name.substring(2)), value);
+			else
+				throw new URISyntaxException(uri, name + " is not supported here");
+		}
+		String data = uri.substring(0, details);
+		if (data.startsWith("intent:"))
+			data = data.substring("intent:".length());
+		if (!data.isEmpty())
+			intent.setData(Uri.parse(scheme == null ? data : scheme + ':' + data));
+		return intent;
+	}
+
+	/** As in AOSP without what may be secret, as this goes to the log. */
 	@Override
 	public String toString() {
-		return "Intent [component=" + component + ", extras=" + extras + ", action=" + action + ", type=" + type + ", uri=" + data + "]";
+		return "Intent [component=" + component + (extras.isEmpty() ? "" : ", (has extras)") + ", action=" + action + ", type=" + type + ", uri=" + (data == null ? null : data.toSafeString()) + "]";
 	}
 
 	public static Intent createChooser(Intent target, CharSequence title) {

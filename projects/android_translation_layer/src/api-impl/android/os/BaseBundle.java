@@ -237,7 +237,6 @@ public class BaseBundle {
 	 */
 	public boolean getBoolean(String key, boolean defaultValue) {
 		Object o = mMap.get(key);
-		System.out.println("bundle.getBoolean(" + key + ", " + defaultValue + ") called");
 		/* the default for this is very scummy */
 		if (key.equals("com.facebook.sdk.AutoLogAppEventsEnabled")) {
 			return false;

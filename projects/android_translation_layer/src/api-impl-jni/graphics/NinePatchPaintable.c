@@ -17,6 +17,10 @@ static void ninepatch_paintable_snapshot(GdkPaintable *paintable, GdkSnapshot *s
 	NinePatchPaintable *ninepatch = NINEPATCH_PAINTABLE(paintable);
 	struct Res_png_9patch *chunk = ninepatch->chunk;
 	if (chunk) {
+		gtk_snapshot_save(snapshot);
+		gtk_snapshot_scale(snapshot, ninepatch->scale, ninepatch->scale);
+		width /= ninepatch->scale;
+		height /= ninepatch->scale;
 		int32_t *xDivs = (void *)chunk + chunk->xDivsOffset;
 		int32_t *yDivs = (void *)chunk + chunk->yDivsOffset;
 		int32_t *color = (void *)chunk + chunk->colorsOffset;
@@ -79,6 +83,7 @@ static void ninepatch_paintable_snapshot(GdkPaintable *paintable, GdkSnapshot *s
 		}
 		if (ninepatch->tint)
 			gtk_snapshot_pop(snapshot);
+		gtk_snapshot_restore(snapshot);
 	}
 }
 
@@ -89,6 +94,7 @@ static GdkPaintableFlags ninepatch_paintable_get_flags(GdkPaintable *paintable)
 
 static void ninepatch_paintable_init(NinePatchPaintable *ninepatch_paintable)
 {
+	ninepatch_paintable->scale = 1;
 }
 
 static void ninepatch_paintable_paintable_init(GdkPaintableInterface *iface)
@@ -136,6 +142,10 @@ GdkPaintable *ninepatch_paintable_new(struct Res_png_9patch *chunk, uint32_t chu
 			yDivs[i] = ntohl(yDivs[i]);
 		for (i = 0; i < chunk->numColors; i++)
 			colors[i] = ntohl(colors[i]);
+		chunk->paddingLeft = ntohl(chunk->paddingLeft);
+		chunk->paddingTop = ntohl(chunk->paddingTop);
+		chunk->paddingRight = ntohl(chunk->paddingRight);
+		chunk->paddingBottom = ntohl(chunk->paddingBottom);
 	}
 
 	width = gdk_texture_get_width(texture);

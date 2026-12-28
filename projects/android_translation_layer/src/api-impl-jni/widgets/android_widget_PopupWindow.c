@@ -9,8 +9,10 @@
 
 JNIEXPORT jlong JNICALL Java_android_widget_PopupWindow_native_1constructor(JNIEnv *env, jobject this)
 {
-	GtkWidget *popover = g_object_ref(gtk_popover_new());
+	GtkWidget *popover = g_object_ref_sink(gtk_popover_new());
 	gtk_widget_set_name(popover, "PopupWindow");
+	gtk_widget_add_css_class(popover, "ATL-popup");
+	gtk_popover_set_has_arrow(GTK_POPOVER(popover), false);
 	/* autohiding works by the widget grabbing events, which is not something apps expect */
 	gtk_popover_set_autohide(GTK_POPOVER(popover), false);
 	return _INTPTR(popover);
@@ -152,5 +154,5 @@ JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1update(JNIEnv *en
 
 JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1destructor(JNIEnv *env, jobject this, jlong popover_ptr)
 {
-	g_object_unref(_PTR(popover_ptr));
+	release_on_main_thread(g_object_unref, _PTR(popover_ptr));
 }

@@ -79,6 +79,13 @@ public final class Display {
 	}
 
 	public static final class Mode {
+		public int getModeId() {
+			return 1;
+		}
+
+		public float getRefreshRate() {
+			return 60;
+		}
 
 		public int getPhysicalWidth() {
 			return window_width;

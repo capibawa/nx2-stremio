@@ -1,18 +1,16 @@
 package android.widget;
 
 import android.content.Context;
+import android.graphics.Canvas;
 import android.util.AttributeSet;
-import android.view.View;
 
-public class EdgeEffect extends View {
+public class EdgeEffect {
 
-	public EdgeEffect(Context context) {
-		super(context);
-	}
+	public EdgeEffect(Context context) {}
 
-	public EdgeEffect(Context context, AttributeSet attributeSet) {
-		super(context, attributeSet);
-	}
+	public EdgeEffect(Context context, AttributeSet attributeSet) {}
+
+	public boolean draw(Canvas canvas) { return false; }
 
 	public void setSize(int width, int height) {}
 	public void onPull(float deltaDistance) {}

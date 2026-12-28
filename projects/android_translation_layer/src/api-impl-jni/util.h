@@ -18,6 +18,10 @@ void extract_from_apk(const char *path, const char *target);
 char *get_app_data_dir();
 
 void prepare_main_looper(JNIEnv *env);
+/* for callbacks from GTK, which have no Java caller: an exception left pending would abort the runtime at the next call */
+void report_exception(JNIEnv *env);
+/* for what finalizers let go of: GTK's objects, and Pango's below them, must not be freed on the garbage collector's thread */
+void release_on_main_thread(GDestroyNotify release, gpointer object);
 
 /* we don't (currently?) install the headers for liblog */
 typedef enum {
@@ -52,6 +56,7 @@ void release_nio_buffer(JNIEnv *env, jarray array_ref, jbyte *array);
 int get_nio_buffer_size(JNIEnv *env, jobject buffer);
 
 void atl_ensure_widget_snapshotability(GtkWidget *widget);
+gboolean atl_can_invalidate(void);
 void atl_safe_gtk_label_set_text(GtkLabel *label, const char *str);
 void atl_safe_gtk_widget_set_visible(GtkWidget *widget, gboolean visible);
 void atl_safe_gtk_widget_queue_allocate(GtkWidget *widget);

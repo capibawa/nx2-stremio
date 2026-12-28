@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2007 The Android Open Source Project
  *
@@ -2039,7 +2040,11 @@ public final class MotionEvent extends InputEvent {
 	 * that pointer identifier.
 	 */
 	public final int findPointerIndex(int pointerId) {
-		return 0 /*nativeFindPointerIndex(mNativePtr, pointerId)*/;
+		for (int i = 0; i < ids.length; i++) {
+			if (ids[i] == pointerId)
+				return i;
+		}
+		return -1;
 	}
 
 	/**

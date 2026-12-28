@@ -10,6 +10,8 @@
 #include "../api-impl-jni/util.h"
 #include "../api-impl-jni/app/android_app_Activity.h"
 #include "../api-impl-jni/content/android_content_Context.h"
+#include "../api-impl-jni/graphics/AndroidPaint.h"
+#include "../api-impl-jni/graphics/painting.h"
 
 #include "actions.h"
 #include "back_button.h"
@@ -81,13 +83,24 @@ char *construct_classpath(char *prefix, char **cp_array, size_t len)
 #define JDWP_ARG    "-XjdwpOptions:transport=dt_socket,server=y,suspend=y,address="
 #define SDK_INT_ARG "-DBuild.VERSION.SDK_INT="
 
+/* Java's language is the desktop's: -Duser.locale=pt-BR for LANG=pt_BR.UTF-8. NULL if none is set. */
+static char *locale_option(void)
+{
+	const char *lang = getenv("LANG");
+	size_t length = lang ? strcspn(lang, ".@") : 0;
+
+	if (!length || !strncmp(lang, "C", length) || !strncmp(lang, "POSIX", length))
+		return NULL;
+	return g_strdelimit(g_strdup_printf("-Duser.locale=%.*s", (int)length, lang), "_", '-');
+}
+
 JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_apk, char *test_runner_jar, char *api_impl_natives_dir, char *app_lib_dir, char *sdk_int, char **extra_jvm_options)
 {
 	JavaVM *jvm;
 	JNIEnv *env;
 	JavaVMInitArgs args = {
 		.version = JNI_VERSION_1_6,
-		.nOptions = 5,
+		.nOptions = 4,
 	};
 	JavaVMOption *options;
 
@@ -97,7 +110,10 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 	char sdk_int_option_string[sizeof(SDK_INT_ARG) + 2] = SDK_INT_ARG; // 2 chars for SDK_INT, NULL byte is counted by sizeof
 
 	const char *jdwp_port = getenv("JDWP_LISTEN");
+	char *locale = locale_option();
 
+	if (locale)
+		args.nOptions += 1;
 	if (jdwp_port)
 		args.nOptions += 2;
 	if (sdk_int)
@@ -117,7 +133,6 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 	// ATLLoadedApp relies on the first element in atl.app.class.path being the main apk
 	options[2].optionString = construct_classpath("-Datl.app.class.path=", (char *[]){apk_classpath}, 1);
 	options[3].optionString = construct_classpath("-Datl.app.library.path=", (char *[]){api_impl_natives_dir, app_lib_dir}, 2);
-	options[4].optionString = "-Xcheck:jni";
 	if (jdwp_port) {
 		strncat(jdwp_option_string, jdwp_port, 5); // 5 chars is enough for a port number, and won't overflow our array
 		options[option_counter++].optionString = "-XjdwpProvider:internal";
@@ -128,6 +143,9 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 		strncat(sdk_int_option_string, sdk_int, 2); // 2 chars should be enough for the foreseeable future, and won't overflow our array
 		options[option_counter++].optionString = sdk_int_option_string;
 	}
+
+	if (locale)
+		options[option_counter++].optionString = locale;
 
 	while (extra_jvm_options && *extra_jvm_options) {
 		options[option_counter++].optionString = *(extra_jvm_options++);
@@ -350,6 +368,10 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		activity_start(env, activity);
 		return;
 	}
+
+	/* GTK repaints the area of a letter's exact outline. With hinting a letter can be drawn one
+	 * pixel taller, and that pixel stayed on the screen when the text changed. */
+	g_object_set(gtk_settings_get_default(), "gtk-font-rendering", GTK_FONT_RENDERING_MANUAL, "gtk-xft-hinting", 0, NULL);
 	char *dex_install_dir;
 	char *api_impl_jar;
 	char *test_runner_jar = NULL;
@@ -470,6 +492,8 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 
 	/* -- misc -- */
 
+	painting_init();
+	android_paint_init();
 	window = gtk_application_window_new(app);
 	GtkWidget *stack = gtk_stack_new();
 	gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
@@ -865,6 +889,3 @@ int main(int argc, char **argv)
 
 	return status;
 }
-
-/* TODO: recall what this is doing here */
-const char dl_loader[] __attribute__((section(".interp"))) = "/lib/ld-linux.so.2";

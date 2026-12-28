@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2006 The Android Open Source Project
  *
@@ -385,7 +386,7 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 			padding.right += mPaddingR[i];
 			padding.bottom += mPaddingB[i];
 		}
-		return true;
+		return (padding.left | padding.top | padding.right | padding.bottom) != 0;
 	}
 
 	@Override
@@ -408,16 +409,16 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 		}
 	}*/
 
-	/*@Override
+	@Override
 	public void setAlpha(int alpha) {
 		final ChildDrawable[] array = mLayerState.mChildren;
 		final int N = mLayerState.mNum;
 		for (int i = 0; i < N; i++) {
 			array[i].mDrawable.setAlpha(alpha);
 		}
-	}*/
+	}
 
-	/*@Override
+	@Override
 	public int getAlpha() {
 		final ChildDrawable[] array = mLayerState.mChildren;
 		if (mLayerState.mNum > 0) {
@@ -426,16 +427,16 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 		} else {
 			return super.getAlpha();
 		}
-	}*/
+	}
 
-	/*@Override
+	@Override
 	public void setColorFilter(ColorFilter cf) {
 		final ChildDrawable[] array = mLayerState.mChildren;
 		final int N = mLayerState.mNum;
 		for (int i = 0; i < N; i++) {
 			array[i].mDrawable.setColorFilter(cf);
 		}
-	}*/
+	}
 
 	/**
 	 * Sets the opacity of this drawable directly, instead of collecting the states from
@@ -476,12 +477,12 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 		return mLayerState.mAutoMirrored;
 	}*/
 
-	/*@Override
+	@Override
 	public boolean isStateful() {
 		return mLayerState.isStateful();
-	}*/
+	}
 
-	/*@Override
+	@Override
 	protected boolean onStateChange(int[] state) {
 		final ChildDrawable[] array = mLayerState.mChildren;
 		final int N = mLayerState.mNum;
@@ -500,9 +501,9 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 			onBoundsChange(getBounds());
 		}
 		return changed;
-	}*/
+	}
 
-	/*@Override
+	@Override
 	protected boolean onLevelChange(int level) {
 		final ChildDrawable[] array = mLayerState.mChildren;
 		final int N = mLayerState.mNum;
@@ -521,7 +522,7 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 			onBoundsChange(getBounds());
 		}
 		return changed;
-	}*/
+	}
 
 	@Override
 	protected void onBoundsChange(Rect bounds) {
@@ -602,14 +603,11 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 		mPaddingB = new int[N];
 	}
 
-	/*@Override
+	@Override
 	public ConstantState getConstantState() {
-		if (mLayerState.canConstantState()) {
-			mLayerState.mChangingConfigurations = getChangingConfigurations();
-			return mLayerState;
-		}
-		return null;
-	}*/
+		mLayerState.mChangingConfigurations = getChangingConfigurations();
+		return mLayerState;
+	}
 
 	@Override
 	public Drawable mutate() {
@@ -659,15 +657,6 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 		int mChangingConfigurations;
 		int mChildrenChangingConfigurations;
 
-		private boolean mHaveOpacity = false;
-		private int mOpacity;
-
-		private boolean mHaveStateful = false;
-		private boolean mStateful;
-
-		private boolean mCheckedConstantState;
-		private boolean mCanConstantState;
-
 		private boolean mAutoMirrored;
 
 		LayerState(LayerState orig, LayerDrawable owner, Resources res) {
@@ -684,10 +673,13 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 				for (int i = 0; i < N; i++) {
 					final ChildDrawable r = mChildren[i] = new ChildDrawable();
 					final ChildDrawable or = origChildDrawable[i];
-					if (res != null) {
-						r.mDrawable = or.mDrawable.getConstantState().newDrawable(res);
+					final ConstantState cs = or.mDrawable.getConstantState();
+					if (cs == null) {
+						r.mDrawable = or.mDrawable;
+					} else if (res != null) {
+						r.mDrawable = cs.newDrawable(res);
 					} else {
-						r.mDrawable = or.mDrawable.getConstantState().newDrawable();
+						r.mDrawable = cs.newDrawable();
 					}
 					r.mDrawable.setCallback(owner);
 					//r.mDrawable.setLayoutDirection(or.mDrawable.getLayoutDirection());
@@ -698,11 +690,6 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 					r.mId = or.mId;
 				}
 
-				mHaveOpacity = orig.mHaveOpacity;
-				mOpacity = orig.mOpacity;
-				mHaveStateful = orig.mHaveStateful;
-				mStateful = orig.mStateful;
-				mCheckedConstantState = mCanConstantState = true;
 				mAutoMirrored = orig.mAutoMirrored;
 			} else {
 				mNum = 0;
@@ -724,55 +711,12 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
 		public int getChangingConfigurations() {
 			return mChangingConfigurations;
 		}
-		/*
-		public final int getOpacity() {
-			if (mHaveOpacity) {
-				return mOpacity;
+		boolean isStateful() {
+			for (int i = 0; i < mNum; i++) {
+				if (mChildren[i].mDrawable.isStateful())
+					return true;
 			}
-
-			final int N = mNum;
-			int op = N > 0 ? mChildren[0].mDrawable.getOpacity() : PixelFormat.TRANSPARENT;
-			for (int i = 1; i < N; i++) {
-				op = Drawable.resolveOpacity(op, mChildren[i].mDrawable.getOpacity());
-			}
-			mOpacity = op;
-			mHaveOpacity = true;
-			return op;
+			return false;
 		}
-
-		public final boolean isStateful() {
-			if (mHaveStateful) {
-				return mStateful;
-			}
-
-			boolean stateful = false;
-			final int N = mNum;
-			for (int i = 0; i < N; i++) {
-				if (mChildren[i].mDrawable.isStateful()) {
-					stateful = true;
-					break;
-				}
-			}
-
-			mStateful = stateful;
-			mHaveStateful = true;
-			return stateful;
-		}
-
-		public boolean canConstantState() {
-			if (!mCheckedConstantState && mChildren != null) {
-				mCanConstantState = true;
-				final int N = mNum;
-				for (int i = 0; i < N; i++) {
-					if (mChildren[i].mDrawable.getConstantState() == null) {
-						mCanConstantState = false;
-						break;
-					}
-				}
-				mCheckedConstantState = true;
-			}
-
-			return mCanConstantState;
-		}*/
 	}
 }

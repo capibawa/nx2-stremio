@@ -59,6 +59,42 @@ static GskRenderNode *patch_node(GskRenderNode *node, GskRenderNode *old_child, 
 			gsk_render_node_unref(child);
 			break;
 		}
+		case GSK_ROUNDED_CLIP_NODE: {
+			GskRenderNode *child = patch_node(gsk_rounded_clip_node_get_child(node), old_child, new_child);
+			if (child != gsk_rounded_clip_node_get_child(node))
+				new_node = gsk_rounded_clip_node_new(child, gsk_rounded_clip_node_get_clip(node));
+			else
+				new_node = gsk_render_node_ref(node);
+			gsk_render_node_unref(child);
+			break;
+		}
+		case GSK_OPACITY_NODE: {
+			GskRenderNode *child = patch_node(gsk_opacity_node_get_child(node), old_child, new_child);
+			if (child != gsk_opacity_node_get_child(node))
+				new_node = gsk_opacity_node_new(child, gsk_opacity_node_get_opacity(node));
+			else
+				new_node = gsk_render_node_ref(node);
+			gsk_render_node_unref(child);
+			break;
+		}
+		case GSK_FILL_NODE: { /* made by clipPath */
+			GskRenderNode *child = patch_node(gsk_fill_node_get_child(node), old_child, new_child);
+			if (child != gsk_fill_node_get_child(node))
+				new_node = gsk_fill_node_new(child, gsk_fill_node_get_path(node), gsk_fill_node_get_fill_rule(node));
+			else
+				new_node = gsk_render_node_ref(node);
+			gsk_render_node_unref(child);
+			break;
+		}
+		case GSK_MASK_NODE: { /* made by maskRect */
+			GskRenderNode *source = patch_node(gsk_mask_node_get_source(node), old_child, new_child);
+			if (source != gsk_mask_node_get_source(node))
+				new_node = gsk_mask_node_new(source, gsk_mask_node_get_mask(node), gsk_mask_node_get_mask_mode(node));
+			else
+				new_node = gsk_render_node_ref(node);
+			gsk_render_node_unref(source);
+			break;
+		}
 		default:
 			new_node = gsk_render_node_ref(node);
 	}
@@ -78,25 +114,45 @@ JNIEXPORT jlong JNICALL Java_android_view_RenderNode_nativeTransform(JNIEnv *env
 	GskRenderNode *node = _PTR(node_ptr);
 	GskTransform *transform = NULL;
 	GskRenderNode *transformed_node;
-	transform = gsk_transform_translate(transform, &GRAPHENE_POINT_INIT(-pivot_x, -pivot_y));
-	transform = gsk_transform_scale(transform, scale_x, scale_y);
-	transform = gsk_transform_rotate(transform, rotate);
 	transform = gsk_transform_translate(transform, &GRAPHENE_POINT_INIT(translate_x + pivot_x, translate_y + pivot_y));
-	if (transform) {
-		transformed_node = gsk_transform_node_new(node, transform);
-		gsk_transform_unref(transform);
-	} else {
-		transformed_node = gsk_render_node_ref(node);
-	}
+	transform = gsk_transform_rotate(transform, rotate);
+	transform = gsk_transform_scale(transform, scale_x, scale_y);
+	transform = gsk_transform_translate(transform, &GRAPHENE_POINT_INIT(-pivot_x, -pivot_y));
+	if (!transform)
+		return node_ptr;
+	transformed_node = gsk_transform_node_new(node, transform);
+	gsk_transform_unref(transform);
+	gsk_render_node_unref(node);
 	return _INTPTR(transformed_node);
 }
 
-JNIEXPORT jlong JNICALL Java_android_view_RenderNode_nativeClip(JNIEnv *env, jobject this, jlong node_ptr, jfloat left, jfloat top, jfloat right, jfloat bottom)
+JNIEXPORT jlong JNICALL Java_android_view_RenderNode_nativeClip(JNIEnv *env, jobject this, jlong node_ptr, jfloat left, jfloat top, jfloat right, jfloat bottom, jfloat radius)
 {
 	GskRenderNode *node = _PTR(node_ptr);
-	GskRenderNode *clipped_node = gsk_clip_node_new(node, &GRAPHENE_RECT_INIT(left, top, right - left, bottom - top));
+	graphene_rect_t rect = GRAPHENE_RECT_INIT(left, top, right - left, bottom - top);
+	GskRenderNode *clipped_node;
+	if (radius > 0) {
+		GskRoundedRect rounded;
+		gsk_rounded_rect_init_from_rect(&rounded, &rect, radius);
+		clipped_node = gsk_rounded_clip_node_new(node, &rounded);
+	} else {
+		clipped_node = gsk_clip_node_new(node, &rect);
+	}
 	gsk_render_node_unref(node);
 	return _INTPTR(clipped_node);
+}
+
+JNIEXPORT jlong JNICALL Java_android_view_RenderNode_nativeOpacity(JNIEnv *env, jobject this, jlong node_ptr, jfloat alpha)
+{
+	GskRenderNode *node = _PTR(node_ptr);
+	GskRenderNode *opacity_node = gsk_opacity_node_new(node, alpha);
+	gsk_render_node_unref(node);
+	return _INTPTR(opacity_node);
+}
+
+JNIEXPORT jlong JNICALL Java_android_view_RenderNode_nativeRef(JNIEnv *env, jobject this, jlong node_ptr)
+{
+	return _INTPTR(gsk_render_node_ref(_PTR(node_ptr)));
 }
 
 JNIEXPORT void JNICALL Java_android_view_RenderNode_nativeUnref(JNIEnv *env, jobject this, jlong node_ptr)
@@ -114,7 +170,8 @@ JNIEXPORT jlong JNICALL Java_android_view_RenderNode_nativeAddStubNode(JNIEnv *e
 		.blue = 0.f,
 		.alpha = 0.f,
 	};
-	GskRenderNode *stub_node = gsk_color_node_new(&rgba, &GRAPHENE_RECT_INIT(0.0f, 0.0f, 0.0f, 0.0f));
+	/* big enough that GTK doesn't drop a clip around it as having no effect */
+	GskRenderNode *stub_node = gsk_color_node_new(&rgba, &GRAPHENE_RECT_INIT(-100000.0f, -100000.0f, 200000.0f, 200000.0f));
 	gtk_snapshot_append_node(snapshot, stub_node);
 	gsk_render_node_unref(stub_node);
 	return _INTPTR(stub_node);

@@ -58,11 +58,14 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.Slog;
 import android.view.Display;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.view.LayoutInflater;
 import android.view.WindowManagerImpl;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
 import android.view.inputmethod.InputMethodManager;
+import dalvik.system.CloseGuard;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -75,6 +78,7 @@ import java.security.Provider;
 import java.security.Security;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
 
 public abstract class Context {
@@ -86,7 +90,7 @@ public abstract class Context {
 	public static final String AUDIO_SERVICE = "audio";
 	public static final String CLIPBOARD_SERVICE = "clipboard";
 	public static final String DISPLAY_SERVICE = "display";
-	public static final String INPUT_METHOD_SERVICE = "input";
+	public static final String INPUT_METHOD_SERVICE = "input_method";
 	public static final String LOCATION_SERVICE = "location";
 	public static final String MEDIA_ROUTER_SERVICE = "media_router";
 	public static final String POWER_SERVICE = "power";
@@ -113,6 +117,8 @@ public abstract class Context {
 	private static Map<IntentFilter, BroadcastReceiver> receiverMap = new ConcurrentHashMap<>();
 
 	static {
+		/* As ActivityThread does: a stack trace for each file, socket and decompressor is for debug builds only. */
+		CloseGuard.setEnabled(false);
 		sys_config = new Configuration();
 		native_updateConfig(sys_config);
 		ATLLoadedApp primary_application = ATLLoadedApp.getPrimaryApplication();
@@ -147,11 +153,31 @@ public abstract class Context {
 	private static native void nativeRegisterUnifiedPush(String token, String application);
 	protected static native void nativeStartExternalService(Intent service);
 
+	private static void setTimeZone(String zone) throws ErrnoException {
+		/* Java opens its time zones once, below this folder. For the rest it stays unset:
+		 * Java's TLS would look for its certificates there too. */
+		Os.setenv("ANDROID_ROOT", "/usr", true);
+		TimeZone.setDefault(TimeZone.getTimeZone(zone));
+		Os.unsetenv("ANDROID_ROOT");
+		if (!TimeZone.getDefault().getID().equals(zone))
+			Log.e(TAG, "unknown time zone " + zone + ", times are in " + TimeZone.getDefault().getID());
+	}
+
 	@Export
 	static Application createApplication(long native_window) throws Exception {
+		String zone = System.getenv("TZ"); // Android asks a system property
+		if (zone != null)
+			setTimeZone(zone);
 		Application application = ATLLoadedApp.getPrimaryApplication().getApplication();
 		application.native_window = native_window;
 		this_application = application;
+		application.getResources().loadFonts();
+		File cache = application.getCacheDir();
+		if (cache != null) {
+			System.setProperty("java.io.tmpdir", cache.getPath()); // as Android does
+			new CacheCleaner(cache).start();
+		}
+		System.setProperty("java.protocol.handler.pkgs", "android.atl.net"); // for java.net.URL: https.Handler
 		return application;
 	}
 
@@ -289,7 +315,7 @@ public abstract class Context {
 
 	public File getCacheDir() {
 		if (cache_dir == null) {
-			cache_dir = new File("/tmp/atl_cache/" + getPackageName());
+			cache_dir = new File(System.getenv("HOME") + "/.cache/" + getPackageName()); // stays for the next start, unlike /tmp
 		}
 		if (!cache_dir.exists()) {
 			if (!cache_dir.mkdirs()) {

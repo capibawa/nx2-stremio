@@ -1,4 +1,7 @@
 package android.text.style;
 
-public interface LineHeightSpan {
+import android.graphics.Paint;
+
+public interface LineHeightSpan extends ParagraphStyle {
+	void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lineHeight, Paint.FontMetricsInt metrics);
 }

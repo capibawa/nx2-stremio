@@ -9,9 +9,11 @@ import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Rect;
+import android.os.Parcelable;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.util.Slog;
+import android.util.SparseArray;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -63,6 +65,11 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 		children = new ArrayList<View>();
 		detachedChildren = new ArrayList<View>();
+		TypedArray a = context.obtainStyledAttributes(attrs, com.android.internal.R.styleable.ViewGroup, defStyleAttr, defStyleRes);
+		if (a.hasValue(com.android.internal.R.styleable.ViewGroup_descendantFocusability))
+			setDescendantFocusability((a.getInt(com.android.internal.R.styleable.ViewGroup_descendantFocusability, 0) + 1) << 17);
+		setClipChildren(a.getBoolean(com.android.internal.R.styleable.ViewGroup_clipChildren, true));
+		a.recycle();
 	}
 
 	public void addView(View child) {
@@ -93,6 +100,15 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		requestLayout();
 	}
 
+	@Override
+	boolean resolveLayoutDirection() {
+		if (!super.resolveLayoutDirection())
+			return false;
+		for (int i = 0; i < children.size(); i++)
+			children.get(i).resolveLayoutDirection();
+		return true;
+	}
+
 	public void onViewAdded(View view) {}
 	public void onViewRemoved(View view) {}
 
@@ -104,6 +120,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 		child.parent = this;
 		child.setLayoutParams(params);
+		child.resolveLayoutDirection();
 		if (index < 0)
 			index = children.size();
 		children.add(index, child);
@@ -115,7 +132,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 				sortedChildren.sort(new Comparator<View>() {
 					@Override
 					public int compare(View o1, View o2) {
-						return (int)(o1.getZ() - o2.getZ());
+						return Float.compare(o1.getZ(), o2.getZ());
 					}
 				});
 				sortedIndex = sortedChildren.indexOf(child);
@@ -123,6 +140,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 			}
 		}
 		native_addView(widget, child.widget, sortedIndex, params);
+		if (child.hasFocus())
+			requestChildFocus(child, child.findFocus());
 		if (callOnViewAdded) {
 			onViewAdded(child);
 			if (onHierarchyChangeListener != null)
@@ -170,7 +189,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 			intercepting_touch = false;
 		}
 
-		if (!intercepting_touch && !disallowIntercept) {
+		if (!intercepting_touch && !disallowIntercept && (action == MotionEvent.ACTION_DOWN || touchTarget != null)) {
 			intercepting_touch = onInterceptTouchEvent(event);
 			if ((intercepting_touch) && touchTarget != null) {
 				dispatchTransformedTouchEvent(event, true, touchTarget);
@@ -232,9 +251,12 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	protected void removeViewInternal(View child) {
 		if (child == null || child.parent != this)
 			return;
+		boolean hadFocus = unFocusChild(child);
 		child.parent = null;
 		children.remove(child);
 		native_removeView(widget, child.widget);
+		if (hadFocus)
+			onFocusedChildRemoved(child);
 		onViewRemoved(child);
 		if (onHierarchyChangeListener != null) {
 			onHierarchyChangeListener.onChildViewRemoved(this, child);
@@ -255,6 +277,9 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	}
 
 	public void removeAllViews() {
+		View focused = focusedChild;
+		if (focused != null)
+			unFocusChild(focused);
 		for (Iterator<View> it = children.iterator(); it.hasNext();) {
 			View child = it.next();
 			child.parent = null;
@@ -265,6 +290,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 				onHierarchyChangeListener.onChildViewRemoved(this, child);
 			}
 		}
+		if (focused != null)
+			onFocusedChildRemoved(focused);
 		requestLayout();
 	}
 
@@ -281,17 +308,23 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 		view.parent = this;
 		view.setLayoutParams(params);
+		view.resolveLayoutDirection();
 		if (index < 0)
 			index = children.size();
 		children.add(index, view);
 		view.native_setVisibility(view.widget, view.getVisibility(), view.getAlpha(), view.isEnabled());
+		if (view.hasFocus())
+			requestChildFocus(view, view.findFocus());
 	}
 
 	protected void removeDetachedView(View child, boolean animate) {
 		if (!detachedChildren.remove(child))
 			return;
+		boolean hadFocus = unFocusChild(child);
 		child.parent = null;
 		native_removeView(widget, child.widget);
+		if (hadFocus)
+			onFocusedChildRemoved(child);
 		if (onHierarchyChangeListener != null) {
 			onHierarchyChangeListener.onChildViewRemoved(this, child);
 		}
@@ -343,6 +376,34 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		// TODO: actually implement this (might make sense to implement it in the subclasses instead), when applicable
 	}
 
+	@Override
+	protected void dispatchSaveInstanceState(SparseArray<Parcelable> container) {
+		super.dispatchSaveInstanceState(container);
+		for (int i = 0; i < getChildCount(); i++) {
+			View child = getChildAt(i);
+			if (child.isSaveFromParentEnabled())
+				child.dispatchSaveInstanceState(container);
+		}
+	}
+
+	protected void dispatchFreezeSelfOnly(SparseArray<Parcelable> container) {
+		super.dispatchSaveInstanceState(container);
+	}
+
+	@Override
+	protected void dispatchRestoreInstanceState(SparseArray<Parcelable> container) {
+		super.dispatchRestoreInstanceState(container);
+		for (int i = 0; i < getChildCount(); i++) {
+			View child = getChildAt(i);
+			if (child.isSaveFromParentEnabled())
+				child.dispatchRestoreInstanceState(container);
+		}
+	}
+
+	protected void dispatchThawSelfOnly(SparseArray<Parcelable> container) {
+		super.dispatchRestoreInstanceState(container);
+	}
+
 	/**
 	 * Returns the number of children in the group.
 	 *
@@ -350,7 +411,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	 *         the group
 	 */
 	public int getChildCount() {
-		return children.size();
+		// called from View's constructor, before there is a list, by a subclass's requestLayout()
+		return children == null ? 0 : children.size();
 	}
 
 	public void setMotionEventSplittingEnabled(boolean enabled) {}
@@ -458,10 +520,6 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 	public void setAddStatesFromChildren(boolean addsStates) {}
 
-	public View getFocusedChild() { return null; }
-
-	public int getDescendantFocusability() { return 0; }
-
 	public void startViewTransition(View view) {}
 	public void endViewTransition(View view) {}
 
@@ -469,16 +527,31 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		return new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
 	}
 
-	public void focusableViewAvailable(View v) {}
+	private boolean children_drawing_order_enabled;
 
-	protected void setChildrenDrawingOrderEnabled(boolean enabled) {}
+	protected void setChildrenDrawingOrderEnabled(boolean enabled) {
+		children_drawing_order_enabled = enabled;
+		native_setChildOrder(widget, enabled);
+	}
+	private native void native_setChildOrder(long widget, boolean custom);
+
+	/** Lists draw the selected child last, over its neighbors. */
+	@Export
+	private long[] childWidgetsInDrawingOrder() {
+		long[] widgets = new long[children.size()];
+		for (int i = 0; i < widgets.length; i++)
+			widgets[i] = children.get(getChildDrawingOrder(widgets.length, i)).widget;
+		return widgets;
+	}
 
 	public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
 		for (ViewGroup iter = this; iter != null; iter = iter.parent instanceof ViewGroup ? (ViewGroup)iter.parent : null)
 			iter.disallowIntercept = disallowIntercept;
 	}
 
-	protected boolean isChildrenDrawingOrderEnabled() { return false; }
+	protected boolean isChildrenDrawingOrderEnabled() {
+		return children_drawing_order_enabled;
+	}
 
 	@Override
 	public boolean onStartNestedScroll(View child, View target, int nestedScrollAxes) {
@@ -533,7 +606,15 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 	public void setTouchscreenBlocksFocus(boolean touchscreenBlocksFocus) {}
 
-	public void setClipChildren(boolean clipChildren) {}
+	private boolean clip_children = true;
+
+	public void setClipChildren(boolean clipChildren) {
+		if (clip_children != clipChildren) {
+			clip_children = clipChildren;
+			native_setClipChildren(widget, clipChildren);
+		}
+	}
+	private native void native_setClipChildren(long widget, boolean clip);
 
 	@Override
 	/* Copyright (C) 2006 The Android Open Source Project */
@@ -618,19 +699,24 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		// FIXME
 	}
 
-	private native void native_offsetRect(long from_widget, long to_widget, Rect rect);
+	/* sign 1: from the descendant's coordinates to this view's, -1: the other way */
+	private void offsetRect(View descendant, Rect rect, int sign) {
+		for (View v = descendant; v != this; v = (View)v.parent) {
+			if (!(v.parent instanceof View))
+				throw new IllegalArgumentException("parameter must be a descendant of this view");
+			rect.offset(sign * (v.getLeft() - v.getScrollX()), sign * (v.getTop() - v.getScrollY()));
+		}
+	}
 
 	public final void offsetDescendantRectToMyCoords(View descendant, Rect rect) {
-		native_offsetRect(descendant.widget, widget, rect);
+		offsetRect(descendant, rect, 1);
 	}
 
 	public final void offsetRectIntoDescendantCoords(View descendant, Rect rect) {
-		native_offsetRect(widget, descendant.widget, rect);
+		offsetRect(descendant, rect, -1);
 	}
 
 	public boolean getClipToPadding() { return false; }
-
-	public boolean isTransitionGroup() { return false; }
 
 	public static class LayoutParams {
 		public static final int FILL_PARENT = -1;
@@ -673,6 +759,9 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		public int topMargin;
 		public int rightMargin;
 		public int bottomMargin;
+		private int layoutDirection = View.LAYOUT_DIRECTION_LTR;
+		/** given as start and end */
+		private boolean relative;
 
 		public MarginLayoutParams() {
 			super();
@@ -697,8 +786,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 			int marginVertical = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginVertical, -1);
 			int marginHorizontal = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginHorizontal, -1);
 
-			int marginStart = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginStart, -1);
-			int marginEnd = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginEnd, -1);
+			int marginStart = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginStart, Integer.MIN_VALUE);
+			int marginEnd = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginEnd, Integer.MIN_VALUE);
 
 			leftMargin = 0;
 			topMargin = 0;
@@ -726,13 +815,10 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 					leftMargin = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginLeft, 0);
 					rightMargin = a.getDimensionPixelSize(com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginRight, 0);
 
-					if (marginStart >= 0) {
-						leftMargin = marginStart;
-					}
-
-					if (marginEnd >= 0) {
-						rightMargin = marginEnd;
-					}
+					if (marginStart != Integer.MIN_VALUE)
+						setMarginStart(marginStart);
+					if (marginEnd != Integer.MIN_VALUE)
+						setMarginEnd(marginEnd);
 				}
 			}
 
@@ -747,6 +833,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 			topMargin = source.topMargin;
 			rightMargin = source.rightMargin;
 			bottomMargin = source.bottomMargin;
+			layoutDirection = source.layoutDirection;
+			relative = source.relative;
 		}
 
 		public void setMargins(int left, int top, int right, int bottom) {
@@ -754,26 +842,56 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 			topMargin = top;
 			rightMargin = right;
 			bottomMargin = bottom;
+			relative = false;
 		}
 
 		public int getMarginStart() {
-			return leftMargin;
+			return layoutDirection == View.LAYOUT_DIRECTION_RTL ? rightMargin : leftMargin;
 		}
 
 		public int getMarginEnd() {
-			return rightMargin;
+			return layoutDirection == View.LAYOUT_DIRECTION_RTL ? leftMargin : rightMargin;
 		}
 
 		public void setMarginStart(int marginStart) {
-			leftMargin = marginStart;
+			if (layoutDirection == View.LAYOUT_DIRECTION_RTL)
+				rightMargin = marginStart;
+			else
+				leftMargin = marginStart;
+			relative = true;
 		}
+
 		public void setMarginEnd(int marginEnd) {
-			rightMargin = marginEnd;
+			if (layoutDirection == View.LAYOUT_DIRECTION_RTL)
+				leftMargin = marginEnd;
+			else
+				rightMargin = marginEnd;
+			relative = true;
 		}
 
-		public int getLayoutDirection() { return LAYOUT_DIRECTION_LTR; }
+		public int getLayoutDirection() {
+			return layoutDirection;
+		}
 
-		public boolean isMarginRelative() { return false; }
+		public void setLayoutDirection(int layoutDirection) {
+			resolveLayoutDirection(layoutDirection);
+		}
+
+		public boolean isMarginRelative() {
+			return relative;
+		}
+
+		@Override
+		public void resolveLayoutDirection(int layoutDirection) {
+			if (layoutDirection == this.layoutDirection)
+				return;
+			this.layoutDirection = layoutDirection;
+			if (relative) {
+				int start = leftMargin;
+				leftMargin = rightMargin;
+				rightMargin = start;
+			}
+		}
 	}
 
 	public interface OnHierarchyChangeListener {
@@ -805,10 +923,206 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		throw new UnsupportedOperationException("Unimplemented method 'onStopNestedScroll'");
 	}
 
-	public void requestChildFocus(View child, View focused) {}
+	private int descendantFocusability = FOCUS_BEFORE_DESCENDANTS;
+	private View focusedChild; // the child that is or contains the focused view
+
+	public int getDescendantFocusability() {
+		return descendantFocusability;
+	}
+
+	public void setDescendantFocusability(int focusability) {
+		descendantFocusability = focusability;
+	}
+
+	public View getFocusedChild() {
+		return focusedChild;
+	}
+
+	@Override
+	public boolean hasFocus() {
+		return isFocused() || focusedChild != null;
+	}
+
+	@Override
+	public View findFocus() {
+		if (isFocused())
+			return this;
+		return focusedChild != null ? focusedChild.findFocus() : null;
+	}
+
+	@Override
+	public boolean hasFocusable() {
+		if (getVisibility() != VISIBLE)
+			return false;
+		if (super.hasFocusable())
+			return true;
+		if (descendantFocusability != FOCUS_BLOCK_DESCENDANTS)
+			for (View child : children)
+				if (child.hasFocusable())
+					return true;
+		return false;
+	}
+
+	@Override
+	public void requestChildFocus(View child, View focused) {
+		if (descendantFocusability == FOCUS_BLOCK_DESCENDANTS)
+			return;
+		super.unFocus();
+		if (focusedChild != child) {
+			if (focusedChild != null)
+				focusedChild.unFocus();
+			focusedChild = child;
+		}
+		if (parent != null)
+			parent.requestChildFocus(this, focused);
+	}
+
+	@Override
+	public void clearChildFocus(View child) {
+		focusedChild = null;
+		if (parent != null)
+			parent.clearChildFocus(this);
+	}
+
+	@Override
+	public void clearFocus() {
+		if (focusedChild == null) {
+			super.clearFocus();
+		} else {
+			View child = focusedChild;
+			focusedChild = null;
+			child.clearFocus();
+		}
+	}
+
+	@Override
+	void unFocus() {
+		if (focusedChild == null) {
+			super.unFocus();
+		} else {
+			focusedChild.unFocus();
+			focusedChild = null;
+		}
+	}
+
+	/* the view in here that has the focus must let go of it, or it still thinks later that it has it */
+	@Override
+	void gainFocus(int direction, Rect previouslyFocusedRect) {
+		if (focusedChild != null) {
+			focusedChild.unFocus();
+			focusedChild = null;
+		}
+		super.gainFocus(direction, previouslyFocusedRect);
+	}
+
+	/** A group that scrolls overrides this. */
+	@Override
+	public boolean requestChildRectangleOnScreen(View child, Rect rectangle, boolean immediate) {
+		return false;
+	}
+
+	@Override
+	public void focusableViewAvailable(View v) {
+		if (descendantFocusability == FOCUS_BLOCK_DESCENDANTS || getVisibility() != VISIBLE || (isFocused() && descendantFocusability != FOCUS_AFTER_DESCENDANTS))
+			return;
+		if (!isWindowRoot) {
+			if (parent != null)
+				parent.focusableViewAvailable(v);
+			return;
+		}
+		if (!windowShown)
+			return;
+		View focus = findFocus();
+		/* a group that prefers to give the focus to its children does so once there's one */
+		boolean fromGroup = focus instanceof ViewGroup && ((ViewGroup)focus).descendantFocusability == FOCUS_AFTER_DESCENDANTS;
+		if (fromGroup) {
+			ViewParent p = v.getParent();
+			while (p != null && p != focus)
+				p = p.getParent();
+			fromGroup = p == focus;
+		}
+		if (focus == null || fromGroup)
+			v.requestFocus();
+	}
+
+	@Override
+	public boolean requestFocus(int direction, Rect previouslyFocusedRect) {
+		switch (descendantFocusability) {
+			case FOCUS_BLOCK_DESCENDANTS:
+				return super.requestFocus(direction, previouslyFocusedRect);
+			case FOCUS_BEFORE_DESCENDANTS:
+				return super.requestFocus(direction, previouslyFocusedRect) || onRequestFocusInDescendants(direction, previouslyFocusedRect);
+			case FOCUS_AFTER_DESCENDANTS:
+				return onRequestFocusInDescendants(direction, previouslyFocusedRect) || super.requestFocus(direction, previouslyFocusedRect);
+			default:
+				throw new IllegalStateException("descendant focusability must be one of FOCUS_BEFORE_DESCENDANTS, FOCUS_AFTER_DESCENDANTS, FOCUS_BLOCK_DESCENDANTS but is " + descendantFocusability);
+		}
+	}
+
+	protected boolean onRequestFocusInDescendants(int direction, Rect previouslyFocusedRect) {
+		boolean forward = (direction & FOCUS_FORWARD) != 0;
+		int count = children.size();
+		for (int i = 0; i < count; i++) {
+			View child = children.get(forward ? i : count - 1 - i);
+			if (child.getVisibility() == VISIBLE && child.requestFocus(direction, previouslyFocusedRect))
+				return true;
+		}
+		return false;
+	}
+
+	@Override
+	public void addFocusables(ArrayList<View> views, int direction, int focusableMode) {
+		int count = views.size();
+		if (descendantFocusability != FOCUS_AFTER_DESCENDANTS)
+			super.addFocusables(views, direction, focusableMode);
+		if (descendantFocusability == FOCUS_BLOCK_DESCENDANTS)
+			return;
+		for (View child : new ArrayList<View>(children))
+			if (child.getVisibility() == VISIBLE)
+				child.addFocusables(views, direction, focusableMode);
+		if (descendantFocusability == FOCUS_AFTER_DESCENDANTS && views.size() == count)
+			super.addFocusables(views, direction, focusableMode);
+	}
+
+	@Override
+	public View focusSearch(View focused, int direction) {
+		if (isWindowRoot)
+			return FocusFinder.getInstance().findNextFocus(this, focused, direction);
+		return parent != null ? parent.focusSearch(focused, direction) : null;
+	}
+
+	@Override
+	public boolean showContextMenuForChild(View originalView, float x, float y) {
+		return getParent() != null && getParent().showContextMenuForChild(originalView, x, y);
+	}
+
+	@Override
+	public boolean dispatchKeyEvent(KeyEvent event) {
+		if (isFocused())
+			return super.dispatchKeyEvent(event);
+		return focusedChild != null && focusedChild.dispatchKeyEvent(event);
+	}
+
+	@Override
+	public boolean dispatchUnhandledMove(View focused, int direction) {
+		return focusedChild != null && focusedChild.dispatchUnhandledMove(focused, direction);
+	}
+
+	/* before a child is removed; the result is for onFocusedChildRemoved() */
+	private boolean unFocusChild(View child) {
+		if (child != focusedChild)
+			return false;
+		child.unFocus();
+		return true;
+	}
+
+	private void onFocusedChildRemoved(View child) {
+		clearChildFocus(child);
+		refocus(child);
+	}
 
 	public boolean getClipChildren() {
-		return false;
+		return clip_children;
 	}
 
 	@Override
@@ -825,4 +1139,18 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	public void scheduleLayoutAnimation() {}
 
 	public boolean addStatesFromChildren() { return false; }
+
+	private boolean transitionGroup;
+
+	public void setTransitionGroup(boolean isTransitionGroup) {
+		transitionGroup = isTransitionGroup;
+	}
+
+	public boolean isTransitionGroup() {
+		return transitionGroup;
+	}
+
+	protected int getChildDrawingOrder(int childCount, int drawingPosition) {
+		return drawingPosition;
+	}
 }

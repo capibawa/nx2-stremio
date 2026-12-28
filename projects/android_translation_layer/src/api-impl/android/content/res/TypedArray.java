@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2008 The Android Open Source Project
  *
@@ -18,6 +19,7 @@ package android.content.res;
 
 //import android.annotation.AnyRes;
 //import android.annotation.ColorInt;
+import android.graphics.Typeface;
 import android.annotation.Nullable;
 //import android.annotation.StyleableRes;
 import android.graphics.drawable.Drawable;
@@ -897,6 +899,11 @@ public class TypedArray implements AutoCloseable {
 			return mResources.loadDrawable(value, value.resourceId, mTheme);
 		}
 		return null;
+	}
+
+	public Typeface getFont(int index) {
+		int id = getResourceId(index, 0);
+		return id != 0 ? mResources.getFont(id) : null;
 	}
 
 	/**

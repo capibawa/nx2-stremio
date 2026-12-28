@@ -1,43 +1,49 @@
 package android.animation;
 
-public class TimeAnimator extends Animator {
+import android.view.animation.AnimationUtils;
 
-	public interface TimeListener {}
+/** Tells its listener the time on every frame, until it is ended. */
+public class TimeAnimator extends ValueAnimator {
 
-	public void setTimeListener(TimeListener listener) {}
+	public static interface TimeListener {
+		void onTimeUpdate(TimeAnimator animation, long totalTime, long deltaTime);
+	}
 
-	@Override
-	public long getStartDelay() {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'getStartDelay'");
+	private TimeListener listener;
+	private long previousTime = -1;
+
+	public void setTimeListener(TimeListener listener) {
+		this.listener = listener;
 	}
 
 	@Override
-	public void setStartDelay(long startDelay) {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'setStartDelay'");
+	public void start() {
+		previousTime = -1;
+		super.start();
 	}
 
 	@Override
-	public Animator setDuration(long duration) {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'setDuration'");
-	}
-
-	@Override
-	public long getDuration() {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'getDuration'");
-	}
-
-	@Override
-	public void setInterpolator(TimeInterpolator value) {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'setInterpolator'");
-	}
-
-	@Override
-	public boolean isRunning() {
+	boolean animateBasedOnTime(long currentTime) {
+		if (listener != null) {
+			long deltaTime = previousTime < 0 ? 0 : currentTime - previousTime;
+			previousTime = currentTime;
+			listener.onTimeUpdate(this, currentTime - mStartTime, deltaTime);
+		}
 		return false;
 	}
+
+	@Override
+	public void setCurrentPlayTime(long playTime) {
+		long currentTime = AnimationUtils.currentAnimationTimeMillis();
+		mStartTime = Math.max(mStartTime, currentTime - playTime);
+		mStartTimeCommitted = true;
+		animateBasedOnTime(currentTime);
+	}
+
+	/* there are no values to animate */
+	@Override
+	void animateValue(float fraction) {}
+
+	@Override
+	void initAnimation() {}
 }

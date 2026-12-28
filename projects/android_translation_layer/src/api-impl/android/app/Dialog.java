@@ -10,6 +10,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.util.TypedValue;
+import android.view.ContextMenu;
+import android.view.ContextThemeWrapper;
+import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -19,32 +24,64 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager.LayoutParams;
 
-public class Dialog implements Window.Callback, DialogInterface {
+public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callback, View.OnCreateContextMenuListener {
 	protected long nativePtr;
 
 	protected native long nativeInit(long decor_view);
 	private native void nativeSetTitle(long ptr, String title);
 	private native void nativeSetContentView(long ptr, long widget);
-	private native void nativeShow(long ptr);
+	private native void nativeShow(long ptr, int gravity, int x, int y, float dim);
 	private native void nativeClose(long ptr);
 	private native boolean nativeIsShowing(long ptr);
-	private native void nativeSetCanceledOnTouchOutside(long ptr, boolean cancel);
 
 	private Context context;
 	private Window window;
+	private OnCancelListener onCancelListener;
 	private OnDismissListener onDismissListener;
+	private OnKeyListener onKeyListener;
 	private OnShowListener onShowListener;
+	private boolean cancelable = true;
+	private boolean canceled_on_touch_outside;
+	private boolean showing;
 
 	public Dialog(Context context, int themeResId) {
-		this.context = context;
-		window = new Window(context, this);
+		if (themeResId == 0) {
+			TypedValue theme = new TypedValue();
+			context.getTheme().resolveAttribute(R.attr.dialogTheme, theme, true);
+			themeResId = theme.resourceId;
+		}
+		this.context = new ContextThemeWrapper(context, themeResId);
+		window = new Window(this.context, this);
 		nativePtr = nativeInit(window.getDecorView().widget);
+		readTheme();
 
 		window.set_native_window(nativePtr);
 	}
 
 	public Dialog(Context context) {
 		this(context, 0);
+	}
+
+	private void readTheme() {
+		Rect screen = new Rect();
+		window.getDecorView().getWindowVisibleDisplayFrame(screen);
+		TypedArray a = context.obtainStyledAttributes(R.styleable.Window);
+		boolean floating = a.getBoolean(R.styleable.Window_windowIsFloating, false);
+		if (floating) {
+			window.setLayout(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+			int width = screen.width() > screen.height() ? R.styleable.Window_windowMinWidthMajor : R.styleable.Window_windowMinWidthMinor;
+			TypedValue value = a.peekValue(width);
+			if (value != null && value.type == TypedValue.TYPE_FRACTION)
+				window.minimum_width = (int)value.getFraction(screen.width(), screen.width());
+			else
+				window.minimum_width = Math.min(a.getDimensionPixelSize(width, 0), screen.width());
+		}
+		if (a.getBoolean(R.styleable.Window_backgroundDimEnabled, floating))
+			window.addFlags(LayoutParams.FLAG_DIM_BEHIND);
+		window.setDimAmount(a.getFloat(R.styleable.Window_backgroundDimAmount, 0.5f));
+		window.setGravity(Gravity.CENTER);
+		canceled_on_touch_outside = a.getBoolean(R.styleable.Window_windowCloseOnTouchOutside, false);
+		a.recycle();
 	}
 
 	public final boolean requestWindowFeature(int featureId) {
@@ -78,9 +115,13 @@ public class Dialog implements Window.Callback, DialogInterface {
 
 	public void setOwnerActivity(Activity activity) {}
 
-	public void setCancelable(boolean cancelable) {}
+	public void setCancelable(boolean cancelable) {
+		this.cancelable = cancelable;
+	}
 
-	public void setOnCancelListener(OnCancelListener onCancelListener) {}
+	public void setOnCancelListener(OnCancelListener onCancelListener) {
+		this.onCancelListener = onCancelListener;
+	}
 
 	public void setOnDismissListener(OnDismissListener onDismissListener) {
 		this.onDismissListener = onDismissListener;
@@ -96,34 +137,13 @@ public class Dialog implements Window.Callback, DialogInterface {
 			@Override
 			public void run() {
 				onCreate(null);
-				// Read the size of the main window. Floating dialogs should be smaller as specified in the windowMinWidth* attributes.
-				// Non-floating are typically constructed with MATCH_PARENT layout params and thus get the exact size of the main window.
-				// Most non-floating dialogs are technically dialogs, but are expected to behave more like full size activities.
-				Rect displayFrame = new Rect();
-				getWindow().getDecorView().getWindowVisibleDisplayFrame(displayFrame);
-
-				TypedArray a = context.obtainStyledAttributes(R.styleable.Window);
-				if (a.hasValue(R.styleable.Window_windowCloseOnTouchOutside))
-					setCanceledOnTouchOutside(a.getBoolean(R.styleable.Window_windowCloseOnTouchOutside, true));
-				float windowWidthFraction = 1;
-				if (a.getBoolean(R.styleable.Window_windowIsFloating, false)) {
-					if (displayFrame.width() > displayFrame.height())
-						windowWidthFraction = a.getFraction(R.styleable.Window_windowMinWidthMajor, 1, 1, 1);
-					else
-						windowWidthFraction = a.getFraction(R.styleable.Window_windowMinWidthMinor, 1, 1, 1);
-				}
-				a.recycle();
-
-				LayoutParams lp = getWindow().getAttributes();
-				int widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(lp.width >= 0 ? lp.width : (int)(displayFrame.width() * windowWidthFraction),
-				                                                        lp.width == LayoutParams.WRAP_CONTENT ? View.MeasureSpec.AT_MOST : View.MeasureSpec.EXACTLY);
-
-				int heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(lp.height >= 0 ? lp.height : (int)(displayFrame.height()),
-				                                                         lp.height == LayoutParams.WRAP_CONTENT ? View.MeasureSpec.AT_MOST : View.MeasureSpec.EXACTLY);
-
-				getWindow().getDecorView().internalSetDefaultMeasureSpec(widthMeasureSpec, heightMeasureSpec);
-
-				nativeShow(nativePtr);
+				onStart();
+				showing = true;
+				Rect screen = new Rect();
+				window.getDecorView().getWindowVisibleDisplayFrame(screen);
+				LayoutParams lp = window.getAttributes();
+				window.getDecorView().internalSetDefaultMeasureSpec(widthSpec(lp, screen), measureSpec(lp.height, screen.height()));
+				nativeShow(nativePtr, lp.gravity, lp.x, lp.y, (lp.flags & LayoutParams.FLAG_DIM_BEHIND) != 0 ? lp.dimAmount : 0);
 				if (onShowListener != null)
 					onShowListener.onShow(Dialog.this);
 			}
@@ -135,6 +155,27 @@ public class Dialog implements Window.Callback, DialogInterface {
 		}
 	}
 
+	/** Like ViewRootImpl: a window as wide as its content gets the narrowest of three widths that the content fits in. */
+	private int widthSpec(LayoutParams lp, Rect screen) {
+		if (lp.width == LayoutParams.WRAP_CONTENT) {
+			View decor = window.getDecorView();
+			int preferred = context.getResources().getDimensionPixelSize(com.android.internal.R.dimen.config_prefDialogWidth);
+			for (int width : new int[] {preferred, (preferred + screen.width()) / 2}) {
+				int spec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST);
+				decor.measure(spec, measureSpec(lp.height, screen.height()));
+				if (width < screen.width() && (decor.getMeasuredWidthAndState() & View.MEASURED_STATE_TOO_SMALL) == 0)
+					return spec;
+			}
+		}
+		return measureSpec(lp.width, screen.width());
+	}
+
+	private static int measureSpec(int size, int screen) {
+		if (size == LayoutParams.WRAP_CONTENT)
+			return View.MeasureSpec.makeMeasureSpec(screen, View.MeasureSpec.AT_MOST);
+		return View.MeasureSpec.makeMeasureSpec(size >= 0 ? Math.min(size, screen) : screen, View.MeasureSpec.EXACTLY);
+	}
+
 	public boolean isShowing() {
 		return nativeIsShowing(nativePtr);
 	}
@@ -142,18 +183,37 @@ public class Dialog implements Window.Callback, DialogInterface {
 	@Export
 	public void dismiss() {
 		System.out.println("dismissing the Dialog " + Dialog.this);
-		// HACK: dismissing the Dialog takes some time in AOSP, as the request goes back and forth between the application
-		// and the system server. We replicate this behavior by adding 10 ms delay.
-		// This Hack is required for NewPipe RouterActivity which has a race condition. It subscribes an rxJava observable
-		// and immediately calls Dialog.dismiss(). The OnDismissListener would unsubscribes the observable again.
-		new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+		if (Looper.myLooper() == Looper.getMainLooper()) {
+			dismissDialog();
+			return;
+		}
+		new Handler(Looper.getMainLooper()).post(new Runnable() {
 			@Override
 			public void run() {
-				nativeClose(nativePtr);
+				dismissDialog();
+			}
+		});
+	}
+
+	/**
+	 * The window has to be gone when this returns: Compose empties its content next, and one more layout
+	 * would fill it again. The listener's call is a message, as in AOSP: NewPipe's RouterActivity
+	 * dismisses a dialog before it has kept what the listener ends.
+	 */
+	private void dismissDialog() {
+		// Closing the window asks for another dismissal, which has to do nothing.
+		if (!showing)
+			return;
+		showing = false;
+		nativeClose(nativePtr);
+		onStop();
+		new Handler(Looper.getMainLooper()).post(new Runnable() {
+			@Override
+			public void run() {
 				if (onDismissListener != null)
 					onDismissListener.onDismiss(Dialog.this);
 			}
-		}, 10);
+		});
 	}
 
 	public Window getWindow() {
@@ -161,7 +221,7 @@ public class Dialog implements Window.Callback, DialogInterface {
 	}
 
 	public void setCanceledOnTouchOutside(boolean cancel) {
-		nativeSetCanceledOnTouchOutside(nativePtr, cancel);
+		canceled_on_touch_outside = cancel;
 	}
 
 	public class Builder {
@@ -190,14 +250,10 @@ public class Dialog implements Window.Callback, DialogInterface {
 	}
 	@Override
 	public boolean onMenuItemSelected(int featureId, MenuItem item) {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'onMenuItemSelected'");
+		return false;
 	}
 	@Override
-	public void onPanelClosed(int featureId, Menu menu) {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'onPanelClosed'");
-	}
+	public void onPanelClosed(int featureId, Menu menu) {}
 
 	@Override
 	public boolean onMenuOpened(int featureId, Menu menu) {
@@ -205,8 +261,54 @@ public class Dialog implements Window.Callback, DialogInterface {
 		throw new UnsupportedOperationException("Unimplemented method 'onMenuOpened'");
 	}
 
+	@Override
+	public boolean dispatchKeyEvent(KeyEvent event) {
+		if (onKeyListener != null && onKeyListener.onKey(this, event.getKeyCode(), event))
+			return true;
+		return window.superDispatchKeyEvent(event) || event.dispatch(this, window.getDecorView().getKeyDispatcherState(), this);
+	}
+
+	@Override
+	public boolean onKeyDown(int keyCode, KeyEvent event) {
+		return false; // an unhandled Back comes to onBackPressed from the window
+	}
+
+	@Override
+	public boolean onKeyUp(int keyCode, KeyEvent event) {
+		return false;
+	}
+
+	@Override
+	public boolean onKeyLongPress(int keyCode, KeyEvent event) {
+		return false;
+	}
+
+	@Override
+	public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
+		return false;
+	}
+
+	@Override
+	public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo) {}
+
 	protected void onCreate(Bundle savedInstanceState) {
 		System.out.println("- onCreate - Dialog!");
+	}
+
+	protected void onStart() {}
+
+	protected void onStop() {}
+
+	@Export
+	private void onTouchOutside() {
+		if (cancelable && canceled_on_touch_outside)
+			cancel();
+	}
+
+	@Export
+	public void onBackPressed() {
+		if (cancelable)
+			cancel();
 	}
 
 	public void hide() {
@@ -216,6 +318,8 @@ public class Dialog implements Window.Callback, DialogInterface {
 
 	@Override
 	public void cancel() {
+		if (showing && onCancelListener != null)
+			onCancelListener.onCancel(this);
 		dismiss();
 	}
 
@@ -231,7 +335,9 @@ public class Dialog implements Window.Callback, DialogInterface {
 		return false;
 	}
 
-	public void setOnKeyListener(OnKeyListener onKeyListener) {}
+	public void setOnKeyListener(OnKeyListener onKeyListener) {
+		this.onKeyListener = onKeyListener;
+	}
 
 	public View getCurrentFocus() {
 		return null;

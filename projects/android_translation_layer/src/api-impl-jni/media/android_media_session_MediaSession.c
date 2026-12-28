@@ -107,5 +107,7 @@ JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetState(JN
 
 JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetCallback(JNIEnv *env, jobject this, jobject new_callback)
 {
-	callback = _REF(new_callback);
+	if (callback)
+		_UNREF(callback);
+	callback = new_callback ? _REF(new_callback) : NULL;
 }

@@ -14,6 +14,8 @@ import android.graphics.BlendModeColorFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.Outline;
+import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
@@ -42,6 +44,8 @@ public class Drawable {
 
 	private Rect mBounds = new Rect();
 	private int[] mStateSet = new int[0];
+	private int mLevel = 0;
+	private boolean mVisible = true;
 	public long paintable;
 
 	private Callback callback = null;
@@ -70,22 +74,7 @@ public class Drawable {
 	public void setChangingConfigurations(int bitmap) {}
 
 	public ConstantState getConstantState() {
-		return new ConstantState() {
-			@Override
-			public Drawable newDrawable(Resources res) {
-				return Drawable.this;
-			}
-
-			@Override
-			public Drawable newDrawable() {
-				return Drawable.this;
-			}
-
-			@Override
-			public int getChangingConfigurations() {
-				return Drawable.this.getChangingConfigurations();
-			}
-		};
+		return null;
 	}
 
 	public static abstract class ConstantState {
@@ -174,11 +163,13 @@ public class Drawable {
 	}
 
 	public boolean isVisible() {
-		return true;
+		return mVisible;
 	}
 
 	public boolean setVisible(boolean visible, boolean restart) {
-		return false;
+		boolean changed = mVisible != visible;
+		mVisible = visible;
+		return changed;
 	}
 
 	protected static TypedArray obtainAttributes(Resources r, Theme theme, AttributeSet set, int[] attrs) {
@@ -188,10 +179,24 @@ public class Drawable {
 			return r.obtainAttributes(set, attrs);
 	}
 
-	public void clearColorFilter() {}
+	public void clearColorFilter() {
+		setColorFilter(null);
+	}
 
-	public final int getLevel() { return 0; }
-	public final boolean setLevel(int level) { return false; }
+	public final int getLevel() {
+		return mLevel;
+	}
+
+	public final boolean setLevel(int level) {
+		if (mLevel == level)
+			return false;
+		mLevel = level;
+		return onLevelChange(level);
+	}
+
+	protected boolean onLevelChange(int level) {
+		return false;
+	}
 
 	public void setColorFilter(int color, PorterDuff.Mode mode) {
 		setColorFilter(new PorterDuffColorFilter(color, mode));
@@ -243,7 +248,6 @@ public class Drawable {
 
 	/* Copyright (C) 2006 The Android Open Source Project */
 	PorterDuffColorFilter updateTintFilter(PorterDuffColorFilter tintFilter, ColorStateList tint, PorterDuff.Mode tintMode) {
-		System.out.println("updateTintFilter(" + tintFilter + ", " + tint + ", " + tintMode + ")");
 		if (tint == null || tintMode == null) {
 			return null;
 		}
@@ -300,6 +304,21 @@ public class Drawable {
 			case "transition": {
 				return new Drawable();
 			}
+			case "color": {
+				ColorDrawable drawable = new ColorDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
+			case "clip": {
+				ClipDrawable drawable = new ClipDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
+			case "scale": {
+				ScaleDrawable drawable = new ScaleDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
+			}
 			case "ripple": {
 				RippleDrawable drawable = new RippleDrawable();
 				drawable.inflate(resources, parser, attrs, theme);
@@ -316,7 +335,9 @@ public class Drawable {
 				return drawable;
 			}
 			case "nine-patch": {
-				return new NinePatchDrawable(resources, null, null, null, null);
+				NinePatchDrawable drawable = new NinePatchDrawable();
+				drawable.inflate(resources, parser, attrs, theme);
+				return drawable;
 			}
 			case "animation-list": {
 				return new AnimationDrawable();
@@ -342,7 +363,7 @@ public class Drawable {
 	public static Drawable createFromResourceStream(Resources resources, TypedValue value, InputStream is, String file,
 	                                                Object object) {
 		if (!file.endsWith(".9.png")) {
-			final Bitmap bm = BitmapFactory.decodeStream(is);
+			final Bitmap bm = BitmapFactory.decodeResourceStream(resources, value, is, null, null);
 			if (bm == null)
 				return null;
 			return new BitmapDrawable(resources, bm);
@@ -358,7 +379,8 @@ public class Drawable {
 				e.printStackTrace();
 			}
 		}
-		return new NinePatchDrawable(path.toString());
+		boolean has_density = value != null && value.density > TypedValue.DENSITY_DEFAULT && value.density != TypedValue.DENSITY_NONE;
+		return new NinePatchDrawable(path.toString(), has_density ? (float)resources.getDisplayMetrics().densityDpi / value.density : 1);
 	}
 
 	public static Drawable createFromPath(String path) {
@@ -366,7 +388,7 @@ public class Drawable {
 			return null;
 
 		if (path.endsWith(".9.png"))
-			return new NinePatchDrawable(path);
+			return new NinePatchDrawable(path, 1);
 		long paintable = native_paintable_from_path(path);
 		return new Drawable(paintable);
 	}
@@ -377,8 +399,21 @@ public class Drawable {
 
 	public void setAlpha(int alpha) {}
 
+	public int getAlpha() {
+		return 255;
+	}
+
+	public int getOpacity() {
+		return PixelFormat.TRANSLUCENT;
+	}
+
 	public boolean getPadding(Rect padding) {
 		return false;
+	}
+
+	public void getOutline(Outline outline) {
+		outline.setRect(mBounds);
+		outline.setAlpha(0);
 	}
 
 	public void copyBounds(Rect bounds) {
@@ -386,10 +421,10 @@ public class Drawable {
 	}
 
 	public int getMinimumWidth() {
-		return 10; // FIXME
+		return Math.max(getIntrinsicWidth(), 0);
 	}
 	public int getMinimumHeight() {
-		return 10; // FIXME
+		return Math.max(getIntrinsicHeight(), 0);
 	}
 
 	protected void onBoundsChange(Rect bounds) {}
@@ -448,4 +483,10 @@ public class Drawable {
 	protected native void native_draw(long paintable, long snapshot, int width, int height);
 	protected native void native_ref(long paintable);
 	protected native void native_unref(long paintable);
+
+	public void inflate(Resources r, XmlPullParser parser, AttributeSet attrs) throws XmlPullParserException, IOException {
+		inflate(r, parser, attrs, null);
+	}
+
+	public void inflate(Resources r, XmlPullParser parser, AttributeSet attrs, Theme theme) throws XmlPullParserException, IOException {}
 }

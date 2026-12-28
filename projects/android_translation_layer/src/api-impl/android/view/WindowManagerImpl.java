@@ -79,6 +79,34 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
 			// TODO Auto-generated method stub
 			throw new UnsupportedOperationException("Unimplemented method 'requestLayout'");
 		}
+
+		/* the view added to the window manager handles the focus of its window */
+		@Override
+		public void requestChildFocus(View child, View focused) {}
+
+		@Override
+		public void clearChildFocus(View child) {}
+
+		@Override
+		public View focusSearch(View focused, int direction) {
+			return null;
+		}
+
+		@Override
+		public void focusableViewAvailable(View v) {}
+
+		@Override
+		public boolean requestChildRectangleOnScreen(View child, Rect rectangle, boolean immediate) {
+			return false;
+		}
+
+		@Override
+		public boolean showContextMenuForChild(View originalView, float x, float y) {
+			return false;
+		}
+
+		@Override
+		public void createContextMenu(ContextMenu menu) {}
 	}
 
 	public android.view.Display getDefaultDisplay() {
@@ -95,7 +123,9 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
 		view.getWindowVisibleDisplayFrame(displayFrame);
 		view.internalSetDefaultMeasureSpec(View.MeasureSpec.AT_MOST | displayFrame.width(), View.MeasureSpec.AT_MOST | displayFrame.height());
 		WindowManager.LayoutParams windowParams = (WindowManager.LayoutParams)params;
-		native_addView(view.widget, windowParams.type, windowParams.x, windowParams.y, params.width, params.height);
+		if ((windowParams.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0)
+			view.setWindowRoot();
+		native_addView(view.widget, windowParams.type, windowParams.x, windowParams.y, params.width, params.height, view.getElevation() > 0);
 	}
 
 	@Override
@@ -120,7 +150,7 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
 		removeView(view);
 	}
 
-	private static native void native_addView(long widget, int type, int x, int y, int width, int height);
+	private static native void native_addView(long widget, int type, int x, int y, int width, int height, boolean raised);
 	private static native void native_updateViewLayout(long widget, int x, int y, int width, int height);
 	private static native void native_removeView(long widget);
 }

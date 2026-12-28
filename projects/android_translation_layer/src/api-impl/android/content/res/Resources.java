@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2006 The Android Open Source Project
  *
@@ -16,6 +17,9 @@
 
 package android.content.res;
 
+import android.util.SparseArray;
+import android.graphics.Typeface;
+import android.graphics.FontFamily;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.Context;
@@ -1029,6 +1033,75 @@ public class Resources {
 		return loadXmlResourceParser(id, "xml");
 	}
 
+	private final SparseArray<Typeface> fonts = new SparseArray<>();
+
+	/** Null if the resource isn't a file, but the name of a family. */
+	public Typeface getFont(int id) throws NotFoundException {
+		TypedValue value = new TypedValue();
+		getValue(id, value, true);
+		if (value.string == null || !value.string.toString().startsWith("res/"))
+			return null;
+		synchronized (fonts) {
+			Typeface font = fonts.get(id);
+			if (font == null) {
+				font = loadFont(id, value.string.toString());
+				fonts.put(id, font);
+			}
+			return font;
+		}
+	}
+
+	/**
+	 * Loads all fonts of the app, to be done before a text is measured: Pango forgets all it knows about fonts with each new
+	 * one, and for one loaded by another thread it takes the nearest it has until the main thread gets to that.
+	 */
+	public void loadFonts() {
+		boolean found = false;
+		// the app's types and their resources, both with gaps where its build left something out
+		for (int type = 0x7f010000; type > 0 && !found; type += 0x10000) {
+			for (int id = type; id < type + 0x100; id++) {
+				String name = mAssets.getResourceTypeName(id);
+				if (name == null)
+					continue;
+				if (!name.equals("font"))
+					break;
+				getFont(id);
+				found = true;
+			}
+		}
+	}
+
+	/** The resource is a font or an XML file that lists some. */
+	private Typeface loadFont(int id, String file) throws NotFoundException {
+		FontFamily family = new FontFamily();
+		try {
+			if (file.endsWith(".xml")) {
+				XmlResourceParser parser = loadXmlResourceParser(id, "font");
+				for (int type; (type = parser.next()) != XmlPullParser.END_DOCUMENT;) {
+					if (type != XmlPullParser.START_TAG || !parser.getName().equals("font"))
+						continue;
+					int font = 0, weight = -1, italic = -1;
+					// "android:font" or the support library's "app:font"
+					for (int i = 0; i < parser.getAttributeCount(); i++) {
+						switch (parser.getAttributeName(i)) {
+							case "font": font = parser.getAttributeResourceValue(i, 0); break;
+							case "fontWeight": weight = parser.getAttributeIntValue(i, -1); break;
+							case "fontStyle": italic = parser.getAttributeIntValue(i, -1); break;
+						}
+					}
+					family.addFont(openRawResource(font), weight, italic);
+				}
+			} else {
+				family.addFont(openRawResource(id), -1, -1);
+			}
+		} catch (IOException | XmlPullParserException e) {
+			NotFoundException not_found = new NotFoundException("Font resource ID #0x" + Integer.toHexString(id));
+			not_found.initCause(e);
+			throw not_found;
+		}
+		return Typeface.createFromFamiliesWithDefault(new FontFamily[] {family});
+	}
+
 	/**
 	 * Open a data stream for reading a raw resource.  This can only be used
 	 * with resources whose value is the name of an asset files -- that is, it can be
@@ -1704,13 +1777,6 @@ public class Resources {
 			}
 			mMetrics.scaledDensity = mMetrics.density * mConfiguration.fontScale;
 
-			String locale = null;
-			if (mConfiguration.locale != null) {
-				locale = mConfiguration.locale.getLanguage();
-				if (mConfiguration.locale.getCountry() != null) {
-					locale += "-" + mConfiguration.locale.getCountry();
-				}
-			}
 			int width, height;
 			if (mMetrics.widthPixels >= mMetrics.heightPixels) {
 				width = mMetrics.widthPixels;
@@ -1726,7 +1792,7 @@ public class Resources {
 				keyboardHidden = Configuration.KEYBOARDHIDDEN_SOFT;
 			}
 			mAssets.setConfiguration(mConfiguration.mcc, mConfiguration.mnc,
-			                         locale, mConfiguration.orientation,
+			                         mConfiguration.locale.toLanguageTag(), mConfiguration.orientation,
 			                         mConfiguration.touchscreen,
 			                         mConfiguration.densityDpi, mConfiguration.keyboard,
 			                         keyboardHidden, mConfiguration.navigation, width, height,

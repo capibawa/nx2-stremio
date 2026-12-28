@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2011 The Android Open Source Project
  *
@@ -86,13 +87,12 @@ public final class Choreographer {
 			    if (looper == null) {
 				    throw new IllegalStateException("The current thread must have a looper!");
 			    }
-			    return new Choreographer(looper);
+			    return looper == Looper.getMainLooper() ? getMainThreadInstance() : new Choreographer(looper);
 		    }
 	    };
-	// Enable/disable vsync for animations and drawing.
-	private static final boolean USE_VSYNC = false;
+	private static Choreographer sMainThreadInstance;
 	// Enable/disable using the frame time instead of returning now.
-	private static final boolean USE_FRAME_TIME = false;
+	private static final boolean USE_FRAME_TIME = true;
 	// Set a limit to warn about skipped frames.
 	// Skipped frames imply jank.
 	private static final int SKIPPED_FRAME_WARNING_LIMIT = 30;
@@ -156,6 +156,23 @@ public final class Choreographer {
 	 */
 	public static Choreographer getInstance() {
 		return sThreadInstance.get();
+	}
+
+	/**
+	 * @hide
+	 */
+	public static synchronized Choreographer getMainThreadInstance() {
+		if (sMainThreadInstance == null)
+			sMainThreadInstance = new Choreographer(Looper.getMainLooper());
+		return sMainThreadInstance;
+	}
+
+	/** Asks GTK for a frame, which comes to onFrame(); false if there is no window to draw one. Main thread only. */
+	private static native boolean native_requestFrame();
+
+	/** Called by GTK in the update phase of a frame, before it lays out and draws. */
+	private static void onFrame(long frameTimeNanos) {
+		getMainThreadInstance().doFrame(frameTimeNanos, 0);
 	}
 	/**
 	 * The amount of time, in milliseconds, between each frame of the animation.
@@ -403,15 +420,32 @@ public final class Choreographer {
 	private void scheduleFrameLocked(long now) {
 		if (!mFrameScheduled) {
 			mFrameScheduled = true;
-			final long nextFrameTime = Math.max(
-			    mLastFrameTimeNanos / NANOS_PER_MS + sFrameDelay, now);
-			if (DEBUG) {
-				Log.d(TAG, "Scheduling next frame in " + (nextFrameTime - now) + " ms.");
+			if (mLooper != Looper.getMainLooper()) {
+				scheduleTimedFrameLocked(now);
+			} else if (isRunningOnLooperThreadLocked()) {
+				scheduleVsyncLocked(now);
+			} else {
+				Message msg = mHandler.obtainMessage(MSG_DO_SCHEDULE_VSYNC);
+				msg.setAsynchronous(true);
+				mHandler.sendMessageAtFrontOfQueue(msg);
 			}
-			Message msg = mHandler.obtainMessage(MSG_DO_FRAME);
-			msg.setAsynchronous(true);
-			mHandler.sendMessageAtTime(msg, nextFrameTime);
 		}
+	}
+
+	private void scheduleVsyncLocked(long now) {
+		if (!native_requestFrame())
+			scheduleTimedFrameLocked(now);
+	}
+
+	private void scheduleTimedFrameLocked(long now) {
+		final long nextFrameTime = Math.max(
+		    mLastFrameTimeNanos / NANOS_PER_MS + sFrameDelay, now);
+		if (DEBUG) {
+			Log.d(TAG, "Scheduling next frame in " + (nextFrameTime - now) + " ms.");
+		}
+		Message msg = mHandler.obtainMessage(MSG_DO_FRAME);
+		msg.setAsynchronous(true);
+		mHandler.sendMessageAtTime(msg, nextFrameTime);
 	}
 	void doFrame(long frameTimeNanos, int frame) {
 		final long startNanos;
@@ -441,7 +475,7 @@ public final class Choreographer {
 					Log.d(TAG, "Frame time appears to be going backwards.  May be due to a "
 					           + "previously skipped frame.  Waiting for next vsync.");
 				}
-				//scheduleVsyncLocked();
+				scheduleVsyncLocked(SystemClock.uptimeMillis());
 				return;
 			}
 			mFrameScheduled = false;
@@ -483,6 +517,13 @@ public final class Choreographer {
 					recycleCallbackLocked(callbacks);
 					callbacks = next;
 				} while (callbacks != null);
+			}
+		}
+	}
+	void doScheduleVsync() {
+		synchronized (mLock) {
+			if (mFrameScheduled) {
+				scheduleVsyncLocked(SystemClock.uptimeMillis());
 			}
 		}
 	}
@@ -559,7 +600,7 @@ public final class Choreographer {
 					doFrame(System.nanoTime(), 0);
 					break;
 				case MSG_DO_SCHEDULE_VSYNC:
-					Log.d(TAG, "VSYNC not supported!");
+					doScheduleVsync();
 					//doScheduleVsync();
 					break;
 				case MSG_DO_SCHEDULE_CALLBACK:

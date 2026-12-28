@@ -1,6 +1,7 @@
 package android.view;
 
 import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
 import android.animation.TimeInterpolator;
@@ -42,6 +43,9 @@ public class ViewPropertyAnimator {
 		if (animator != null)
 			animator.cancel();
 		start_pending = false;
+		values.clear();
+		startAction = null;
+		endAction = null;
 	}
 
 	public ViewPropertyAnimator setInterpolator(TimeInterpolator interpolator) {
@@ -133,28 +137,43 @@ public class ViewPropertyAnimator {
 		if (listener != null)
 			animator.addListener(listener);
 		if (startAction != null || endAction != null) {
-			animator.addListener(new Animator.AnimatorListener() {
-				@Override
-				public void onAnimationStart(Animator animation) {
-					if (startAction != null)
-						startAction.run();
-				}
-				@Override
-				public void onAnimationEnd(Animator animation) {
-					if (endAction != null)
-						endAction.run();
-				}
-				@Override
-				public void onAnimationCancel(Animator animation) {}
-				@Override
-				public void onAnimationRepeat(Animator animation) {}
-			});
+			animator.addListener(new ActionRunner(startAction, endAction));
+			startAction = null;
+			endAction = null;
 		}
 		animator.setDuration(duration);
 		animator.setStartDelay(startDelay);
 		if (interpolator != null)
 			animator.setInterpolator(interpolator);
 		animator.start();
+	}
+
+	/** The actions are for one animation only, and one that is cancelled doesn't run its end action. */
+	private static class ActionRunner extends AnimatorListenerAdapter {
+		private final Runnable start;
+		private Runnable end;
+
+		ActionRunner(Runnable start, Runnable end) {
+			this.start = start;
+			this.end = end;
+		}
+
+		@Override
+		public void onAnimationStart(Animator animation) {
+			if (start != null)
+				start.run();
+		}
+
+		@Override
+		public void onAnimationCancel(Animator animation) {
+			end = null;
+		}
+
+		@Override
+		public void onAnimationEnd(Animator animation) {
+			if (end != null)
+				end.run();
+		}
 	}
 
 	public ViewPropertyAnimator withEndAction(Runnable runnable) {

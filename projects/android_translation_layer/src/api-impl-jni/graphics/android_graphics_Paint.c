@@ -1,8 +1,13 @@
 #include <glib.h>
 #include <gsk/gsk.h>
 #include <gtk/gtk.h>
+#include <hb-ot.h>
+#include <hb.h>
+#include <math.h>
+#include <pango/pangocairo.h>
 
 #include "../defines.h"
+#include "../util.h"
 #include "AndroidPaint.h"
 #include "pango/pango-font.h"
 
@@ -24,15 +29,33 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Paint_native_1clone(JNIEnv *env, j
 	struct AndroidPaint *clone = g_memdup2(paint, sizeof(struct AndroidPaint));
 	clone->gsk_stroke = gsk_stroke_copy(paint->gsk_stroke);
 	clone->font = pango_font_description_copy(paint->font);
+	if (clone->shader)
+		g_rc_box_acquire(clone->shader);
 	return _INTPTR(clone);
+}
+
+static void android_paint_free(struct AndroidPaint *paint)
+{
+	gsk_stroke_free(paint->gsk_stroke);
+	pango_font_description_free(paint->font);
+	if (paint->shader)
+		android_shader_unref(paint->shader);
+	g_free(paint);
 }
 
 JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1recycle(JNIEnv *env, jclass clazz, jlong paint_ptr)
 {
+	release_on_main_thread((GDestroyNotify)android_paint_free, _PTR(paint_ptr)); /* the shader's count is not atomic */
+}
+
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1shader(JNIEnv *env, jclass clazz, jlong paint_ptr, jlong shader_ptr)
+{
 	struct AndroidPaint *paint = _PTR(paint_ptr);
-	gsk_stroke_free(paint->gsk_stroke);
-	pango_font_description_free(paint->font);
-	g_free(paint);
+	if (shader_ptr)
+		g_rc_box_acquire(_PTR(shader_ptr));
+	if (paint->shader)
+		android_shader_unref(paint->shader);
+	paint->shader = _PTR(shader_ptr);
 }
 
 JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1color(JNIEnv *env, jclass clazz, jlong paint_ptr, jint color)
@@ -141,15 +164,7 @@ JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1text_1size(JNI
 JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1color_1filter(JNIEnv *env, jclass clazz, jlong paint_ptr, jint mode, jint color)
 {
 	struct AndroidPaint *paint = _PTR(paint_ptr);
-	/* clang-format off */
-	graphene_matrix_init_from_float(&paint->color_matrix, (float[]){
-		0, 0, 0, 0,
-		0, 0, 0, 0,
-		0, 0, 0, 0,
-		0, 0, 0, ((color >> 24) & 0xFF) / 255.f,
-	});
-	/* clang-format on */
-	graphene_vec4_init(&paint->color_offset, ((color >> 16) & 0xFF) / 255.f, ((color >> 8) & 0xFF) / 255.f, ((color >> 0) & 0xFF) / 255.f, 0);
+	paint->tint = (GdkRGBA){ ((color >> 16) & 0xFF) / 255.f, ((color >> 8) & 0xFF) / 255.f, (color & 0xFF) / 255.f, ((color >> 24) & 0xFF) / 255.f };
 	paint->use_color_filter = mode != -1;
 }
 
@@ -158,13 +173,9 @@ extern GtkWidget *window;
 JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1get_1text_1bounds(JNIEnv *env, jclass clazz, jlong paint_ptr, jstring text_ptr, jobject bounds)
 {
 	struct AndroidPaint *paint = _PTR(paint_ptr);
-	PangoLayout *layout = pango_layout_new(gtk_widget_get_pango_context(window));
-	pango_layout_set_font_description(layout, paint->font);
-	const char *str = (*env)->GetStringUTFChars(env, text_ptr, NULL);
-	pango_layout_set_text(layout, str, -1);
-	(*env)->ReleaseStringUTFChars(env, text_ptr, str);
+	PangoLayout *layout = android_paint_create_layout(env, paint, text_ptr, FALSE);
 	PangoRectangle rect;
-	pango_layout_get_pixel_extents(layout, NULL, &rect);
+	pango_layout_get_pixel_extents(layout, &rect, NULL);
 	rect.y -= (float)pango_layout_get_baseline(layout) / PANGO_SCALE;
 	if (paint->alignment == PANGO_ALIGN_CENTER)
 		rect.x -= rect.width / 2.f;
@@ -183,40 +194,200 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1align(JNIE
 	paint->alignment = align;
 }
 
+/* The font's bounding box, as a share of its size: Android keeps room for it above and below a text. */
+static void get_bounding_box(PangoFont *font, float *above, float *below)
+{
+	hb_blob_t *head = hb_face_reference_table(hb_font_get_face(pango_font_get_hb_font(font)), HB_TAG('h', 'e', 'a', 'd'));
+	unsigned length;
+	const guint8 *data = (const guint8 *)hb_blob_get_data(head, &length);
+	if (length >= 44) {
+		float units = data[18] << 8 | data[19];
+		*above = (gint16)(data[42] << 8 | data[43]) / units;
+		*below = -(gint16)(data[38] << 8 | data[39]) / units;
+	}
+	hb_blob_destroy(head);
+}
+
+void android_paint_get_metrics(struct AndroidPaint *paint, struct android_font_metrics *metrics)
+{
+	PangoContext *context = gtk_widget_get_pango_context(window);
+	float size = (float)pango_font_description_get_size(paint->font) / PANGO_SCALE;
+	PangoFont *font = pango_context_load_font(context, paint->font);
+	hb_font_extents_t extents;
+	float above = 0, below = 0;
+
+	/* not Pango's own metrics: cairo rounds those up */
+	hb_font_get_h_extents(pango_font_get_hb_font(font), &extents);
+	metrics->ascent = -(float)extents.ascender / PANGO_SCALE;
+	metrics->descent = -(float)extents.descender / PANGO_SCALE;
+	metrics->leading = (float)extents.line_gap / PANGO_SCALE;
+	get_bounding_box(font, &above, &below);
+	metrics->top = MIN(metrics->ascent, -above * size);
+	metrics->bottom = MAX(metrics->descent, below * size);
+	g_object_unref(font);
+}
+
 JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1font_1metrics(JNIEnv *env, jclass clazz, jlong paint_ptr, jobject metrics)
 {
-	struct AndroidPaint *paint = _PTR(paint_ptr);
-	PangoContext *context = gtk_widget_get_pango_context(window);
-	PangoFontMetrics *font_metrics = pango_context_get_metrics(context, paint->font, NULL);
-	float height = (float)pango_font_metrics_get_height(font_metrics) / PANGO_SCALE;
+	struct android_font_metrics m;
+	android_paint_get_metrics(_PTR(paint_ptr), &m);
 	if (metrics) {
-		float ascent = (float)pango_font_metrics_get_ascent(font_metrics) / PANGO_SCALE;
-		float descent = (float)pango_font_metrics_get_descent(font_metrics) / PANGO_SCALE;
-		_SET_FLOAT_FIELD(metrics, "top", -ascent);
-		_SET_FLOAT_FIELD(metrics, "ascent", -ascent);
-		_SET_FLOAT_FIELD(metrics, "descent", descent);
-		_SET_FLOAT_FIELD(metrics, "bottom", descent);
-		_SET_FLOAT_FIELD(metrics, "leading", height - ascent - descent);
+		_SET_FLOAT_FIELD(metrics, "top", m.top);
+		_SET_FLOAT_FIELD(metrics, "ascent", m.ascent);
+		_SET_FLOAT_FIELD(metrics, "descent", m.descent);
+		_SET_FLOAT_FIELD(metrics, "bottom", m.bottom);
+		_SET_FLOAT_FIELD(metrics, "leading", m.leading);
 	}
-	pango_font_metrics_unref(font_metrics);
-	return height;
+	return m.descent - m.ascent + m.leading;
 }
 
 JNIEXPORT jint JNICALL Java_android_graphics_Paint_native_1get_1font_1metrics_1int(JNIEnv *env, jclass clazz, jlong paint_ptr, jobject metrics)
 {
-	struct AndroidPaint *paint = _PTR(paint_ptr);
-	PangoContext *context = gtk_widget_get_pango_context(window);
-	PangoFontMetrics *font_metrics = pango_context_get_metrics(context, paint->font, NULL);
-	int height = ceil((float)pango_font_metrics_get_height(font_metrics) / PANGO_SCALE);
+	struct android_font_metrics m;
+	android_paint_get_metrics(_PTR(paint_ptr), &m);
+	int ascent = lroundf(m.ascent), descent = lroundf(m.descent), leading = lroundf(m.leading);
 	if (metrics) {
-		int ascent = ceil((float)pango_font_metrics_get_ascent(font_metrics) / PANGO_SCALE);
-		int descent = ceil((float)pango_font_metrics_get_descent(font_metrics) / PANGO_SCALE);
-		_SET_INT_FIELD(metrics, "top", -ascent);
-		_SET_INT_FIELD(metrics, "ascent", -ascent);
+		_SET_INT_FIELD(metrics, "top", (int)floorf(m.top));
+		_SET_INT_FIELD(metrics, "ascent", ascent);
 		_SET_INT_FIELD(metrics, "descent", descent);
-		_SET_INT_FIELD(metrics, "bottom", descent);
-		_SET_INT_FIELD(metrics, "leading", height - ascent - descent);
+		_SET_INT_FIELD(metrics, "bottom", (int)ceilf(m.bottom));
+		_SET_INT_FIELD(metrics, "leading", leading);
 	}
-	pango_font_metrics_unref(font_metrics);
-	return height;
+	return descent - ascent + leading;
+}
+
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1typeface(JNIEnv *env, jclass clazz, jlong paint_ptr, jstring family_jstr, jint weight, jboolean italic)
+{
+	struct AndroidPaint *paint = _PTR(paint_ptr);
+	const char *family = family_jstr ? (*env)->GetStringUTFChars(env, family_jstr, NULL) : NULL;
+	if (family) {
+		pango_font_description_set_family(paint->font, family);
+		(*env)->ReleaseStringUTFChars(env, family_jstr, family);
+	} else {
+		pango_font_description_unset_fields(paint->font, PANGO_FONT_MASK_FAMILY);
+	}
+	pango_font_description_set_weight(paint->font, weight);
+	pango_font_description_set_style(paint->font, italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
+}
+
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1letter_1spacing(JNIEnv *env, jclass clazz, jlong paint_ptr, jfloat spacing)
+{
+	((struct AndroidPaint *)_PTR(paint_ptr))->letter_spacing = spacing;
+}
+
+JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1lines(JNIEnv *env, jclass clazz, jlong paint_ptr, jboolean underline, jboolean strike_thru)
+{
+	struct AndroidPaint *paint = _PTR(paint_ptr);
+	paint->underline = underline;
+	paint->strike_thru = strike_thru;
+}
+
+PangoAttrList *android_paint_text_attributes(struct AndroidPaint *paint)
+{
+	PangoAttrList *attrs = NULL;
+	if (paint->letter_spacing || paint->underline || paint->strike_thru)
+		attrs = pango_attr_list_new();
+	if (paint->letter_spacing)
+		pango_attr_list_insert(attrs, pango_attr_letter_spacing_new(paint->letter_spacing * pango_font_description_get_size(paint->font)));
+	if (paint->underline)
+		pango_attr_list_insert(attrs, pango_attr_underline_new(PANGO_UNDERLINE_SINGLE));
+	if (paint->strike_thru)
+		pango_attr_list_insert(attrs, pango_attr_strikethrough_new(TRUE));
+	return attrs;
+}
+
+static hb_font_t *(*create_hb_font)(PangoFont *font);
+static hb_font_funcs_t *whole_widths;
+
+static hb_position_t get_whole_width(hb_font_t *font, void *in_units, hb_codepoint_t glyph, void *user_data)
+{
+	int size, units = hb_face_get_upem(hb_font_get_face(font)) * (PANGO_SCALE / 64);
+	hb_font_get_scale(font, &size, NULL);
+	int width = ((gint64)hb_font_get_glyph_h_advance(in_units, glyph) * size + units / 2) / units;
+	return (width + 32) / 64 * PANGO_SCALE;
+}
+
+static hb_font_t *create_whole_hb_font(PangoFont *font)
+{
+	hb_font_t *exact = create_hb_font(font);
+	hb_font_t *in_units = hb_font_create_sub_font(exact); /* the exact one's widths are rounded to 1/1024 */
+	hb_font_t *whole = hb_font_create_sub_font(exact);
+	int units = hb_face_get_upem(hb_font_get_face(exact));
+	hb_ot_font_set_funcs(in_units);
+	hb_font_set_scale(in_units, units, units);
+	hb_font_set_funcs(whole, whole_widths, in_units, (hb_destroy_func_t)hb_font_destroy);
+	hb_font_destroy(exact);
+	return whole;
+}
+
+/* Letters are as wide as whole pixels on Android: FreeType rounds to 1/64 and then to whole ones. Pango only does the second,
+ * so a space of 4.498 had 4 in place of 5, and lines broke at other words. */
+void android_paint_init(void)
+{
+	PangoContext *context = pango_font_map_create_context(pango_cairo_font_map_get_default());
+	PangoFontDescription *any = pango_font_description_from_string("Sans");
+	PangoFont *font = pango_context_load_font(context, any);
+	PangoFontClass *class = g_type_class_ref(G_OBJECT_TYPE(font));
+	whole_widths = hb_font_funcs_create();
+	hb_font_funcs_set_glyph_h_advance_func(whole_widths, get_whole_width, NULL, NULL);
+	create_hb_font = class->create_hb_font;
+	class->create_hb_font = create_whole_hb_font;
+	g_object_unref(font);
+	pango_font_description_free(any);
+	g_object_unref(context);
+}
+
+/* JNI's own UTF-8 writes characters beyond the first 65536 (emoji) in a way Pango refuses. */
+PangoLayout *android_paint_create_layout(JNIEnv *env, struct AndroidPaint *paint, jstring text, bool rtl)
+{
+	PangoContext *context = gtk_widget_get_pango_context(window);
+	if (rtl) { /* the window's own reads from left to right */
+		context = gtk_widget_create_pango_context(window);
+		pango_context_set_base_dir(context, PANGO_DIRECTION_RTL);
+	}
+	PangoLayout *layout = pango_layout_new(context);
+	if (rtl)
+		g_object_unref(context);
+	pango_layout_set_font_description(layout, paint->font);
+	const jchar *chars = (*env)->GetStringChars(env, text, NULL);
+	GString *str = g_string_new(NULL);
+	for (jsize i = 0, n = (*env)->GetStringLength(env, text); i < n; i++) {
+		gunichar c = chars[i];
+		if (c >= 0xD800 && c < 0xDC00 && i + 1 < n && chars[i + 1] >= 0xDC00 && chars[i + 1] < 0xE000)
+			c = 0x10000 + ((c - 0xD800) << 10) + (chars[++i] - 0xDC00);
+		else if (c == 0 || (c >= 0xD800 && c < 0xE000))
+			c = 0xFFFD;
+		g_string_append_unichar(str, c);
+	}
+	(*env)->ReleaseStringChars(env, text, chars);
+	pango_layout_set_text(layout, str->str, str->len);
+	g_string_free(str, TRUE);
+	PangoAttrList *attrs = android_paint_text_attributes(paint);
+	pango_layout_set_attributes(layout, attrs);
+	if (attrs)
+		pango_attr_list_unref(attrs);
+	return layout;
+}
+
+/* in the paint's style: Stremio's subtitles are drawn a second time with a pen, for their outline */
+void android_paint_draw_layout(struct AndroidPaint *paint, GtkSnapshot *snapshot, PangoLayout *layout, const GdkRGBA *color)
+{
+	if (paint->is_stroke) {
+		GskPathBuilder *builder = gsk_path_builder_new();
+		gsk_path_builder_add_layout(builder, layout);
+		GskPath *path = gsk_path_builder_free_to_path(builder);
+		gtk_snapshot_append_stroke(snapshot, path, paint->gsk_stroke, color);
+		gsk_path_unref(path);
+	}
+	if (paint->is_fill)
+		gtk_snapshot_append_layout(snapshot, layout, color);
+}
+
+JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1measure_1text(JNIEnv *env, jclass clazz, jlong paint_ptr, jstring text)
+{
+	PangoLayout *layout = android_paint_create_layout(env, _PTR(paint_ptr), text, FALSE);
+	int width;
+	pango_layout_get_size(layout, &width, NULL);
+	g_object_unref(layout);
+	return (float)width / PANGO_SCALE;
 }

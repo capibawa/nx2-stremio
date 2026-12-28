@@ -19,6 +19,7 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.PorterDuff;
+import android.graphics.Outline;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -27,9 +28,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.SystemClock;
 import android.os.Vibrator;
+import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.FloatProperty;
 import android.util.LayoutDirection;
@@ -52,14 +55,16 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class WindowId {}
 
-public class View implements Drawable.Callback {
+public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	// --- constants from android source
 
@@ -96,17 +101,7 @@ public class View implements Drawable.Callback {
 	 */
 	private static boolean sIgnoreMeasureCache = false;
 
-	/**
-	 * This view does not want keystrokes. Use with TAKES_FOCUS_MASK when
-	 * calling setFlags.
-	 */
-	private static final int NOT_FOCUSABLE = 0x00000000;
 
-	/**
-	 * This view wants keystrokes. Use with TAKES_FOCUS_MASK when calling
-	 * setFlags.
-	 */
-	private static final int FOCUSABLE = 0x00000001;
 
 	/**
 	 * Mask for use with setFlags indicating bits used for focus.
@@ -639,6 +634,10 @@ public class View implements Drawable.Callback {
 
 	public static final int TEXT_DIRECTION_FIRST_STRONG = 1; // 0x1
 
+	public static final int TEXT_DIRECTION_FIRST_STRONG_LTR = 6; // 0x6
+
+	public static final int TEXT_DIRECTION_FIRST_STRONG_RTL = 7; // 0x7
+
 	public static final int TEXT_DIRECTION_INHERIT = 0; // 0x0
 
 	public static final int TEXT_DIRECTION_LOCALE = 5; // 0x5
@@ -731,7 +730,7 @@ public class View implements Drawable.Callback {
 	}
 
 	public interface OnFocusChangeListener {
-		// TODO
+		void onFocusChange(View v, boolean hasFocus);
 	}
 
 	public interface OnCreateContextMenuListener {
@@ -745,7 +744,7 @@ public class View implements Drawable.Callback {
 		 *            context menu should be shown. This information will vary
 		 *            depending on the class of v.
 		 */
-		//void onCreateContextMenu(ContextMenu menu, View v, ContextMenuInfo menuInfo);
+		void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo);
 	}
 
 	public interface OnDragListener {}
@@ -924,6 +923,8 @@ public class View implements Drawable.Callback {
 	// --- end of subclasses
 
 	public int id = NO_ID;
+	private boolean saveEnabled = true;
+	private boolean saveFromParentEnabled = true;
 	private int system_ui_visibility = 0;
 	public ViewParent parent;
 	public AttributeSet attrs;
@@ -932,6 +933,10 @@ public class View implements Drawable.Callback {
 	private Map<Integer, Object> tags = new HashMap<>();
 	private Object tag;
 	int gravity = -1; // fallback gravity for layout children
+
+	/** the size asked for in the last setLayoutParams(): the params may have been changed in place since */
+	private int paramsWidth;
+	private int paramsHeight;
 
 	int measuredWidth = 0;
 	int measuredHeight = 0;
@@ -943,6 +948,14 @@ public class View implements Drawable.Callback {
 
 	private float translationX = 0;
 	private float translationY = 0;
+	private float translationZ = 0;
+	private float scaleX = 1;
+	private float scaleY = 1;
+	private float rotation = 0;
+	private float pivotX = Float.NaN; // not set: the middle
+	private float pivotY = Float.NaN;
+	private boolean clipToOutline = false;
+	private ViewOutlineProvider outlineProvider = ViewOutlineProvider.BACKGROUND;
 
 	private int scrollX = 0;
 	private int scrollY = 0;
@@ -954,6 +967,8 @@ public class View implements Drawable.Callback {
 	private int oldWidthMeasureSpec = -1;
 	private int oldHeightMeasureSpec = -1;
 	private boolean layoutRequested = true;
+	private boolean layoutRequired; // measured since the last layout
+	private boolean laidOut;
 	private int oldWidth;
 	private int oldHeight;
 	protected boolean haveCustomMeasure = true;
@@ -971,7 +986,8 @@ public class View implements Drawable.Callback {
 	private boolean duplicateParentState = false;
 
 	private Drawable background;
-	private int backgroundTint = 0;
+	private ColorStateList backgroundTint;
+	private PorterDuff.Mode backgroundTintMode;
 	private int mForegroundGravity = Gravity.START | Gravity.TOP;
 
 	private int minWidth = 0;
@@ -981,9 +997,10 @@ public class View implements Drawable.Callback {
 	protected int paddingTop = 0;
 	protected int paddingRight = 0;
 	protected int paddingBottom = 0;
+	/** given as start and end */
+	private boolean paddingRelative;
 
 	private boolean atl_enabled = true;
-	private boolean atl_focusable = true;
 
 	private Handler handler;
 
@@ -1062,8 +1079,9 @@ public class View implements Drawable.Callback {
 
 		TypedArray a = context.obtainStyledAttributes(attrs, com.android.internal.R.styleable.View, defStyle, defStyleRes);
 		this.id = a.getResourceId(com.android.internal.R.styleable.View_id, View.NO_ID);
+		saveEnabled = a.getBoolean(com.android.internal.R.styleable.View_saveEnabled, true);
 		if (a.hasValue(com.android.internal.R.styleable.View_backgroundTint))
-			backgroundTint = a.getColor(com.android.internal.R.styleable.View_backgroundTint, 0);
+			backgroundTint = a.getColorStateList(com.android.internal.R.styleable.View_backgroundTint);
 		if (a.hasValue(com.android.internal.R.styleable.View_background)) {
 			try {
 				Drawable background = a.getDrawable(com.android.internal.R.styleable.View_background);
@@ -1076,8 +1094,18 @@ public class View implements Drawable.Callback {
 			}
 		}
 		if (a.hasValue(com.android.internal.R.styleable.View_focusable)) {
-			atl_focusable = a.getBoolean(com.android.internal.R.styleable.View_focusable, true);
+			TypedValue value = a.peekValue(com.android.internal.R.styleable.View_focusable);
+			if (value.type == TypedValue.TYPE_INT_BOOLEAN)
+				setFocusable(value.data != 0);
+			else
+				setFocusable(FOCUSABLE_AUTO);
 		}
+		if (a.hasValue(com.android.internal.R.styleable.View_focusableInTouchMode))
+			setFocusableInTouchMode(a.getBoolean(com.android.internal.R.styleable.View_focusableInTouchMode, false));
+		nextFocusLeftId = a.getResourceId(com.android.internal.R.styleable.View_nextFocusLeft, NO_ID);
+		nextFocusRightId = a.getResourceId(com.android.internal.R.styleable.View_nextFocusRight, NO_ID);
+		nextFocusUpId = a.getResourceId(com.android.internal.R.styleable.View_nextFocusUp, NO_ID);
+		nextFocusDownId = a.getResourceId(com.android.internal.R.styleable.View_nextFocusDown, NO_ID);
 		if (a.hasValue(com.android.internal.R.styleable.View_visibility)) {
 			visibility = VISIBILITY_FLAGS[a.getInt(com.android.internal.R.styleable.View_visibility, 0)];
 			native_setVisibility(widget, visibility, alpha, atl_enabled);
@@ -1110,22 +1138,24 @@ public class View implements Drawable.Callback {
 				paddingTop = paddingVertical;
 				paddingBottom = paddingVertical;
 			} else {
-				paddingTop = a.getDimensionPixelSize(com.android.internal.R.styleable.View_paddingTop, 0);
-				paddingBottom = a.getDimensionPixelSize(com.android.internal.R.styleable.View_paddingBottom, 0);
+				paddingTop = a.getDimensionPixelSize(com.android.internal.R.styleable.View_paddingTop, paddingTop);
+				paddingBottom = a.getDimensionPixelSize(com.android.internal.R.styleable.View_paddingBottom, paddingBottom);
 			}
 
 			if (paddingHorizontal >= 0) {
 				paddingLeft = paddingHorizontal;
 				paddingRight = paddingHorizontal;
 			} else {
-				paddingLeft = a.getDimensionPixelSize(com.android.internal.R.styleable.View_paddingLeft, 0);
-				paddingRight = a.getDimensionPixelSize(com.android.internal.R.styleable.View_paddingRight, 0);
+				paddingLeft = a.getDimensionPixelSize(com.android.internal.R.styleable.View_paddingLeft, paddingLeft);
+				paddingRight = a.getDimensionPixelSize(com.android.internal.R.styleable.View_paddingRight, paddingRight);
 
 				if (paddingStart >= 0)
 					paddingLeft = paddingStart;
 
 				if (paddingEnd >= 0)
 					paddingRight = paddingEnd;
+
+				paddingRelative = paddingStart >= 0 || paddingEnd >= 0;
 			}
 		}
 
@@ -1138,6 +1168,8 @@ public class View implements Drawable.Callback {
 			int textAlignment = a.getInt(com.android.internal.R.styleable.View_textAlignment, 0);
 			setTextAlignment(textAlignment);
 		}
+		wantedTextDirection = a.getInt(com.android.internal.R.styleable.View_textDirection, TEXT_DIRECTION_INHERIT);
+		wantedLayoutDirection = a.getInt(com.android.internal.R.styleable.View_layoutDirection, LAYOUT_DIRECTION_INHERIT);
 
 		String handlerName = a.getString(com.android.internal.R.styleable.View_onClick);
 		if (handlerName != null)
@@ -1148,6 +1180,33 @@ public class View implements Drawable.Callback {
 			setStateListAnimator(AnimatorInflater.loadStateListAnimator(context, resId));
 		}
 		duplicateParentState = a.getBoolean(com.android.internal.R.styleable.View_duplicateParentState, false);
+		if (a.hasValue(com.android.internal.R.styleable.View_foreground))
+			setForeground(a.getDrawable(com.android.internal.R.styleable.View_foreground));
+		if (a.hasValue(com.android.internal.R.styleable.View_alpha))
+			setAlpha(a.getFloat(com.android.internal.R.styleable.View_alpha, 1));
+		elevation = a.getDimension(com.android.internal.R.styleable.View_elevation, 0);
+		translationZ = a.getDimension(com.android.internal.R.styleable.View_translationZ, 0);
+		setTranslationX(a.getDimension(com.android.internal.R.styleable.View_translationX, 0));
+		setTranslationY(a.getDimension(com.android.internal.R.styleable.View_translationY, 0));
+		setScaleX(a.getFloat(com.android.internal.R.styleable.View_scaleX, 1));
+		setScaleY(a.getFloat(com.android.internal.R.styleable.View_scaleY, 1));
+		setRotation(a.getFloat(com.android.internal.R.styleable.View_rotation, 0));
+		if (a.hasValue(com.android.internal.R.styleable.View_transformPivotX))
+			setPivotX(a.getDimension(com.android.internal.R.styleable.View_transformPivotX, 0));
+		if (a.hasValue(com.android.internal.R.styleable.View_transformPivotY))
+			setPivotY(a.getDimension(com.android.internal.R.styleable.View_transformPivotY, 0));
+		switch (a.getInt(com.android.internal.R.styleable.View_outlineProvider, 0)) {
+			case 1:
+				outlineProvider = null;
+				break;
+			case 2:
+				outlineProvider = ViewOutlineProvider.BOUNDS;
+				break;
+			case 3:
+				outlineProvider = ViewOutlineProvider.PADDED_BOUNDS;
+				break;
+		}
+		setClipToOutline(a.getBoolean(com.android.internal.R.styleable.View_clipToOutline, false));
 		a.recycle();
 	}
 
@@ -1222,17 +1281,36 @@ public class View implements Drawable.Callback {
 			native_drawChildren(widget, ((GskCanvas)canvas).snapshot);
 	}
 
+	private RenderNode childrenNode; // what a group draws its children into
+
 	@Export
 	public void draw(Canvas canvas) {
 		if (canvas instanceof GskCanvas)
 			native_drawBackground(widget, ((GskCanvas)canvas).snapshot);
 		onDraw(canvas);
+		// Compose fills its layers after it has drawn them, so they are looked up once the view is done. A layer's
+		// own canvas does so already, and after this: it would find the children discarded.
+		RenderNode children = null;
+		if (this instanceof ViewGroup && canvas instanceof GskCanvas && !((GskCanvas)canvas).ownsSnapshot()) {
+			if (childrenNode == null)
+				childrenNode = RenderNode.create(null, this);
+			children = childrenNode;
+			children.setClipToBounds(false);
+		}
+		DisplayListCanvas childrenCanvas = children != null ? children.start(getWidth(), getHeight()) : null;
 		// HACK: catch non critical exceptions happening in some composeUI apps
 		try {
-			dispatchDraw(canvas);
+			dispatchDraw(childrenCanvas != null ? childrenCanvas : canvas);
 		} catch (IllegalArgumentException e) {
 			e.printStackTrace();
 		}
+		if (children != null) {
+			children.end(childrenCanvas);
+			((GskCanvas)canvas).drawRenderNode(children);
+			children.discardDisplayList();
+		}
+		if (canvas instanceof GskCanvas)
+			native_drawForeground(widget, ((GskCanvas)canvas).snapshot);
 	}
 
 	public View(Context context) {
@@ -1263,7 +1341,14 @@ public class View implements Drawable.Callback {
 
 		native_setLayoutParams(widget, params.width, params.height, leftMargin, topMargin, rightMargin, bottomMargin);
 
+		// Android lays out again for the next picture even if nothing changed. Here it would be at once, so a
+		// listener that sets the same size after every layout (Stremio's RowSupportFragment) would never let it end.
+		boolean same = params == layout_params && params.width == paramsWidth && params.height == paramsHeight;
 		layout_params = params;
+		paramsWidth = params.width;
+		paramsHeight = params.height;
+		if (!same || !ViewTreeObserver.inGlobalLayout)
+			requestLayout();
 	}
 
 	public ViewGroup.LayoutParams getLayoutParams() {
@@ -1303,7 +1388,9 @@ public class View implements Drawable.Callback {
 
 		@Override
 		public void run() {
-			long_click_done = performLongClick();
+			long_click_done = performLongClick(getWidth() / 2f, getHeight() / 2f);
+			if (long_click_done)
+				setPressed(false); // the release may go to the window that this opened
 		}
 	}
 
@@ -1312,8 +1399,11 @@ public class View implements Drawable.Callback {
 	@Export
 	public boolean onTouchEvent(MotionEvent event) {
 		if (isClickable() || isLongClickable()) {
+			if (!isEnabled())
+				return true;
 			switch (event.getActionMasked()) {
 				case MotionEvent.ACTION_DOWN:
+					setPressed(true);
 					if (isLongClickable()) {
 						cancelLongPress();
 						pendingLongClick = new LongClickRunnable();
@@ -1321,17 +1411,25 @@ public class View implements Drawable.Callback {
 					}
 					return true;
 				case MotionEvent.ACTION_MOVE:
-					if (event.getX() < 0 || event.getY() < 0 || event.getX() > getWidth() || event.getY() > getHeight())
+					if (event.getX() < 0 || event.getY() < 0 || event.getX() > getWidth() || event.getY() > getHeight()) {
 						cancelLongPress();
+						setPressed(false);
+					}
 					return true;
 				case MotionEvent.ACTION_UP:
 					boolean long_click_done = pendingLongClick != null && pendingLongClick.long_click_done;
 					cancelLongPress();
-					if (isClickable() && !long_click_done && event.getX() >= 0 && event.getY() >= 0 && event.getX() <= getWidth() && event.getY() <= getHeight())
-						return performClick();
+					if (isPressed() && !long_click_done) { // the finger is still on it
+						// the first touch only chooses it, if it can be chosen by touch
+						boolean chosen = isFocusableInTouchMode() && !isFocused() && requestFocus();
+						if (!chosen && isClickable())
+							performClick();
+					}
+					setPressed(false);
 					return true;
 				case MotionEvent.ACTION_CANCEL:
 					cancelLongPress();
+					setPressed(false);
 					return true;
 			}
 		}
@@ -1364,6 +1462,19 @@ public class View implements Drawable.Callback {
 		return bottom - top;
 	}
 
+	/* Which methods a class of views has of its own (OWN_... in WrapperWidget.h). Finding them by name takes most of
+	 * the time in which the native side of a view is made: once for each class. */
+	private static final Map<Class<?>, Integer> OWN_METHODS = new ConcurrentHashMap<>();
+	private final int ownMethods = ownMethods(getClass());
+
+	private static int ownMethods(Class<?> type) {
+		Integer known = OWN_METHODS.get(type);
+		if (known == null)
+			OWN_METHODS.put(type, known = native_ownMethods(type));
+		return known;
+	}
+
+	private static native int native_ownMethods(Class<?> type);
 	protected native long native_constructor(Context context, AttributeSet attrs); // will create a custom GtkWidget with a custom drawing function
 	public native void native_setLayoutParams(long widget, int width, int height, int leftMargin, int topMargin, int rightMargin, int bottomMargin);
 	protected native void native_destructor(long widget);
@@ -1400,30 +1511,422 @@ public class View implements Drawable.Callback {
 		this.id = id;
 	}
 
-	public void setOnKeyListener(OnKeyListener l) {}
+
+	/* --- Focus. The rules are Android's; GTK's own focus only matters to its text fields, and follows. --- */
+
+	public static final int NOT_FOCUSABLE = 0x00000000;
+	public static final int FOCUSABLE = 0x00000001;
+	public static final int FOCUSABLE_AUTO = 0x00000010;
+
+	private int focusable = FOCUSABLE_AUTO;
+	private boolean focusableInTouchMode;
+	private boolean focused;
+	private boolean focusedByDefault;
+	private OnFocusChangeListener onFocusChangeListener;
+	private int nextFocusLeftId = NO_ID;
+	private int nextFocusRightId = NO_ID;
+	private int nextFocusUpId = NO_ID;
+	private int nextFocusDownId = NO_ID;
+	private int nextFocusForwardId = NO_ID;
+	boolean isWindowRoot; // receives the window's keys
+
+	public int getFocusable() {
+		return focusable;
+	}
+
+	public final boolean isFocusable() {
+		return focusable == FOCUSABLE_AUTO ? isClickable() : focusable == FOCUSABLE;
+	}
+
+	public final boolean isFocusableInTouchMode() {
+		return focusableInTouchMode;
+	}
 
 	public void setFocusable(boolean focusable) {
-		atl_focusable = focusable;
+		setFocusable(focusable ? FOCUSABLE : NOT_FOCUSABLE);
 	}
-	public void setFocusable(int focusable) {}
-	public void setFocusableInTouchMode(boolean focusableInTouchMode) {}
+
+	public void setFocusable(int focusable) {
+		boolean wasFocusable = isFocusable();
+		this.focusable = focusable;
+		if (focusable == NOT_FOCUSABLE)
+			focusableInTouchMode = false;
+		onFocusableChanged(wasFocusable);
+	}
+
+	public void setFocusableInTouchMode(boolean focusableInTouchMode) {
+		boolean wasFocusable = isFocusable();
+		this.focusableInTouchMode = focusableInTouchMode;
+		if (focusableInTouchMode)
+			focusable = FOCUSABLE;
+		onFocusableChanged(wasFocusable);
+	}
+
+	private void onFocusableChanged(boolean wasFocusable) {
+		if (wasFocusable == isFocusable())
+			return;
+		if (wasFocusable) {
+			if (isFocused())
+				clearFocus();
+		} else if (parent != null && visibility == VISIBLE) {
+			parent.focusableViewAvailable(this);
+		}
+	}
+
+	private boolean canTakeFocus() {
+		return visibility == VISIBLE && isFocusable() && isEnabled() && (!laidOut || isLayoutRequested() || (right > left && bottom > top));
+	}
+
 	public final boolean requestFocus() {
 		return requestFocus(View.FOCUS_DOWN);
 	}
+
 	public final boolean requestFocus(int direction) {
 		return requestFocus(direction, null);
 	}
+
 	public boolean requestFocus(int direction, Rect previouslyFocusedRect) {
-		if (atl_enabled && atl_focusable && visibility == VISIBLE) {
-			nativeRequestFocus(widget, direction);
-			return true;
-		}
-		return false;
+		if (!canTakeFocus())
+			return false;
+		for (ViewParent p = parent; p instanceof ViewGroup; p = p.getParent())
+			if (((ViewGroup)p).getDescendantFocusability() == ViewGroup.FOCUS_BLOCK_DESCENDANTS)
+				return false;
+		if (!focused)
+			gainFocus(direction, previouslyFocusedRect);
+		return true;
 	}
+
+	void gainFocus(int direction, Rect previouslyFocusedRect) {
+		View oldFocus = getRootView().findFocus();
+		focused = true;
+		if (parent != null)
+			parent.requestChildFocus(this, this);
+		nativeRequestFocus(widget, direction);
+		getViewTreeObserver().dispatchOnGlobalFocusChange(oldFocus, this);
+		onFocusChanged(true, direction, previouslyFocusedRect);
+		refreshDrawableState();
+	}
+
 	public final boolean requestFocusFromTouch() {
-		// TODO: if (isInTouchMode()) leave touch mode
 		return requestFocus(View.FOCUS_DOWN);
 	}
+
+	public boolean restoreDefaultFocus() {
+		return requestFocus(View.FOCUS_DOWN);
+	}
+
+	public void clearFocus() {
+		clearFocusInternal(true);
+	}
+
+	/* called when another view gets the focus, or when this one is removed */
+	void unFocus() {
+		clearFocusInternal(false);
+	}
+
+	private void clearFocusInternal(boolean propagate) {
+		if (!focused)
+			return;
+		focused = false;
+		if (propagate && parent != null)
+			parent.clearChildFocus(this);
+		onFocusChanged(false, 0, null);
+		refreshDrawableState();
+		if (propagate)
+			refocus(this);
+	}
+
+	/* there's always a focused view if one can take the focus, since this is never in touch mode */
+	void refocus(View oldFocus) {
+		View root = getRootView();
+		if (root.isWindowRoot && root.requestFocus())
+			return;
+		getViewTreeObserver().dispatchOnGlobalFocusChange(oldFocus, null);
+	}
+
+	protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
+		if (!gainFocus && pendingKeyLongClick != null) { // the release goes to the view that has the focus then
+			removeCallbacks(pendingKeyLongClick);
+			pendingKeyLongClick = null;
+			setPressed(false);
+		}
+		invalidate();
+		if (onFocusChangeListener != null)
+			onFocusChangeListener.onFocusChange(this, gainFocus);
+	}
+
+	public void setOnFocusChangeListener(View.OnFocusChangeListener l) {
+		onFocusChangeListener = l;
+	}
+
+	public OnFocusChangeListener getOnFocusChangeListener() {
+		return onFocusChangeListener;
+	}
+
+	public boolean isFocused() {
+		return focused;
+	}
+
+	public boolean hasFocus() {
+		return focused;
+	}
+
+	public View findFocus() {
+		return focused ? this : null;
+	}
+
+	public boolean hasFocusable() {
+		return visibility == VISIBLE && isEnabled() && isFocusable();
+	}
+
+	public boolean hasExplicitFocusable() {
+		return focusable != FOCUSABLE_AUTO && hasFocusable();
+	}
+
+	public void setFocusedByDefault(boolean focusedByDefault) {
+		this.focusedByDefault = focusedByDefault;
+	}
+
+	public final boolean isFocusedByDefault() {
+		return focusedByDefault;
+	}
+
+	public void getFocusedRect(Rect r) {
+		getDrawingRect(r);
+	}
+
+	public View focusSearch(int direction) {
+		return parent != null ? parent.focusSearch(this, direction) : null;
+	}
+
+	public ArrayList<View> getFocusables(int direction) {
+		ArrayList<View> views = new ArrayList<View>();
+		addFocusables(views, direction);
+		return views;
+	}
+
+	public void addFocusables(ArrayList<View> views, int direction) {
+		addFocusables(views, direction, FOCUSABLES_ALL);
+	}
+
+	public void addFocusables(ArrayList<View> views, int direction, int focusableMode) {
+		if (canTakeFocus() && ((focusableMode & FOCUSABLES_TOUCH_MODE) == 0 || focusableInTouchMode))
+			views.add(this);
+	}
+
+	public void setNextFocusLeftId(int id) {
+		nextFocusLeftId = id;
+	}
+	public int getNextFocusLeftId() {
+		return nextFocusLeftId;
+	}
+	public void setNextFocusRightId(int id) {
+		nextFocusRightId = id;
+	}
+	public int getNextFocusRightId() {
+		return nextFocusRightId;
+	}
+	public void setNextFocusUpId(int id) {
+		nextFocusUpId = id;
+	}
+	public int getNextFocusUpId() {
+		return nextFocusUpId;
+	}
+	public void setNextFocusDownId(int id) {
+		nextFocusDownId = id;
+	}
+	public int getNextFocusDownId() {
+		return nextFocusDownId;
+	}
+	public void setNextFocusForwardId(int id) {
+		nextFocusForwardId = id;
+	}
+	public int getNextFocusForwardId() {
+		return nextFocusForwardId;
+	}
+
+	/* the view the app has set to be the next one in this direction, looked for from here outwards */
+	View findUserSetNextFocus(View root, int direction) {
+		int id;
+		switch (direction) {
+			case FOCUS_LEFT:
+				id = nextFocusLeftId;
+				break;
+			case FOCUS_RIGHT:
+				id = nextFocusRightId;
+				break;
+			case FOCUS_UP:
+				id = nextFocusUpId;
+				break;
+			case FOCUS_DOWN:
+				id = nextFocusDownId;
+				break;
+			case FOCUS_FORWARD:
+				id = nextFocusForwardId;
+				break;
+			default:
+				id = NO_ID;
+		}
+		if (id == NO_ID)
+			return null;
+		for (View v = this; v != null; v = v.parent instanceof View ? (View)v.parent : null) {
+			View found = v.findViewById(id);
+			if (found != null || v == root)
+				return found;
+		}
+		return null;
+	}
+
+	/* --- Keys. They arrive at the window's root and are handed down to the focused view. --- */
+
+	private OnKeyListener onKeyListener;
+	private KeyEvent.DispatcherState keyDispatcherState;
+	private LongClickRunnable pendingKeyLongClick;
+
+	/** makes this the view that gets the keys of the window it's in */
+	public void setWindowRoot() {
+		if (isWindowRoot)
+			return;
+		isWindowRoot = true;
+		if (wantedLayoutDirection == LAYOUT_DIRECTION_INHERIT)
+			setLayoutDirection(getResources().getConfiguration().getLayoutDirection());
+		native_registerWindowRoot(widget);
+	}
+	private native void native_registerWindowRoot(long widget);
+
+	@Export
+	public void onWindowRootMapped() {
+		windowMapped = true;
+		windowShown = false; // for a view that is put in a window again
+		if (laidOut)
+			chooseFirstFocus();
+	}
+
+	/** once the window is on the screen and laid out, since views that were not are passed over */
+	private void chooseFirstFocus() {
+		windowShown = true;
+		View focus = findFocus();
+		if (focus == null)
+			restoreDefaultFocus();
+		else
+			nativeRequestFocus(focus.widget, FOCUS_DOWN);
+	}
+
+	private boolean windowMapped;
+	/** of the root of a window: whether it was on the screen yet, with a layout */
+	boolean windowShown;
+
+	/** a key of the window: to the focused view, or else to move the focus */
+	@Export
+	public boolean dispatchWindowKeyEvent(KeyEvent event) {
+		if (dispatchKeyEvent(event))
+			return true;
+		int direction;
+		switch (event.getKeyCode()) {
+			case KeyEvent.KEYCODE_DPAD_LEFT:
+				direction = FOCUS_LEFT;
+				break;
+			case KeyEvent.KEYCODE_DPAD_RIGHT:
+				direction = FOCUS_RIGHT;
+				break;
+			case KeyEvent.KEYCODE_DPAD_UP:
+				direction = FOCUS_UP;
+				break;
+			case KeyEvent.KEYCODE_DPAD_DOWN:
+				direction = FOCUS_DOWN;
+				break;
+			case KeyEvent.KEYCODE_TAB:
+				direction = event.isShiftPressed() ? FOCUS_BACKWARD : FOCUS_FORWARD;
+				break;
+			default:
+				return android.media.session.MediaSession.dispatchMediaKey(event);
+		}
+		if (event.getAction() == KeyEvent.ACTION_DOWN)
+			moveFocus(direction);
+		return true; // or GTK would move its focus
+	}
+
+	private void moveFocus(int direction) {
+		View focus = findFocus();
+		if (focus == null) {
+			restoreDefaultFocus();
+			return;
+		}
+		View next = focus.focusSearch(direction);
+		if (next != null && next != focus) {
+			Rect rect = new Rect();
+			focus.getFocusedRect(rect);
+			if (this instanceof ViewGroup) {
+				((ViewGroup)this).offsetDescendantRectToMyCoords(focus, rect);
+				((ViewGroup)this).offsetRectIntoDescendantCoords(next, rect);
+			}
+			if (next.requestFocus(direction, rect))
+				return;
+		}
+		dispatchUnhandledMove(focus, direction);
+	}
+
+	public boolean dispatchUnhandledMove(View focused, int direction) {
+		return false;
+	}
+
+	public void setOnKeyListener(OnKeyListener l) {
+		onKeyListener = l;
+	}
+
+	public KeyEvent.DispatcherState getKeyDispatcherState() {
+		View root = getRootView();
+		if (root.keyDispatcherState == null)
+			root.keyDispatcherState = new KeyEvent.DispatcherState();
+		return root.keyDispatcherState;
+	}
+
+	@Export
+	public boolean dispatchKeyEvent(KeyEvent event) {
+		if (onKeyListener != null && isEnabled() && onKeyListener.onKey(this, event.getKeyCode(), event))
+			return true;
+		return event.dispatch(this, getKeyDispatcherState(), this);
+	}
+
+	@Override
+	@Export
+	public boolean onKeyDown(int keyCode, KeyEvent event) {
+		if (!KeyEvent.isConfirmKey(keyCode) || !(isClickable() || isLongClickable()))
+			return false;
+		if (isEnabled() && event.getRepeatCount() == 0) {
+			setPressed(true);
+			removeCallbacks(pendingKeyLongClick);
+			pendingKeyLongClick = new LongClickRunnable();
+			postDelayed(pendingKeyLongClick, ViewConfiguration.getLongPressTimeout());
+		}
+		return true;
+	}
+
+	@Override
+	public boolean onKeyUp(int keyCode, KeyEvent event) {
+		if (!KeyEvent.isConfirmKey(keyCode) || !(isClickable() || isLongClickable()))
+			return false;
+		LongClickRunnable longClick = pendingKeyLongClick;
+		pendingKeyLongClick = null;
+		if (longClick != null) { // else the key went down in another view
+			removeCallbacks(longClick);
+			setPressed(false);
+			if (isEnabled() && isClickable() && !longClick.long_click_done)
+				performClick();
+		}
+		return true;
+	}
+
+	@Override
+	public boolean onKeyLongPress(int keyCode, KeyEvent event) {
+		return false;
+	}
+
+	@Override
+	public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
+		return false;
+	}
+
 	private native void nativeRequestFocus(long widget, int direction);
 
 	private native void nativeSetFullscreen(long widget, boolean fullscreen);
@@ -1542,7 +2045,8 @@ public class View implements Drawable.Callback {
 				window.view_tree_observer = new ViewTreeObserver(window);
 			return window.view_tree_observer;
 		} else {
-			floating_observer = new ViewTreeObserver(null);
+			if (floating_observer == null)
+				floating_observer = new ViewTreeObserver(null);
 			return floating_observer;
 		}
 	}
@@ -1551,6 +2055,8 @@ public class View implements Drawable.Callback {
 
 	public void invalidateDrawable(Drawable drawable) {
 		invalidate();
+		if (drawable == background)
+			invalidateOutline();
 	}
 
 	public void scheduleDrawable(Drawable drawable, Runnable runnable, long time) {
@@ -1582,10 +2088,8 @@ public class View implements Drawable.Callback {
 			child.parent.onDescendantInvalidated(child, this);
 	}
 
-	protected native void native_setBackgroundColor(long widget, int color);
 	public void setBackgroundColor(int color) {
-		background = new ColorDrawable(color);
-		native_setBackgroundColor(widget, color);
+		setBackground(new ColorDrawable(color));
 	}
 
 	native void native_setVisibility(long widget, int visibility, float alpha, boolean sensitive);
@@ -1604,16 +2108,28 @@ public class View implements Drawable.Callback {
 			((ViewGroup)parent).requestLayout();
 		}
 		this.visibility = visibility;
+		if (visibility != VISIBLE && hasFocus())
+			clearFocus();
+		else if (visibility == VISIBLE && parent != null && hasFocusable())
+			parent.focusableViewAvailable(this);
 		native_setVisibility(widget, visibility, alpha, atl_enabled);
 		dispatchVisibilityChanged(this, visibility);
 	}
 
 	public void setPadding(int left, int top, int right, int bottom) {
+		paddingRelative = false;
+		setPaddingInternal(left, top, right, bottom);
+	}
+
+	private void setPaddingInternal(int left, int top, int right, int bottom) {
+		if (left == paddingLeft && top == paddingTop && right == paddingRight && bottom == paddingBottom)
+			return;
 		paddingLeft = left;
 		paddingTop = top;
 		paddingRight = right;
 		paddingBottom = bottom;
 		native_setPadding(widget, left, top, right, bottom);
+		requestLayout();
 	}
 	public native void native_setPadding(long widget, int left, int top, int right, int bottom);
 
@@ -1683,11 +2199,11 @@ public class View implements Drawable.Callback {
 	}
 
 	public int getPaddingStart() {
-		return paddingLeft;
+		return isLayoutRtl() ? paddingRight : paddingLeft;
 	}
 
 	public int getPaddingEnd() {
-		return paddingRight;
+		return isLayoutRtl() ? paddingLeft : paddingRight;
 	}
 
 	public void postInvalidate() {
@@ -1719,7 +2235,7 @@ public class View implements Drawable.Callback {
 	}
 
 	public void addOnAttachStateChangeListener(OnAttachStateChangeListener l) {
-		onAttachStateChangeListener = l;
+		attachListeners.add(l);
 	}
 
 	public Context getContext() {
@@ -1732,7 +2248,6 @@ public class View implements Drawable.Callback {
 		drawableStateChanged();
 	}
 
-	public void setDescendantFocusability(int value) {}
 
 	public void setAccessibilityDelegate(AccessibilityDelegate delegate) {}
 
@@ -1745,7 +2260,9 @@ public class View implements Drawable.Callback {
 	}
 
 	public void setClickable(boolean clickable) {
+		boolean wasFocusable = isFocusable();
 		this.clickable = clickable;
+		onFocusableChanged(wasFocusable);
 	}
 
 	public void setEnabled(boolean enabled) {
@@ -1764,13 +2281,12 @@ public class View implements Drawable.Callback {
 
 	@Export
 	public boolean performLongClick(float x, float y) {
-		if (on_long_click_listener != null) {
-			return on_long_click_listener.onLongClick(this);
-		}
-		return false;
+		if (on_long_click_listener != null && on_long_click_listener.onLongClick(this))
+			return true;
+		return showContextMenu(x, y);
 	}
 	public boolean performLongClick() {
-		return performLongClick(Float.NaN, Float.NaN);
+		return performLongClick(getWidth() / 2f, getHeight() / 2f);
 	}
 	public void setOnLongClickListener(OnLongClickListener listener) {
 		if (!isLongClickable())
@@ -1788,11 +2304,16 @@ public class View implements Drawable.Callback {
 
 	@Export
 	public final void measure(int widthMeasureSpec, int heightMeasureSpec) {
-		if (layoutRequested || widthMeasureSpec != oldWidthMeasureSpec || heightMeasureSpec != oldHeightMeasureSpec) {
+		boolean specs_changed = widthMeasureSpec != oldWidthMeasureSpec || heightMeasureSpec != oldHeightMeasureSpec;
+		oldWidthMeasureSpec = widthMeasureSpec;
+		oldHeightMeasureSpec = heightMeasureSpec;
+		// as on Android, a view that is told to be as large as it is already isn't asked again
+		boolean has_size = widthMeasureSpec == MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY) &&
+		                   heightMeasureSpec == MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY);
+		if (layoutRequested || (specs_changed && !has_size)) {
 			layoutRequested = false;
-			oldWidthMeasureSpec = widthMeasureSpec;
-			oldHeightMeasureSpec = heightMeasureSpec;
 			onMeasure(widthMeasureSpec, heightMeasureSpec);
+			layoutRequired = true;
 		}
 	}
 
@@ -1806,12 +2327,12 @@ public class View implements Drawable.Callback {
 
 	@Export
 	protected int getSuggestedMinimumHeight() {
-		return getMinimumHeight();
+		return background != null ? Math.max(minHeight, background.getMinimumHeight()) : minHeight;
 	}
 
 	@Export
 	protected int getSuggestedMinimumWidth() {
-		return getMinimumWidth();
+		return background != null ? Math.max(minWidth, background.getMinimumWidth()) : minWidth;
 	}
 
 	/**
@@ -1871,19 +2392,36 @@ public class View implements Drawable.Callback {
 
 	public void layout(int l, int t, int r, int b) {
 		this.layouted = true;
+		boolean resized = r - l != right - left || b - t != bottom - top;
 		this.left = l;
 		this.top = t;
 		this.right = r;
 		this.bottom = b;
-		if (this.in_layout)                   // check re-entrancy
-			native_queueAllocate(widget); // GTK is not re-entrant-safe. Queue allocation
-		else
+		if (this.in_layout || layoutRequired) // GTK is not re-entrant-safe. Queue allocation
+			native_queueAllocate(widget); // and GTK would skip a view that has its size already, though its children were measured again
+		if (!this.in_layout)
 			native_layout(widget, l, t, r, b);
+		if (resized)
+			invalidateOutline();
 	}
 
 	/** Helper function to be called from GTKs LayoutManager via JNI */
 	@Export
 	private void layoutInternal(int width, int height) {
+		layouts_running++;
+		try {
+			layoutNow(width, height);
+			// while this counts as a layout, or GTK drops what a view asks for when it gets the focus
+			if (windowMapped && !windowShown)
+				chooseFirstFocus();
+		} finally {
+			if (--layouts_running == 0 && !asked_in_layout.isEmpty())
+				ask_again();
+		}
+	}
+
+	private void layoutNow(int width, int height) {
+		boolean asked = asked_in_layout.contains(this);
 		in_layout = true;
 		// if the layout is triggered from a native widget, we might not have measured yet
 		if (!(parent instanceof ViewGroup) && (width != getMeasuredWidth() || height != getMeasuredHeight())) {
@@ -1899,7 +2437,12 @@ public class View implements Drawable.Callback {
 			for (View child : ((ViewGroup)this).children)
 				child.layouted = false;
 		}
-		onLayout(changed, 0, 0, width, height);
+		// GTK allocates more often than Android lays out, a leanback list would go back to its focused view each time
+		boolean layout = changed || layoutRequired || layoutRequested;
+		layoutRequired = false;
+		if (layout)
+			onLayout(changed, 0, 0, width, height);
+		laidOut = true;
 		// ReactViewGroup has onLayout implemented as no-op, so we need to walk children ourself in such cases
 		if (this instanceof ViewGroup) {
 			for (View child : ((ViewGroup)this).children) {
@@ -1907,13 +2450,17 @@ public class View implements Drawable.Callback {
 					child.layout(child.left, child.top, child.right, child.bottom);
 			}
 		}
-		if (on_layout_change_listeners != null) {
+		if (layout && on_layout_change_listeners != null) {
 			for (OnLayoutChangeListener on_layout_change_listener : on_layout_change_listeners)
 				on_layout_change_listener.onLayoutChange(this, left, top, right, bottom, left, top, left + oldWidth, top + oldHeight);
 		}
 		oldWidth = width;
 		oldHeight = height;
 		in_layout = false;
+		// As on Android, what a view asks in its own layout doesn't count, or it would be laid out for each picture.
+		// What it asked before does: a RecyclerView lays it out again with the old size.
+		if (!asked)
+			asked_in_layout.remove(this);
 	}
 
 	/** Prefill the measureSpec cache, so that AndroidLayout can use it from native code if GTK measure spec is incomplete */
@@ -1945,17 +2492,38 @@ public class View implements Drawable.Callback {
 	}
 
 	public void setBackgroundDrawable(Drawable backgroundDrawable) {
-		this.background = backgroundDrawable;
-		if (backgroundDrawable instanceof ColorDrawable) {
-			native_setBackgroundColor(widget, ((ColorDrawable)backgroundDrawable).getColor());
+		if (background == backgroundDrawable)
 			return;
+		int old_width = getSuggestedMinimumWidth();
+		int old_height = getSuggestedMinimumHeight();
+		if (background != null)
+			background.setCallback(null);
+		background = backgroundDrawable;
+		if (background != null) {
+			background.setCallback(this);
+			applyBackgroundTint();
+			if (background.isStateful())
+				background.setState(getDrawableState());
+			Rect padding = new Rect();
+			if (background.getPadding(padding))
+				setPaddingInternal(padding.left, padding.top, padding.right, padding.bottom);
 		}
-		if (backgroundDrawable != null) {
-			backgroundDrawable.setCallback(this);
-			if (backgroundTint != 0)
-				backgroundDrawable.setTint(backgroundTint);
-		}
-		native_setBackgroundDrawable(widget, backgroundDrawable != null ? backgroundDrawable.paintable : 0);
+		invalidateOutline();
+		native_setBackgroundDrawable(widget, background != null ? background.paintable : 0);
+		if (old_width != getSuggestedMinimumWidth() || old_height != getSuggestedMinimumHeight())
+			requestLayout();
+	}
+
+	private void applyBackgroundTint() {
+		if (background == null || backgroundTint == null && backgroundTintMode == null)
+			return;
+		background.mutate();
+		if (backgroundTint != null)
+			background.setTintList(backgroundTint);
+		if (backgroundTintMode != null)
+			background.setTintMode(backgroundTintMode);
+		if (background.isStateful())
+			background.setState(getDrawableState());
 	}
 
 	public int getOverScrollMode() { return 0; }
@@ -1967,21 +2535,62 @@ public class View implements Drawable.Callback {
 	public void setScrollContainer(boolean isScrollContainer) {}
 
 	public boolean removeCallbacks(Runnable action) {
-		getHandler().removeCallbacks(action);
+		if (action != null) {
+			getHandler().removeCallbacks(action);
+			Choreographer.getMainThreadInstance().removeCallbacks(Choreographer.CALLBACK_ANIMATION, action, null);
+		}
 		return true;
 	}
 
 	public void requestLayout() {
-		native_requestLayout(widget);
-		View view = this;
-		while (!view.layoutRequested) {
-			view.layoutRequested = true;
-			if (view.parent instanceof View)
-				view = (View)view.parent;
-			else
-				break;
+		boolean first = layouts_running > 0 && !asks_for_layout && isAttachedToWindow();
+		if (first) {
+			asks_for_layout = true;
+			if (!asked_in_layout.contains(this))
+				asked_in_layout.add(this);
 		}
-	};
+		native_requestLayout(widget);
+		layoutRequested = true;
+		// each parent is asked, not only marked: a RecyclerView that is scrolling takes no notice
+		if (parent instanceof View && !((View)parent).layoutRequested)
+			((View)parent).requestLayout();
+		if (first)
+			asks_for_layout = false;
+	}
+
+	/* A RecyclerView takes no notice either while it lays out its children, and they would keep their old size.
+	 * As on Android, the views that asked during a layout and got no answer in it ask again after it. */
+	private static int layouts_running;
+	private static boolean asks_for_layout; // a view does, and through it its parents
+	private static final ArrayList<View> asked_in_layout = new ArrayList<>();
+
+	/* or a parent of it */
+	private boolean isGone() {
+		return visibility == GONE || (parent instanceof View && ((View)parent).isGone());
+	}
+
+	private static void ask_again() {
+		final ArrayList<View> views = new ArrayList<>();
+		for (View view : asked_in_layout) {
+			if (view.layoutRequested && view.isAttachedToWindow() && !view.isGone())
+				views.add(view);
+		}
+		asked_in_layout.clear();
+		if (views.isEmpty())
+			return;
+		views.get(0).post(new Runnable() {
+			@Override
+			public void run() {
+				// their parents are marked already and would not be asked
+				for (View view : views) {
+					for (View v = view; v != null && v.layoutRequested; v = v.parent instanceof View ? (View)v.parent : null)
+						v.layoutRequested = false;
+				}
+				for (View view : views)
+					view.requestLayout();
+			}
+		});
+	}
 
 	public void setOverScrollMode(int mode) {}
 
@@ -2025,7 +2634,13 @@ public class View implements Drawable.Callback {
 		return true;
 	}
 
-	public void setSaveFromParentEnabled(boolean enabled) {}
+	public void setSaveFromParentEnabled(boolean enabled) {
+		saveFromParentEnabled = enabled;
+	}
+
+	public boolean isSaveFromParentEnabled() {
+		return saveFromParentEnabled;
+	}
 
 	public void setTag(int key, Object tag) {
 		tags.put(key, tag);
@@ -2085,22 +2700,15 @@ public class View implements Drawable.Callback {
 		}
 	}
 
-	public float getRotation() { return 0.f; }
+	public float getRotation() {
+		return rotation;
+	}
 
 	public void bringToFront() {}
 
 	public boolean isEnabled() { return atl_enabled; }
-	private static native boolean nativeHasFocus(long widget);
-	public boolean hasFocus() {
-		return nativeHasFocus(widget);
-	}
 	public boolean isLayoutRequested() { return layoutRequested; }
 	public int getBaseline() { return -1; }
-	public boolean hasFocusable() { return false; }
-	private static native boolean nativeIsFocused(long widget);
-	public boolean isFocused() {
-		return nativeIsFocused(widget);
-	}
 
 	public void clearAnimation() {}
 
@@ -2120,16 +2728,26 @@ public class View implements Drawable.Callback {
 	}
 
 	public void setTranslationX(float translationX) {
-		this.translationX = translationX;
-		if (parent instanceof View)
-			((View)parent).native_queueAllocate(((View)parent).widget);
+		if (this.translationX != translationX) {
+			this.translationX = translationX;
+			transformChanged();
+		}
 	}
 
 	public void setTranslationY(float translationY) {
-		this.translationY = translationY;
-		if (parent instanceof View)
-			((View)parent).native_queueAllocate(((View)parent).widget);
+		if (this.translationY != translationY) {
+			this.translationY = translationY;
+			transformChanged();
+		}
 	}
+
+	private void transformChanged() {
+		// A layout on its way moves the view itself. None comes for a view alone: a RecyclerView leaves out a child
+		// that is moving out of it, which would stand still if it asked for one, as its picture had arrived.
+		boolean layoutComes = layoutRequested && !(parent instanceof View && !((View)parent).layoutRequested);
+		native_setTransform(widget, translationX, translationY, scaleX, scaleY, rotation, pivotX, pivotY, layoutComes);
+	}
+	private native void native_setTransform(long widget, float translationX, float translationY, float scaleX, float scaleY, float rotation, float pivotX, float pivotY, boolean layoutComes);
 
 	public void setX(float x) {
 		setTranslationX(x - left);
@@ -2193,16 +2811,59 @@ public class View implements Drawable.Callback {
 	}
 
 	public static class BaseSavedState extends AbsSavedState {
+		public BaseSavedState(Parcel source) {
+			super(source);
+		}
+
+		public BaseSavedState(Parcel source, ClassLoader loader) {
+			super(source, loader);
+		}
+
+		public BaseSavedState(Parcelable superState) {
+			super(superState);
+		}
+
+		public static final Parcelable.Creator<BaseSavedState> CREATOR = new Parcelable.ClassLoaderCreator<BaseSavedState>() {
+			@Override
+			public BaseSavedState createFromParcel(Parcel in) {
+				return new BaseSavedState(in);
+			}
+
+			@Override
+			public BaseSavedState createFromParcel(Parcel in, ClassLoader loader) {
+				return new BaseSavedState(in, loader);
+			}
+
+			@Override
+			public BaseSavedState[] newArray(int size) {
+				return new BaseSavedState[size];
+			}
+		};
 	}
 
-	public void clearFocus() {}
 
 	public static View inflate(Context context, int resource, ViewGroup root) {
 		LayoutInflater factory = LayoutInflater.from(context);
 		return factory.inflate(resource, root);
 	}
 
-	public void saveHierarchyState(SparseArray<Parcelable> array) {}
+	/* A fragment saves its page this way before it lets go of the views, and
+	 * fills the new ones when one comes back: where a list was, what had the focus. */
+	public void saveHierarchyState(SparseArray<Parcelable> container) {
+		dispatchSaveInstanceState(container);
+	}
+
+	protected void dispatchSaveInstanceState(SparseArray<Parcelable> container) {
+		if (id == NO_ID || !saveEnabled)
+			return;
+		Parcelable state = onSaveInstanceState();
+		if (state != null)
+			container.put(id, state);
+	}
+
+	protected Parcelable onSaveInstanceState() {
+		return BaseSavedState.EMPTY_STATE;
+	}
 
 	public void setDuplicateParentStateEnabled(boolean enabled) {
 		duplicateParentState = enabled;
@@ -2220,15 +2881,49 @@ public class View implements Drawable.Callback {
 
 	public void jumpDrawablesToCurrentState() {}
 
-	public void setOnFocusChangeListener(View.OnFocusChangeListener l) {}
 
 	public boolean hasWindowFocus() { return true; }
 
-	public void setSaveEnabled(boolean enabled) {}
+	public void setSaveEnabled(boolean enabled) {
+		saveEnabled = enabled;
+	}
+
+	public boolean isSaveEnabled() {
+		return saveEnabled;
+	}
 
 	public boolean willNotDraw() { return false; }
 
-	public void setOnCreateContextMenuListener(View.OnCreateContextMenuListener l) {}
+	private OnCreateContextMenuListener onCreateContextMenuListener;
+
+	public void setOnCreateContextMenuListener(View.OnCreateContextMenuListener l) {
+		if (!isLongClickable())
+			setLongClickable(true);
+		onCreateContextMenuListener = l;
+	}
+
+	public boolean showContextMenu() {
+		return showContextMenu(getWidth() / 2f, getHeight() / 2f);
+	}
+
+	public boolean showContextMenu(float x, float y) {
+		return getParent() != null && getParent().showContextMenuForChild(this, x, y);
+	}
+
+	public void createContextMenu(ContextMenu menu) {
+		ContextMenu.ContextMenuInfo menuInfo = getContextMenuInfo();
+		onCreateContextMenu(menu);
+		if (onCreateContextMenuListener != null)
+			onCreateContextMenuListener.onCreateContextMenu(menu, this, menuInfo);
+		if (getParent() != null)
+			getParent().createContextMenu(menu);
+	}
+
+	protected ContextMenu.ContextMenuInfo getContextMenuInfo() {
+		return null;
+	}
+
+	protected void onCreateContextMenu(ContextMenu menu) {}
 
 	protected void onAnimationStart() {}
 
@@ -2265,11 +2960,55 @@ public class View implements Drawable.Callback {
 
 	public void setOnApplyWindowInsetsListener(View.OnApplyWindowInsetsListener l) {}
 
-	public final boolean isFocusable() { return atl_focusable; }
 	public boolean isClickable() { return clickable; }
 	public boolean isLongClickable() { return longclickable; }
 
-	public int getLayoutDirection() { return LAYOUT_DIRECTION_LTR; }
+	private int wantedLayoutDirection;
+	/** what that comes to; it stays LAYOUT_DIRECTION_INHERIT until a parent knows its own */
+	private int layoutDirection = LAYOUT_DIRECTION_INHERIT;
+
+	public int getLayoutDirection() {
+		return isLayoutRtl() ? LAYOUT_DIRECTION_RTL : LAYOUT_DIRECTION_LTR;
+	}
+
+	public boolean isLayoutRtl() {
+		return layoutDirection == LAYOUT_DIRECTION_RTL;
+	}
+
+	public boolean isLayoutDirectionResolved() {
+		return layoutDirection != LAYOUT_DIRECTION_INHERIT;
+	}
+
+	public void setLayoutDirection(int layoutDirection) {
+		if (wantedLayoutDirection != layoutDirection) {
+			wantedLayoutDirection = layoutDirection;
+			resolveLayoutDirection();
+			requestLayout();
+		}
+	}
+
+	/** Android does this before the next layout. Returns whether something changed for this view. */
+	boolean resolveLayoutDirection() {
+		int direction = wantedLayoutDirection;
+		if (direction == LAYOUT_DIRECTION_LOCALE)
+			direction = TextUtils.getLayoutDirectionFromLocale(Locale.getDefault());
+		else if (direction == LAYOUT_DIRECTION_INHERIT && parent instanceof View)
+			direction = ((View)parent).layoutDirection;
+		if (direction == LAYOUT_DIRECTION_INHERIT || direction == layoutDirection)
+			return false;
+		boolean turned = (direction == LAYOUT_DIRECTION_RTL) != isLayoutRtl();
+		layoutDirection = direction;
+		if (turned) {
+			if (layout_params != null)
+				setLayoutParams(layout_params);
+			if (paddingRelative)
+				setPaddingInternal(paddingRight, paddingTop, paddingLeft, paddingBottom);
+		}
+		onRtlPropertiesChanged(direction);
+		return true;
+	}
+
+	public void onRtlPropertiesChanged(int layoutDirection) {}
 
 	public void setBackground(Drawable background) {
 		setBackgroundDrawable(background);
@@ -2277,22 +3016,23 @@ public class View implements Drawable.Callback {
 
 	private float elevation;
 	public void setElevation(float elevation) {
+		if (this.elevation == elevation)
+			return;
 		this.elevation = elevation;
+		invalidateOutline();
 	}
 	public float getElevation() {
 		return elevation;
 	}
 
-	public boolean isLaidOut() { return true; }
+	public boolean isLaidOut() { return laidOut; }
 
 	public void postOnAnimation(Runnable action) {
-		postDelayed(action, 1000 / 60);
+		postOnAnimationDelayed(action, 0);
 	}
 
 	public void postOnAnimationDelayed(Runnable action, long delayMillis) {
-		if (delayMillis < 1000 / 60)
-			delayMillis = 1000 / 60;
-		postDelayed(action, delayMillis);
+		Choreographer.getMainThreadInstance().postCallbackDelayed(Choreographer.CALLBACK_ANIMATION, action, null, delayMillis);
 	}
 
 	public void setHorizontalScrollBarEnabled(boolean enabled) {}
@@ -2300,10 +3040,18 @@ public class View implements Drawable.Callback {
 	public void setVerticalScrollBarEnabled(boolean enabled) {}
 
 	public void postInvalidateOnAnimation() {
-		postInvalidate();
+		postOnAnimation(new Runnable() {
+			@Override
+			public void run() {
+				invalidate();
+			}
+		});
 	}
 
-	public void setPaddingRelative(int start, int top, int end, int bottom) {}
+	public void setPaddingRelative(int start, int top, int end, int bottom) {
+		paddingRelative = true;
+		setPaddingInternal(isLayoutRtl() ? end : start, top, isLayoutRtl() ? start : end, bottom);
+	}
 
 	private native boolean nativeIsAttachedToWindow(long widget);
 	public boolean isAttachedToWindow() {
@@ -2326,14 +3074,18 @@ public class View implements Drawable.Callback {
 
 	public float getAlpha() { return alpha; }
 
-	public View findFocus() { return this; }
 
 	public int getMinimumHeight() { return minHeight; }
 	public int getMinimumWidth() { return minWidth; }
 
 	public boolean isNestedScrollingEnabled() { return false; }
 
-	public void setClipToOutline(boolean clipToOutline) {}
+	public void setClipToOutline(boolean clipToOutline) {
+		if (this.clipToOutline != clipToOutline) {
+			this.clipToOutline = clipToOutline;
+			updateOutline();
+		}
+	}
 
 	public boolean hasTransientState() { return false; }
 
@@ -2341,8 +3093,14 @@ public class View implements Drawable.Callback {
 		cancelLongPress();
 	}
 
-	public ViewOutlineProvider getOutlineProvider() { return new ViewOutlineProvider(); }
-	public void setOutlineProvider(ViewOutlineProvider provider) {}
+	public ViewOutlineProvider getOutlineProvider() {
+		return outlineProvider;
+	}
+
+	public void setOutlineProvider(ViewOutlineProvider provider) {
+		outlineProvider = provider;
+		invalidateOutline();
+	}
 
 	public void setStateListAnimator(StateListAnimator stateListAnimator) {
 		if (stateListAnimator != null && stateListAnimator.enabledAnimator != null) {
@@ -2371,13 +3129,29 @@ public class View implements Drawable.Callback {
 		}
 	}
 
-	public boolean isLayoutDirectionResolved() { return true; }
-
 	public boolean canResolveLayoutDirection() { return true; }
 
-	public boolean isPaddingRelative() { return false; }
+	public boolean isPaddingRelative() { return paddingRelative; }
 
-	public void setForeground(Drawable foreground) {}
+	private Drawable foreground;
+
+	public Drawable getForeground() {
+		return foreground;
+	}
+
+	public void setForeground(Drawable foreground) {
+		if (this.foreground != null)
+			this.foreground.setCallback(null);
+		this.foreground = foreground;
+		if (foreground != null) {
+			foreground.setCallback(this);
+			if (foreground.isStateful())
+				foreground.setState(getDrawableState());
+		}
+		native_setForegroundDrawable(widget, foreground != null ? foreground.paintable : 0);
+	}
+	private native void native_setForegroundDrawable(long widget, long paintable);
+	private native void native_drawForeground(long widget, long snapshot);
 
 	public int getForegroundGravity() { return mForegroundGravity; }
 
@@ -2390,7 +3164,7 @@ public class View implements Drawable.Callback {
 	public void stopNestedScroll() {}
 
 	public long getDrawingTime() {
-		return System.currentTimeMillis();
+		return SystemClock.uptimeMillis();
 	}
 
 	private boolean keepScreenOn = false;
@@ -2407,22 +3181,21 @@ public class View implements Drawable.Callback {
 
 	@Export
 	protected void onAttachedToWindow() {
-		if (onAttachStateChangeListener != null) {
-			onAttachStateChangeListener.onViewAttachedToWindow(this);
-		}
-		if (keepScreenOn)
-			native_keep_screen_on(widget, true);
 		if (floating_observer != null) {
 			getViewTreeObserver().merge(floating_observer);
 			floating_observer = null;
 		}
+		if (keepScreenOn)
+			native_keep_screen_on(widget, true);
+		for (OnAttachStateChangeListener listener : attachListeners)
+			listener.onViewAttachedToWindow(this);
 	}
 
 	@Export
 	protected void onDetachedFromWindow() {
-		if (onAttachStateChangeListener != null) {
-			onAttachStateChangeListener.onViewDetachedFromWindow(this);
-		}
+		laidOut = false;
+		for (OnAttachStateChangeListener listener : attachListeners)
+			listener.onViewDetachedFromWindow(this);
 		if (keepScreenOn)
 			native_keep_screen_on(widget, false);
 	}
@@ -2430,12 +3203,18 @@ public class View implements Drawable.Callback {
 	public void setLayerType(int layerType, Paint paint) {}
 
 	public float getZ() {
-		return elevation;
+		return elevation + translationZ;
 	}
 
 	protected void onSizeChanged(int w, int h, int oldw, int oldh) {}
 
-	public void setBackgroundTintList(ColorStateList tint) {}
+	public void setBackgroundTintList(ColorStateList tint) {
+		backgroundTint = tint;
+		if (background != null) {
+			background.setTintList(tint);
+			applyBackgroundTint();
+		}
+	}
 
 	protected int computeHorizontalScrollRange() {
 		return getWidth();
@@ -2455,7 +3234,25 @@ public class View implements Drawable.Callback {
 
 	public void setAccessibilityLiveRegion(int mode) {}
 
-	public void invalidateOutline() {}
+	public void invalidateOutline() {
+		if (clipToOutline || has_shadow || getZ() > 0)
+			updateOutline();
+	}
+
+	private boolean has_shadow = false;
+
+	/** Only a rounded rectangle clips or has a shadow. */
+	private void updateOutline() {
+		Outline outline = new Outline();
+		outline.setAlpha(1);
+		if (outlineProvider != null)
+			outlineProvider.getOutline(this, outline);
+		boolean round = outline.mMode == Outline.MODE_ROUND_RECT;
+		has_shadow = round && getZ() > 0 && outline.getAlpha() > 0;
+		native_setOutline(widget, round && clipToOutline, outline.mRect.left, outline.mRect.top, outline.mRect.right, outline.mRect.bottom, round ? outline.mRadius : 0,
+		                  outlineProvider == ViewOutlineProvider.BACKGROUND, has_shadow ? getZ() : 0, outline.getAlpha(), getResources().getDisplayMetrics().density);
+	}
+	private native void native_setOutline(long widget, boolean clips, int left, int top, int right, int bottom, float radius, boolean own, float z, float alpha, float density);
 
 	public int getMeasuredWidthAndState() {
 		return measuredWidth;
@@ -2474,11 +3271,9 @@ public class View implements Drawable.Callback {
 		}
 	}
 
-	private OnAttachStateChangeListener onAttachStateChangeListener;
+	private final CopyOnWriteArrayList<OnAttachStateChangeListener> attachListeners = new CopyOnWriteArrayList<>();
 	public void removeOnAttachStateChangeListener(OnAttachStateChangeListener listener) {
-		if (onAttachStateChangeListener == listener) {
-			onAttachStateChangeListener = null;
-		}
+		attachListeners.remove(listener);
 	}
 
 	@Export
@@ -2503,24 +3298,13 @@ public class View implements Drawable.Callback {
 
 	public boolean hasOnClickListeners() { return false; }
 
-	public void setTextAlignment(int textAlignment) {
-		String[] classesToRemove = {"ATL-text-align-left", "ATL-text-align-center", "ATL-text-align-right"};
-		native_removeClasses(widget, classesToRemove);
+	private int text_alignment = TEXT_ALIGNMENT_INHERIT;
 
-		switch (textAlignment) {
-			case TEXT_ALIGNMENT_CENTER:
-				native_addClass(widget, "ATL-text-align-center");
-				break;
-			case TEXT_ALIGNMENT_TEXT_START:
-			case TEXT_ALIGNMENT_VIEW_START:
-				native_addClass(widget, "ATL-text-align-left");
-				break;
-			case TEXT_ALIGNMENT_TEXT_END:
-			case TEXT_ALIGNMENT_VIEW_END:
-				native_addClass(widget, "ATL-text-align-right");
-				break;
-		}
+	public void setTextAlignment(int textAlignment) {
+		text_alignment = textAlignment;
+		requestLayout();
 	}
+
 
 	public void setHapticFeedbackEnabled(boolean hapticFeedbackEnabled) {}
 
@@ -2530,28 +3314,72 @@ public class View implements Drawable.Callback {
 
 	public native void getWindowVisibleDisplayFrame(Rect rect);
 
-	public void setRotation(float rotation) {}
+	public void setRotation(float rotation) {
+		if (this.rotation != rotation) {
+			this.rotation = rotation;
+			transformChanged();
+		}
+	}
 	public void setRotationX(float deg) {}
 	public void setRotationY(float deg) {}
 
 	public float getRotationX() { return 0.f; }
 	public float getRotationY() { return 0.f; }
 
-	public void setScaleX(float scaleX) {}
-	public void setScaleY(float scaleY) {}
+	public void setScaleX(float scaleX) {
+		if (this.scaleX != scaleX) {
+			this.scaleX = scaleX;
+			transformChanged();
+		}
+	}
 
-	public float getScaleX() { return 1.f; }
-	public float getScaleY() { return 1.f; }
+	public void setScaleY(float scaleY) {
+		if (this.scaleY != scaleY) {
+			this.scaleY = scaleY;
+			transformChanged();
+		}
+	}
 
-	public void setPivotX(float pivot_x) {}
-	public void setPivotY(float pivot_y) {}
+	public float getScaleX() {
+		return scaleX;
+	}
 
-	public float getPivotX() { return 0.f; }
-	public float getPivotY() { return 0.f; }
+	public float getScaleY() {
+		return scaleY;
+	}
 
-	public float getTranslationZ() { return 0.f; }
+	public void setPivotX(float pivotX) {
+		if (this.pivotX != pivotX) {
+			this.pivotX = pivotX;
+			transformChanged();
+		}
+	}
 
-	public void setTranslationZ(float translationZ) {}
+	public void setPivotY(float pivotY) {
+		if (this.pivotY != pivotY) {
+			this.pivotY = pivotY;
+			transformChanged();
+		}
+	}
+
+	public float getPivotX() {
+		return Float.isNaN(pivotX) ? (right - left) / 2f : pivotX;
+	}
+
+	public float getPivotY() {
+		return Float.isNaN(pivotY) ? (bottom - top) / 2f : pivotY;
+	}
+
+	public float getTranslationZ() {
+		return translationZ;
+	}
+
+	public void setTranslationZ(float translationZ) {
+		if (this.translationZ == translationZ)
+			return;
+		this.translationZ = translationZ;
+		invalidateOutline();
+	}
 
 	public int getWindowSystemUiVisibility() {
 		return 0;
@@ -2559,11 +3387,9 @@ public class View implements Drawable.Callback {
 
 	public void setScrollIndicators(int indicators, int mask) {}
 
-	public void setLayoutDirection(int layoutDirection) {}
+	public ColorStateList getBackgroundTintList() { return backgroundTint; }
 
-	public ColorStateList getBackgroundTintList() { return null; }
-
-	public PorterDuff.Mode getBackgroundTintMode() { return null; }
+	public PorterDuff.Mode getBackgroundTintMode() { return backgroundTintMode; }
 
 	public String getTransitionName() { return null; }
 
@@ -2573,9 +3399,19 @@ public class View implements Drawable.Callback {
 		return false; // FIXME
 	}
 
-	public void setTextDirection(int textDirection) {}
+	private int wantedTextDirection;
 
-	public Drawable getForeground() { return null; }
+	public void setTextDirection(int textDirection) {
+		wantedTextDirection = textDirection;
+		requestLayout();
+	}
+
+	public int getTextDirection() {
+		if (wantedTextDirection != TEXT_DIRECTION_INHERIT)
+			return wantedTextDirection;
+		return parent instanceof View ? ((View)parent).getTextDirection() : TEXT_DIRECTION_FIRST_STRONG;
+	}
+
 
 	public void setScrollbarFadingEnabled(boolean fadeEnabled) {}
 
@@ -2602,7 +3438,11 @@ public class View implements Drawable.Callback {
 		pendingLongClick = null;
 	}
 
-	public int getTextAlignment() { return 0; }
+	public int getTextAlignment() {
+		if (text_alignment != TEXT_ALIGNMENT_INHERIT)
+			return text_alignment;
+		return parent instanceof View ? ((View)parent).getTextAlignment() : TEXT_ALIGNMENT_GRAVITY;
+	}
 
 	public View findViewWithTag(Object tag) {
 		if (Objects.equals(tag, this.tag))
@@ -2633,7 +3473,9 @@ public class View implements Drawable.Callback {
 
 	public void setClipBounds(Rect clipBounds) {}
 
-	public boolean getClipToOutline() { return false; }
+	public final boolean getClipToOutline() {
+		return clipToOutline;
+	}
 
 	public void setLeft(int left) {
 		layout(left, top, right, bottom);
@@ -2653,22 +3495,27 @@ public class View implements Drawable.Callback {
 
 	public void setCameraDistance(float distance) {}
 
-	public boolean requestRectangleOnScreen(Rect rectangle, boolean immediate) { return false; }
-
-	public boolean requestRectangleOnScreen(Rect rectangle) { return false; }
-
-	@Export
-	public boolean onKeyDown(int keyCode, KeyEvent event) {
-		return false;
+	/** Asks all parents to scroll so far that this part of the view can be seen. */
+	public boolean requestRectangleOnScreen(Rect rectangle, boolean immediate) {
+		boolean scrolled = false;
+		View child = this;
+		Rect position = new Rect(rectangle);
+		for (ViewParent parent = getParent(); parent != null; parent = child.getParent()) {
+			rectangle.set(position); // the parent may have changed it
+			scrolled |= parent.requestChildRectangleOnScreen(child, rectangle, immediate);
+			if (!(parent instanceof View))
+				break;
+			position.offset(child.getLeft() - child.getScrollX(), child.getTop() - child.getScrollY());
+			child = (View)parent;
+		}
+		return scrolled;
 	}
 
-	@Export
-	public boolean dispatchKeyEvent(KeyEvent event) {
-		if (event.getAction() == KeyEvent.ACTION_DOWN)
-			return onKeyDown(event.getKeyCode(), event);
-		else
-			return false;
+	public boolean requestRectangleOnScreen(Rect rectangle) {
+		return requestRectangleOnScreen(rectangle, false);
 	}
+
+
 
 	public WindowInsets getRootWindowInsets() { return new WindowInsets(); }
 
@@ -2714,7 +3561,22 @@ public class View implements Drawable.Callback {
 		return result;
 	}
 
-	public void restoreHierarchyState(SparseArray<Parcelable> container) {}
+	public void restoreHierarchyState(SparseArray<Parcelable> container) {
+		dispatchRestoreInstanceState(container);
+	}
+
+	protected void dispatchRestoreInstanceState(SparseArray<Parcelable> container) {
+		if (id == NO_ID)
+			return;
+		Parcelable state = container.get(id);
+		if (state != null)
+			onRestoreInstanceState(state);
+	}
+
+	protected void onRestoreInstanceState(Parcelable state) {
+		if (state != null && !(state instanceof AbsSavedState))
+			throw new IllegalArgumentException("Wrong state class, expecting View State but received " + state.getClass() + " for id " + id + ": another view has the same id");
+	}
 
 	public void scrollBy(int x, int y) {
 		scrollTo(scrollX + x, scrollY + y);
@@ -2728,15 +3590,14 @@ public class View implements Drawable.Callback {
 
 	public boolean isDuplicateParentStateEnabled() { return duplicateParentState; }
 
-	public void setBackgroundTintMode(PorterDuff.Mode tintMode) {}
+	public void setBackgroundTintMode(PorterDuff.Mode tintMode) {
+		backgroundTintMode = tintMode;
+		applyBackgroundTint();
+	}
 
-	public void setNextFocusLeftId(int id) {}
 
-	public void setNextFocusRightId(int id) {}
 
-	public void setNextFocusDownId(int id) {}
 
-	public void setNextFocusUpId(int id) {}
 
 	public void setHasTransientState(boolean hasTransientState) {}
 
@@ -2780,7 +3641,6 @@ public class View implements Drawable.Callback {
 
 	public ActionMode startActionMode(ActionMode.Callback callback) { return null; }
 
-	public void getFocusedRect(Rect r) {}
 
 	/**
 	* An implementation of OnClickListener that attempts to lazily load a
@@ -2870,7 +3730,6 @@ public class View implements Drawable.Callback {
 
 	public void setLabelFor(int id) {}
 
-	public ArrayList<View> getFocusables(int direction) { return new ArrayList<View>(); }
 
 	public WindowInsets onApplyWindowInsets(WindowInsets insets) {
 		return insets;
@@ -2884,13 +3743,11 @@ public class View implements Drawable.Callback {
 
 	public float getCameraDistance() { return 0; }
 
-	public OnFocusChangeListener getOnFocusChangeListener() { return null; }
-
-	public int getTextDirection() { return 0; /* TEXT_DIRECTION_INHERIT */ }
-
 	public TouchDelegate getTouchDelegate() { return null; }
 
-	public void setZ(float z) {}
+	public void setZ(float z) {
+		setTranslationZ(z - elevation);
+	}
 
 	/* Copyright (C) 2006 The Android Open Source Project */
 	protected void drawableStateChanged() {
@@ -2901,9 +3758,19 @@ public class View implements Drawable.Callback {
 		if (bg != null && bg.isStateful()) {
 			changed |= bg.setState(state);
 		}
+		if (foreground != null && foreground.isStateful())
+			changed |= foreground.setState(state);
 
 		if (changed) {
 			invalidate();
 		}
+	}
+
+	public WindowInsets dispatchApplyWindowInsets(WindowInsets insets) {
+		return onApplyWindowInsets(insets);
+	}
+
+	public CharSequence getAccessibilityClassName() {
+		return View.class.getName();
 	}
 }

@@ -15,9 +15,12 @@ public class RenderNode {
 	private long transformed_node = 0;
 	private List<RenderNode> children = new ArrayList<RenderNode>();
 	private List<Long> children_nodes = new ArrayList<Long>();
+	private GskCanvas canvas; // of each recording
 
-	private float width = 0.0f;
-	private float height = 0.0f;
+	private int left = 0;
+	private int top = 0;
+	private int width = 0;
+	private int height = 0;
 	private float scaleX = 1.0f;
 	private float scaleY = 1.0f;
 	private float translationX = 0.0f;
@@ -38,7 +41,9 @@ public class RenderNode {
 	private native long nativeCreateNode(long snapshot);
 	private native long nativePatchNode(long node, long old_child, long new_child);
 	private native long nativeTransform(long node, float scaleX, float scaleY, float translationX, float translationY, float rotation, float pivotX, float pivotY);
-	private native long nativeClip(long node, float left, float top, float right, float bottom);
+	private native long nativeClip(long node, float left, float top, float right, float bottom, float radius);
+	private native long nativeOpacity(long node, float alpha);
+	private native long nativeRef(long node);
 	private native void nativeUnref(long node);
 	private native long nativeAddStubNode(long snapshot);
 	private native long nativeCreateEmpyNode();
@@ -53,10 +58,8 @@ public class RenderNode {
 
 	public boolean setScaleX(float scaleX) {
 		boolean changed = this.scaleX != scaleX;
-		if (changed && transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
+		if (changed)
+			dropTransformed();
 		this.scaleX = scaleX;
 		return changed;
 	}
@@ -67,10 +70,8 @@ public class RenderNode {
 
 	public boolean setScaleY(float scaleY) {
 		boolean changed = this.scaleY != scaleY;
-		if (changed && transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
+		if (changed)
+			dropTransformed();
 		this.scaleY = scaleY;
 		return changed;
 	}
@@ -81,10 +82,8 @@ public class RenderNode {
 
 	public boolean setTranslationX(float translationX) {
 		boolean changed = this.translationX != translationX;
-		if (changed && transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
+		if (changed)
+			dropTransformed();
 		this.translationX = translationX;
 		return changed;
 	}
@@ -95,10 +94,8 @@ public class RenderNode {
 
 	public boolean setTranslationY(float translationY) {
 		boolean changed = this.translationY != translationY;
-		if (changed && transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
+		if (changed)
+			dropTransformed();
 		this.translationY = translationY;
 		return changed;
 	}
@@ -119,10 +116,8 @@ public class RenderNode {
 
 	public boolean setRotation(float rotation) {
 		boolean changed = this.rotation != rotation;
-		if (changed && transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
+		if (changed)
+			dropTransformed();
 		this.rotation = rotation;
 		return changed;
 	}
@@ -163,10 +158,8 @@ public class RenderNode {
 
 	public boolean setPivotX(float pivotX) {
 		boolean changed = this.pivotX != pivotX;
-		if (changed && transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
+		if (changed)
+			dropTransformed();
 		this.pivotX = pivotX;
 		return changed;
 	}
@@ -177,10 +170,8 @@ public class RenderNode {
 
 	public boolean setPivotY(float pivotY) {
 		boolean changed = this.pivotY != pivotY;
-		if (changed && transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
+		if (changed)
+			dropTransformed();
 		this.pivotY = pivotY;
 		return changed;
 	}
@@ -191,19 +182,20 @@ public class RenderNode {
 
 	public boolean setClipToOutline(boolean clipToOutline) {
 		boolean changed = this.clipToOutline != clipToOutline;
-		if (changed && transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
+		if (changed)
+			dropTransformed();
 		this.clipToOutline = clipToOutline;
 		return changed;
 	}
 
 	public boolean setClipToBounds(boolean clipToBounds) {
 		boolean changed = this.clipToBounds != clipToBounds;
+		if (changed)
+			dropTransformed();
 		this.clipToBounds = clipToBounds;
 		return changed;
 	}
+
 
 	public float getAlpha() {
 		return alpha;
@@ -212,6 +204,8 @@ public class RenderNode {
 	public boolean setAlpha(float alpha) {
 		boolean changed = this.alpha != alpha;
 		this.alpha = alpha;
+		if (changed)
+			dropTransformed();
 		return changed;
 	}
 
@@ -220,19 +214,27 @@ public class RenderNode {
 	}
 
 	public boolean setLeftTopRightBottom(int left, int top, int right, int bottom) {
-		float old_width = width;
-		float old_height = height;
+		boolean changed = this.left != left || this.top != top || width != right - left || height != bottom - top;
+		if (changed)
+			dropTransformed();
+		this.left = left;
+		this.top = top;
 		width = right - left;
 		height = bottom - top;
-		return old_width != width || old_height != height || setTranslationX(left) || setTranslationY(top);
+		return changed;
 	}
 
 	public boolean offsetLeftAndRight(int offset) {
-		return setTranslationX(translationX + offset);
+		return setLeftTopRightBottom(left + offset, top, left + offset + width, top + height);
 	}
 
 	public boolean offsetTopAndBottom(int offset) {
-		return setTranslationY(translationY + offset);
+		return setLeftTopRightBottom(left, top + offset, left + width, top + offset + height);
+	}
+
+	private void dropTransformed() {
+		nativeUnref(transformed_node);
+		transformed_node = 0;
 	}
 
 	public void discardDisplayList() {
@@ -264,14 +266,11 @@ public class RenderNode {
 		return false;
 	}
 
+	/** The app changes the outline it gave, and gives it again. */
 	public boolean setOutline(Outline outline) {
-		boolean changed = Objects.equals(this.outline, outline);
-		if (changed && transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
-		this.outline = outline;
-		return changed;
+		dropTransformed();
+		this.outline = outline != null ? new Outline(outline) : null;
+		return true;
 	}
 
 	public long getGskNode() {
@@ -287,12 +286,15 @@ public class RenderNode {
 		}
 		if (transformed_node == 0 || old_render_node != render_node) {
 			nativeUnref(transformed_node);
-			transformed_node = nativeTransform(render_node, scaleX, scaleY, translationX, translationY, rotation, pivotX, pivotY);
-			if (clipToOutline) {
-				Rect bounds = new Rect();
-				outline.getRect(bounds);
-				transformed_node = nativeClip(transformed_node, bounds.left, bounds.top, bounds.right, bounds.bottom);
-			}
+			// each takes over the node before it, and the drawing itself is kept
+			transformed_node = nativeRef(render_node);
+			if (clipToBounds)
+				transformed_node = nativeClip(transformed_node, 0, 0, width, height, 0);
+			if (clipToOutline && outline != null && outline.mMode == Outline.MODE_ROUND_RECT)
+				transformed_node = nativeClip(transformed_node, outline.mRect.left, outline.mRect.top, outline.mRect.right, outline.mRect.bottom, outline.mRadius);
+			if (alpha != 1.0f)
+				transformed_node = nativeOpacity(transformed_node, alpha);
+			transformed_node = nativeTransform(transformed_node, scaleX, scaleY, left + translationX, top + translationY, rotation, pivotX, pivotY);
 		}
 		return transformed_node;
 	}
@@ -302,26 +304,32 @@ public class RenderNode {
 		this.height = height;
 		children.clear();
 		children_nodes.clear();
-		return new GskCanvas(nativeCreateSnapshot()) {
-			@Override
-			public void drawRenderNode(RenderNode node) {
-				/* gtk_snapshot_append_node() may unpack container nodes since GTK 4.22 https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9488
-				 * We prevent this using stub nodes, because we need the container nodes as handles in nativePatchNode() */
-				long stub_node = nativeAddStubNode(snapshot);
-				children.add(node);
-				children_nodes.add(stub_node);
-			}
-		};
+		if (canvas == null) {
+			canvas = new GskCanvas(0) {
+				@Override
+				public boolean ownsSnapshot() {
+					return true;
+				}
+
+				@Override
+				public void drawRenderNode(RenderNode node) {
+					/* gtk_snapshot_append_node() may unpack container nodes since GTK 4.22 https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/9488
+					 * We prevent this using stub nodes, because we need the container nodes as handles in nativePatchNode() */
+					long stub_node = nativeAddStubNode(snapshot);
+					children.add(node);
+					children_nodes.add(stub_node);
+				}
+			};
+		}
+		canvas.begin(nativeCreateSnapshot());
+		return canvas;
 	}
 
 	public void end(DisplayListCanvas canvas) {
 		nativeUnref(render_node);
 		render_node = nativeCreateNode(((GskCanvas)canvas).snapshot);
 		((GskCanvas)canvas).snapshot = 0;
-		if (transformed_node != 0) {
-			nativeUnref(transformed_node);
-			transformed_node = 0;
-		}
+		dropTransformed();
 	}
 
 	public void getMatrix(Matrix matrix) {

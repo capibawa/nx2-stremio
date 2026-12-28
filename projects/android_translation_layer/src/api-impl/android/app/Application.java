@@ -9,7 +9,7 @@ import android.content.pm.PackageParser;
 import android.content.res.Configuration;
 import android.os.Bundle;
 
-public class Application extends ContextWrapper {
+public class Application extends ContextWrapper implements android.content.ComponentCallbacks2 {
 	public long native_window;
 
 	@Export

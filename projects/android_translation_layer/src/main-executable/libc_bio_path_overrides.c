@@ -124,7 +124,7 @@ bool apply_path_overrides(char **path)
 		free_path = true;
 	}
 
-	if (starts_with(*path, "/system/") || starts_with(*path, "/data/")) {
+	if ((starts_with(*path, "/system/") || starts_with(*path, "/data/")) && !file_exists(*path)) {
 		fprintf(stderr, "%s: !!! app trying to access >%s<, which will certainly fail\n", __func__, *path);
 		fflush(stderr);
 	}

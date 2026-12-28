@@ -1,5 +1,6 @@
 #include <arpa/inet.h>
 #include <gdk/gdk.h>
+#include <math.h>
 
 #include "../defines.h"
 #include "NinePatchPaintable.h"
@@ -73,6 +74,23 @@ JNIEXPORT jlong JNICALL Java_android_graphics_drawable_NinePatchDrawable_nativeC
 		paintable = ninepatch_paintable_new(chunk, chunk_size, texture);
 
 	return _INTPTR(paintable);
+}
+
+/* sets how large the picture is drawn too */
+JNIEXPORT void JNICALL Java_android_graphics_drawable_NinePatchDrawable_nativeGetSizes(JNIEnv *env, jobject this, jlong paintable_ptr, jfloat scale, jintArray sizes)
+{
+	NinePatchPaintable *paintable = NINEPATCH_PAINTABLE(_PTR(paintable_ptr));
+	paintable->scale = scale;
+	const struct Res_png_9patch *chunk = paintable->chunk;
+	jint values[] = {
+		roundf(chunk->paddingLeft * scale),
+		roundf(chunk->paddingTop * scale),
+		roundf(chunk->paddingRight * scale),
+		roundf(chunk->paddingBottom * scale),
+		roundf(paintable->width * scale),
+		roundf(paintable->height * scale),
+	};
+	(*env)->SetIntArrayRegion(env, sizes, 0, G_N_ELEMENTS(values), values);
 }
 
 JNIEXPORT void JNICALL Java_android_graphics_drawable_NinePatchDrawable_nativeSetTint(JNIEnv *env, jobject this, jlong paintable_ptr, jint color)

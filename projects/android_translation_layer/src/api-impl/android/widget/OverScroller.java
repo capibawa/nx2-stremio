@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2010 The Android Open Source Project
  *
@@ -269,6 +270,27 @@ public class OverScroller {
 		mScrollerY.setFinalPosition(newY);
 	}
 
+	/* A list that looks for its next row moves by a fixed speed, about 13 pixels per millisecond.
+	 * After a late picture that would be a whole screen or more, past the row. */
+	private static final int LONGEST_STEP_PIXELS = 400;
+	private long mLastStepTime;
+
+	private void holdBackWhenLate() {
+		final long time = AnimationUtils.currentAnimationTimeMillis();
+		final int distance = Math.max(Math.abs(mScrollerX.mFinal - mScrollerX.mStart),
+		                              Math.abs(mScrollerY.mFinal - mScrollerY.mStart));
+		if (mMode == SCROLL_MODE && distance > LONGEST_STEP_PIXELS) {
+			final long longest = (long)LONGEST_STEP_PIXELS * mScrollerX.mDuration / distance;
+			// X and Y start together in this mode.
+			final long late = time - Math.max(mLastStepTime, mScrollerX.mStartTime) - longest;
+			if (late > 0) {
+				mScrollerX.mStartTime += late;
+				mScrollerY.mStartTime += late;
+			}
+		}
+		mLastStepTime = time;
+	}
+
 	/**
 	 * Call this when you want to know the new location. If it returns true, the
 	 * animation is not yet finished.
@@ -277,6 +299,7 @@ public class OverScroller {
 		if (isFinished()) {
 			return false;
 		}
+		holdBackWhenLate();
 		switch (mMode) {
 			case SCROLL_MODE:
 				long time = AnimationUtils.currentAnimationTimeMillis();

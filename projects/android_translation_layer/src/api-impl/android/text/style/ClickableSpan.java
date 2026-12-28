@@ -1,4 +1,14 @@
 package android.text.style;
 
-public class ClickableSpan extends CharacterStyle {
+import android.text.TextPaint;
+import android.view.View;
+
+public abstract class ClickableSpan extends CharacterStyle {
+	public abstract void onClick(View widget);
+
+	@Override
+	public void updateDrawState(TextPaint paint) {
+		paint.setColor(paint.linkColor);
+		paint.setUnderlineText(true);
+	}
 }

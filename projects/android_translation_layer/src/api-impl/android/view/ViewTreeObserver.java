@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2008 The Android Open Source Project
  *
@@ -43,6 +44,7 @@ public final class ViewTreeObserver {
 	// Non-recursive listeners use CopyOnWriteArray
 	// Any listener invoked from ViewRootImpl.performTraversals() should not be recursive
 	private CopyOnWriteArray<OnGlobalLayoutListener> mOnGlobalLayoutListeners;
+	static boolean inGlobalLayout;
 	private CopyOnWriteArray<OnComputeInternalInsetsListener> mOnComputeInternalInsetsListeners;
 	private CopyOnWriteArray<OnScrollChangedListener> mOnScrollChangedListeners;
 	private CopyOnWriteArray<OnPreDrawListener> mOnPreDrawListeners;
@@ -842,12 +844,14 @@ public final class ViewTreeObserver {
 		final CopyOnWriteArray<OnGlobalLayoutListener> listeners = mOnGlobalLayoutListeners;
 		if (listeners != null && listeners.size() > 0) {
 			CopyOnWriteArray.Access<OnGlobalLayoutListener> access = listeners.start();
+			inGlobalLayout = true;
 			try {
 				int count = access.size();
 				for (int i = 0; i < count; i++) {
 					access.get(i).onGlobalLayout();
 				}
 			} finally {
+				inGlobalLayout = false;
 				listeners.end();
 			}
 		}

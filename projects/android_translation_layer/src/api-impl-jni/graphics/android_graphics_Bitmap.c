@@ -18,38 +18,17 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Bitmap_native_1create_1snapshot(JN
 	return _INTPTR(snapshot);
 }
 
-extern GThread *main_thread_id;
-
 JNIEXPORT jlong JNICALL Java_android_graphics_Bitmap_native_1create_1texture(JNIEnv *env, jclass class, jlong snapshot_ptr, jint width, jint height, jint stride, jint format)
 {
-	static GType renderer_type = 0;
-	static GdkDisplay *off_screen_display;
 	GtkSnapshot *snapshot = _PTR(snapshot_ptr);
 	GskRenderNode *node = snapshot ? gtk_snapshot_free_to_node(snapshot) : NULL;
 	GdkTexture *texture = NULL;
 	if (node) {
 		graphene_rect_t bounds = GRAPHENE_RECT_INIT(0, 0, width, height);
-		GskRenderer *renderer;
-		if (g_thread_self() == main_thread_id) {
-			GObject *default_display = G_OBJECT(gdk_display_get_default());
-			while (default_display->ref_count < 100)
-				g_object_ref(default_display); // workaround for https://gitlab.gnome.org/GNOME/gtk/-/issues/7848
-			if (!off_screen_display) {
-				off_screen_display = gdk_display_open(NULL);
-				// Create and destroy a dummy surface to get the renderer type
-				GdkSurface *surface = gdk_surface_new_toplevel(off_screen_display);
-				GskRenderer *renderer = gsk_renderer_new_for_surface(surface);
-				renderer_type = G_OBJECT_TYPE(renderer);
-				gsk_renderer_unrealize(renderer);
-				g_object_unref(renderer);
-				gdk_surface_destroy(surface);
-			}
-			renderer = g_object_new(renderer_type, NULL);
-			gsk_renderer_realize_for_display(renderer, off_screen_display, NULL);
-		} else {
-			renderer = gsk_cairo_renderer_new();
-			gsk_renderer_realize(renderer, NULL, NULL);
-		}
+		/* On any thread, and without a display of its own: the console's
+		 * display server takes one connection. */
+		GskRenderer *renderer = gsk_cairo_renderer_new();
+		gsk_renderer_realize(renderer, NULL, NULL);
 		texture = gsk_renderer_render_texture(renderer, node, &bounds);
 		gsk_render_node_unref(node);
 		gsk_renderer_unrealize(renderer);
@@ -94,9 +73,9 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Bitmap_native_1erase_1color(JNIEnv
 JNIEXPORT void JNICALL Java_android_graphics_Bitmap_native_1recycle(JNIEnv *env, jclass class, jlong texture_ptr, jlong snapshot_ptr)
 {
 	if (texture_ptr)
-		g_object_unref(GDK_TEXTURE(_PTR(texture_ptr)));
+		release_on_main_thread(g_object_unref, _PTR(texture_ptr));
 	if (snapshot_ptr)
-		g_object_unref(GTK_SNAPSHOT(_PTR(snapshot_ptr)));
+		release_on_main_thread(g_object_unref, _PTR(snapshot_ptr));
 }
 
 JNIEXPORT jlong JNICALL Java_android_graphics_Bitmap_native_1ref_1texture(JNIEnv *env, jclass class, jlong texture_ptr)
@@ -104,16 +83,29 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Bitmap_native_1ref_1texture(JNIEnv
 	return _INTPTR(g_object_ref(GDK_TEXTURE(_PTR(texture_ptr))));
 }
 
+/* An app may ask for one line at a time, as Stremio does to cut the empty edges off a title's logo: only what is asked for
+ * is converted, not the whole picture. */
 JNIEXPORT void JNICALL Java_android_graphics_Bitmap_native_1get_1pixels(JNIEnv *env, jclass class, jlong texture_ptr, jintArray pixels, jint offset, jint stride, jint x, jint y, jint width, jint height)
 {
-	GdkTexture *texture = GDK_TEXTURE(_PTR(texture_ptr));
-	if (x != 0 || y != 0 || width != gdk_texture_get_width(texture) || height != gdk_texture_get_height(texture)) {
-		printf("Bitmap.readPixels: partial read not supported\n");
-		exit(1);
+	GdkTextureDownloader *downloader = gdk_texture_downloader_new(GDK_TEXTURE(_PTR(texture_ptr)));
+	gdk_texture_downloader_set_format(downloader, GDK_MEMORY_DEFAULT); // what most have: no copy
+	gsize row;
+	GBytes *bytes = gdk_texture_downloader_download_bytes(downloader, &row);
+	const guint8 *data = g_bytes_get_data(bytes, NULL);
+	guint32 *colors = g_new(guint32, width); // Java's 0xAARRGGBB, not premultiplied
+	for (jint i = 0; i < height; i++) {
+		const guint32 *line = (const guint32 *)(data + (y + i) * row) + x;
+		for (jint j = 0; j < width; j++) {
+			guint32 color = line[j], alpha = color >> 24;
+			if (alpha != 0 && alpha != 0xFF)
+				color = alpha << 24 | ((color >> 16 & 0xFF) * 0xFF + alpha / 2) / alpha << 16 | ((color >> 8 & 0xFF) * 0xFF + alpha / 2) / alpha << 8 | ((color & 0xFF) * 0xFF + alpha / 2) / alpha;
+			colors[j] = color;
+		}
+		(*env)->SetIntArrayRegion(env, pixels, offset + i * stride, width, (const jint *)colors);
 	}
-	jint *array = (*env)->GetIntArrayElements(env, pixels, NULL);
-	gdk_texture_download(texture, (guchar *)(array + offset), stride * 4);
-	(*env)->ReleaseIntArrayElements(env, pixels, array, 0);
+	g_free(colors);
+	g_bytes_unref(bytes);
+	gdk_texture_downloader_free(downloader);
 }
 
 JNIEXPORT void JNICALL Java_android_graphics_Bitmap_native_1copy_1to_1buffer(JNIEnv *env, jclass class, jlong texture_ptr, jobject buffer, jint memory_format, jint stride)
@@ -144,12 +136,11 @@ JNIEXPORT jbyteArray JNICALL Java_android_graphics_Bitmap_native_1save_1to_1png(
 JNIEXPORT void JNICALL Java_android_graphics_Bitmap_native_1set_1pixels(JNIEnv *env, jclass class, jlong snapshot_ptr, jintArray pixels, jint offset, jint stride, jint x, jint y, jint width, jint height)
 {
 	GtkSnapshot *snapshot = GTK_SNAPSHOT(_PTR(snapshot_ptr));
-	gpointer data = g_malloc0(height * stride * 4);
-	jint *array = (*env)->GetIntArrayElements(env, pixels, NULL);
-	memcpy(data, array + offset, height * stride * 4);
-	(*env)->ReleaseIntArrayElements(env, pixels, array, 0);
-	GBytes *bytes = g_bytes_new_take(data, height * stride * 4);
-	GdkTexture *texture = gdk_memory_texture_new(width, height, GDK_MEMORY_R8G8B8A8, bytes, stride * 4);
+	jint *data = g_new(jint, width * height);
+	for (jint i = 0; i < height; i++)
+		(*env)->GetIntArrayRegion(env, pixels, offset + i * stride, width, data + i * width);
+	GBytes *bytes = g_bytes_new_take(data, width * height * 4);
+	GdkTexture *texture = gdk_memory_texture_new(width, height, GDK_MEMORY_B8G8R8A8, bytes, width * 4); // Java's 0xAARRGGBB
 	g_bytes_unref(bytes);
 	gtk_snapshot_append_texture(snapshot, texture, &GRAPHENE_RECT_INIT(x, y, width, height));
 	g_object_unref(texture);

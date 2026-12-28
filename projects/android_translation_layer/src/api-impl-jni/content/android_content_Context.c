@@ -69,8 +69,8 @@ JNIEXPORT void JNICALL Java_android_content_Context_native_1updateConfig(JNIEnv 
 		GError *error = NULL;
 		XdpPortal *portal = xdp_portal_initable_new(&error);
 		if (!portal) {
-			printf("xdp_portal_initable_new failed: %s\n", error->message);
-			g_error_free(error);
+			printf("xdp_portal_initable_new failed: %s\n", error ? error->message : "no libportal");
+			g_clear_error(&error);
 			return;
 		}
 		xdp_settings = xdp_portal_get_settings(portal);

@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * portions Copyright (C) 2007 The Android Open Source Project
  *
@@ -43,9 +44,10 @@ public class LayoutInflater {
 	}
 
 	public interface Factory {
+		public View onCreateView(String name, Context context, AttributeSet attrs);
 	}
 
-	public interface Factory2 {
+	public interface Factory2 extends Factory {
 		public View onCreateView(View parent, String name, Context context, AttributeSet attrs);
 	}
 
@@ -285,8 +287,7 @@ public class LayoutInflater {
 			final String name = parser.getName();
 
 			if (name.equals("requestFocus")) {
-				Slog.w(TAG, "<requestFocus /> not supported atm");
-				// parseRequestFocus(parser, parent);
+				parent.requestFocus();
 			} else if (name.equals("include")) {
 				if (parser.getDepth() == 0) {
 					throw new Exception("<include /> cannot be the root element");

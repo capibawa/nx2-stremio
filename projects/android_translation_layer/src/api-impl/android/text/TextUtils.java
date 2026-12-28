@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * most of this file:
  *
@@ -18,14 +19,109 @@
 
 package android.text;
 
+import android.icu.util.ULocale;
+import android.os.Parcel;
+import android.os.Parcelable;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StrikethroughSpan;
+import android.text.style.StyleSpan;
+import android.text.style.TypefaceSpan;
+import android.text.style.URLSpan;
+import android.text.style.UnderlineSpan;
+import android.view.View;
 import com.android.internal.util.ArrayUtils;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
 public class TextUtils {
+	/** Which style follows in a parcelled text. A text's other spans are left out, as on Android. */
+	private static final int END = 0, STYLE = 1, UNDERLINE = 2, STRIKETHROUGH = 3, FOREGROUND = 4, BACKGROUND = 5,
+	                         RELATIVE_SIZE = 6, ABSOLUTE_SIZE = 7, FAMILY = 8, URL = 9;
+
+	public static void writeToParcel(CharSequence text, Parcel parcel, int flags) {
+		parcel.writeString(text == null ? null : text.toString());
+		if (text == null)
+			return;
+		if (text instanceof Spanned) {
+			Spanned spanned = (Spanned)text;
+			for (Object span : spanned.getSpans(0, text.length(), Object.class)) {
+				if (span instanceof StyleSpan) {
+					parcel.writeInt(STYLE);
+					parcel.writeInt(((StyleSpan)span).getStyle());
+				} else if (span instanceof UnderlineSpan) {
+					parcel.writeInt(UNDERLINE);
+				} else if (span instanceof StrikethroughSpan) {
+					parcel.writeInt(STRIKETHROUGH);
+				} else if (span instanceof ForegroundColorSpan) {
+					parcel.writeInt(FOREGROUND);
+					parcel.writeInt(((ForegroundColorSpan)span).getForegroundColor());
+				} else if (span instanceof BackgroundColorSpan) {
+					parcel.writeInt(BACKGROUND);
+					parcel.writeInt(((BackgroundColorSpan)span).getBackgroundColor());
+				} else if (span instanceof RelativeSizeSpan) {
+					parcel.writeInt(RELATIVE_SIZE);
+					parcel.writeFloat(((RelativeSizeSpan)span).getSizeChange());
+				} else if (span instanceof AbsoluteSizeSpan) {
+					parcel.writeInt(ABSOLUTE_SIZE);
+					parcel.writeInt(((AbsoluteSizeSpan)span).getSize());
+					parcel.writeInt(((AbsoluteSizeSpan)span).getDip() ? 1 : 0);
+				} else if (span instanceof TypefaceSpan && ((TypefaceSpan)span).getFamily() != null) {
+					parcel.writeInt(FAMILY);
+					parcel.writeString(((TypefaceSpan)span).getFamily());
+				} else if (span instanceof URLSpan) {
+					parcel.writeInt(URL);
+					parcel.writeString(((URLSpan)span).getURL());
+				} else {
+					continue;
+				}
+				parcel.writeInt(spanned.getSpanStart(span));
+				parcel.writeInt(spanned.getSpanEnd(span));
+				parcel.writeInt(spanned.getSpanFlags(span));
+			}
+		}
+		parcel.writeInt(END);
+	}
+
+	public static final Parcelable.Creator<CharSequence> CHAR_SEQUENCE_CREATOR = new Parcelable.Creator<CharSequence>() {
+		@Override
+		public CharSequence createFromParcel(Parcel parcel) {
+			String text = parcel.readString();
+			if (text == null)
+				return null;
+			SpannableString spanned = null;
+			for (int type; (type = parcel.readInt()) != END;) {
+				Object span;
+				switch (type) {
+					case STYLE: span = new StyleSpan(parcel.readInt()); break;
+					case UNDERLINE: span = new UnderlineSpan(); break;
+					case STRIKETHROUGH: span = new StrikethroughSpan(); break;
+					case FOREGROUND: span = new ForegroundColorSpan(parcel.readInt()); break;
+					case BACKGROUND: span = new BackgroundColorSpan(parcel.readInt()); break;
+					case RELATIVE_SIZE: span = new RelativeSizeSpan(parcel.readFloat()); break;
+					case ABSOLUTE_SIZE: span = new AbsoluteSizeSpan(parcel.readInt(), parcel.readInt() != 0); break;
+					case FAMILY: span = new TypefaceSpan(parcel.readString()); break;
+					case URL: span = new URLSpan(parcel.readString()); break;
+					default: throw new IllegalStateException("not a parcelled text: style " + type);
+				}
+				if (spanned == null)
+					spanned = new SpannableString(text);
+				spanned.setSpan(span, parcel.readInt(), parcel.readInt(), parcel.readInt());
+			}
+			return spanned != null ? spanned : text;
+		}
+
+		@Override
+		public CharSequence[] newArray(int size) {
+			return new CharSequence[size];
+		}
+	};
+
 	public static int getLayoutDirectionFromLocale(Locale locale) {
-		return 0 /*LTR*/; // FIXME
+		return locale != null && ULocale.forLocale(locale).isRightToLeft() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR;
 	}
 
 	/* split */
@@ -346,6 +442,16 @@ public class TextUtils {
 	private static Object sLock = new Object();
 
 	private static char[] sTemp = null;
+
+	public static void copySpansFrom(Spanned source, int start, int end, Class kind, Spannable dest, int destoff) {
+		if (kind == null)
+			kind = Object.class;
+		for (Object span : source.getSpans(start, end, kind)) {
+			int from = Math.max(source.getSpanStart(span), start);
+			int to = Math.min(source.getSpanEnd(span), end);
+			dest.setSpan(span, from - start + destoff, to - start + destoff, source.getSpanFlags(span));
+		}
+	}
 
 	public static int getTrimmedLength(CharSequence s) {
 		return s.toString().trim().length();

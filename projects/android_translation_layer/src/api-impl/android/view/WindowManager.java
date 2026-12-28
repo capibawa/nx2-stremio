@@ -31,9 +31,15 @@ public interface WindowManager {
 		public int layoutInDisplayCutoutMode;
 		public String packageName;
 		public int rotationAnimation;
+		public int gravity;
+		public float dimAmount = 1;
+		public int preferredDisplayModeId;
 
 		public LayoutParams(int w, int h, int type, int flags, int format) {
 			super(w, h);
+			this.type = type;
+			this.flags = flags;
+			this.format = format;
 		}
 
 		public LayoutParams(int type) {

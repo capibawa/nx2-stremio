@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2006 The Android Open Source Project
  *
@@ -46,11 +47,11 @@ public class TextPaint extends Paint {
 	}
 
 	public TextPaint(int flags) {
-		super(/*flags*/);
+		super(flags);
 	}
 
 	public TextPaint(Paint p) {
-		super(/*p*/);
+		super(p);
 	}
 
 	/**
@@ -58,7 +59,7 @@ public class TextPaint extends Paint {
 	 * fields inherited from Paint.
 	 */
 	public void set(TextPaint tp) {
-		//super.set(tp);
+		super.set(tp);
 
 		bgColor = tp.bgColor;
 		baselineShift = tp.baselineShift;
@@ -69,8 +70,6 @@ public class TextPaint extends Paint {
 		underlineThickness = tp.underlineThickness;
 	}
 
-	public void reset() {}
-
 	/**
 	 * Defines a custom underline for this Paint.
 	 * @param color underline solid color
@@ -80,9 +79,5 @@ public class TextPaint extends Paint {
 	public void setUnderlineText(int color, float thickness) {
 		underlineColor = color;
 		underlineThickness = thickness;
-	}
-
-	public float getLetterSpacing() {
-		return 1.0f;
 	}
 }

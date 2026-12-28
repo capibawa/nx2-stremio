@@ -4,6 +4,12 @@ import android.os.Bundle;
 
 public class PlaybackState {
 
+	public static final int STATE_PLAYING = 3;
+
+	public static final long ACTION_PAUSE = 1 << 1;
+	public static final long ACTION_PLAY = 1 << 2;
+	public static final long ACTION_PLAY_PAUSE = 1 << 9;
+
 	public int state;
 	public long position;
 	public float playbackSpeed;

@@ -4,6 +4,7 @@ import android.atl.ATLLoadedApp;
 import android.atl.annotation.Export;
 import android.content.Context;
 import android.os.Parcelable.Creator;
+import android.text.TextUtils;
 import android.util.SparseArray;
 import android.util.SparseBooleanArray;
 import java.io.DataInputStream;
@@ -890,6 +891,9 @@ public class Parcel {
 			writeSparseArray((SparseArray<?>)value);
 		} else if (value instanceof Binder) {
 			writeInt(21);
+		} else if (value instanceof CharSequence) {
+			writeInt(23);
+			TextUtils.writeToParcel((CharSequence)value, this, 0);
 		} else if (value instanceof Serializable) {
 			writeInt(22);
 			writeSerializable((Serializable)value);
@@ -947,6 +951,8 @@ public class Parcel {
 				return new Binder();
 			case 22:
 				return readSerializable();
+			case 23:
+				return TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(this);
 			default:
 				throw new RuntimeException("Unsupported value type: " + type);
 		}

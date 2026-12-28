@@ -1,6 +1,5 @@
 # what the build makes
 /out/
-/projects/android_translation_layer/
 /projects/art_standalone/
 /projects/ffmpeg/
 /nx2-stremio.nro

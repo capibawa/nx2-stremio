@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * Copyright (C) 2006 The Android Open Source Project
  *
@@ -278,10 +279,7 @@ public class DisplayMetrics {
 	}
 
 	private static int getDeviceDensity() {
-		// qemu.sf.lcd_density can be used to override ro.sf.lcd_density
-		// when running in the emulator, allowing for dynamic configurations.
-		// The reason for this is that ro.sf.lcd_density is write-once and is
-		// set by the init process when it parses build.prop before anything else.
-		return DENSITY_DEFAULT;
+		// what TVs have: the same layout, in more pixels at 1080p
+		return Display.window_height >= 1080 ? DENSITY_XHIGH : DENSITY_TV;
 	}
 }

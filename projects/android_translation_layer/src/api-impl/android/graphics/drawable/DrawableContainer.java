@@ -1,28 +1,70 @@
 package android.graphics.drawable;
 
+import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Outline;
+import android.graphics.PorterDuff;
+import android.graphics.Rect;
 
-public class DrawableContainer extends Drawable {
+public class DrawableContainer extends Drawable implements Drawable.Callback {
 
 	private DrawableContainerState state;
 	private int curIndex = -1;
-
-	protected native long native_constructor();
-	protected native void native_selectChild(long container, long child);
-
-	public DrawableContainer() {
-		setPaintable(native_constructor());
-	}
+	private int alpha = 255;
+	private ColorFilter colorFilter;
+	private ColorStateList tint;
+	private PorterDuff.Mode tintMode;
 
 	public boolean selectDrawable(int idx) {
-		if (idx >= 0 && idx < state.childCount && idx != curIndex && state.drawables[idx] != null) {
-			curIndex = idx;
-			native_selectChild(paintable, state.drawables[idx].paintable);
-			invalidateSelf();
-			return true;
+		if (idx < 0 || idx >= state.childCount || state.drawables[idx] == null)
+			idx = -1;
+		if (idx == curIndex)
+			return false;
+		if (curIndex != -1)
+			state.drawables[curIndex].setCallback(null);
+		curIndex = idx;
+		if (idx != -1) {
+			Drawable current = state.drawables[idx];
+			current.setCallback(this);
+			if (alpha != 255)
+				current.setAlpha(alpha);
+			if (colorFilter != null)
+				current.setColorFilter(colorFilter);
+			if (tint != null)
+				current.setTintList(tint);
+			if (tintMode != null)
+				current.setTintMode(tintMode);
+			current.setState(getState());
+			current.setLevel(getLevel());
+			current.setBounds(getBounds());
 		}
-		return false;
+		invalidateSelf();
+		return true;
+	}
+
+	@Override
+	public Drawable getCurrent() {
+		return curIndex != -1 ? state.drawables[curIndex] : null;
+	}
+
+	@Override
+	public void invalidateDrawable(Drawable who) {
+		if (who == getCurrent())
+			invalidateSelf();
+	}
+
+	@Override
+	public void scheduleDrawable(Drawable who, Runnable what, long when) {
+		if (who == getCurrent())
+			scheduleSelf(what, when);
+	}
+
+	@Override
+	public void unscheduleDrawable(Drawable who, Runnable what) {
+		if (who == getCurrent())
+			unscheduleSelf(what);
 	}
 
 	protected void setConstantState(DrawableContainerState state) {
@@ -34,7 +76,7 @@ public class DrawableContainer extends Drawable {
 		return state;
 	}
 
-	public static class DrawableContainerState extends ConstantState {
+	public abstract static class DrawableContainerState extends ConstantState {
 
 		private Drawable drawables[] = new Drawable[10];
 		private int childCount = 0;
@@ -43,8 +85,13 @@ public class DrawableContainer extends Drawable {
 		public DrawableContainerState(DrawableContainerState orig, DrawableContainer owner, Resources res) {
 			this.owner = owner;
 			if (orig != null) {
-				drawables = orig.drawables.clone();
+				/* each container has its own children: they hold a state and a place */
+				drawables = new Drawable[orig.drawables.length];
 				childCount = orig.childCount;
+				for (int i = 0; i < childCount; i++) {
+					ConstantState child = orig.drawables[i] != null ? orig.drawables[i].getConstantState() : null;
+					drawables[i] = child != null ? child.newDrawable(res) : orig.drawables[i];
+				}
 			}
 		}
 
@@ -79,16 +126,6 @@ public class DrawableContainer extends Drawable {
 		}
 
 		@Override
-		public Drawable newDrawable(Resources res) {
-			return owner;
-		}
-
-		@Override
-		public Drawable newDrawable() {
-			return owner;
-		}
-
-		@Override
 		public int getChangingConfigurations() {
 			return owner.getChangingConfigurations();
 		}
@@ -111,9 +148,63 @@ public class DrawableContainer extends Drawable {
 	}
 
 	@Override
-	public void setBounds(int left, int top, int right, int bottom) {
+	protected void onBoundsChange(Rect bounds) {
 		if (curIndex != -1)
-			state.drawables[curIndex].setBounds(left, top, right, bottom);
+			state.drawables[curIndex].setBounds(bounds);
+	}
+
+	@Override
+	protected boolean onStateChange(int[] stateSet) {
+		return curIndex != -1 && state.drawables[curIndex].setState(stateSet);
+	}
+
+	@Override
+	protected boolean onLevelChange(int level) {
+		return curIndex != -1 && state.drawables[curIndex].setLevel(level);
+	}
+
+	@Override
+	public boolean getPadding(Rect padding) {
+		return curIndex != -1 ? state.drawables[curIndex].getPadding(padding) : super.getPadding(padding);
+	}
+
+	@Override
+	public void getOutline(Outline outline) {
+		if (curIndex != -1)
+			state.drawables[curIndex].getOutline(outline);
+	}
+
+	@Override
+	public void setAlpha(int alpha) {
+		this.alpha = alpha;
+		if (curIndex != -1)
+			state.drawables[curIndex].setAlpha(alpha);
+	}
+
+	@Override
+	public int getAlpha() {
+		return alpha;
+	}
+
+	@Override
+	public void setColorFilter(ColorFilter filter) {
+		colorFilter = filter;
+		if (curIndex != -1)
+			state.drawables[curIndex].setColorFilter(filter);
+	}
+
+	@Override
+	public void setTintList(ColorStateList tint) {
+		this.tint = tint;
+		if (curIndex != -1)
+			state.drawables[curIndex].setTintList(tint);
+	}
+
+	@Override
+	public void setTintMode(PorterDuff.Mode tintMode) {
+		this.tintMode = tintMode;
+		if (curIndex != -1)
+			state.drawables[curIndex].setTintMode(tintMode);
 	}
 
 	public void setEnterFadeDuration(int duration) {}

@@ -1,58 +1,113 @@
 package android.view;
 
 import android.atl.GskCanvas;
-import android.atl.annotation.Export;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.util.AttributeSet;
 import java.util.ArrayList;
 
 public class SurfaceView extends View {
 
-	final ArrayList<SurfaceHolder.Callback> mCallbacks = new ArrayList<SurfaceHolder.Callback>();
+	private final ArrayList<SurfaceHolder.Callback> mCallbacks = new ArrayList<SurfaceHolder.Callback>();
+	/* Where the surface is on the screen; empty while there is none. */
+	private final Rect mFrame = new Rect();
+	private final int[] mLocation = new int[2];
+	private boolean mCreating;
+
+	private final ViewTreeObserver.OnPreDrawListener mPreDrawListener = new ViewTreeObserver.OnPreDrawListener() {
+		@Override
+		public boolean onPreDraw() {
+			updateSurface(true);
+			return true;
+		}
+	};
 
 	public SurfaceView(Context context) {
 		super(context);
-
-		mSurface.widget = this.widget;
 	}
 
 	public SurfaceView(Context context, AttributeSet attrs) {
 		super(context, attrs);
-
-		mSurface.widget = this.widget;
 	}
 
 	public SurfaceView(Context context, AttributeSet attrs, int defStyleAttr) {
 		super(context, attrs, defStyleAttr);
-
-		mSurface.widget = this.widget;
 	}
 
 	public SurfaceView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
 		super(context, attrs, defStyleAttr, defStyleRes);
-
-		mSurface.widget = this.widget;
 	}
 
-	@Export
-	private void surfaceChanged(int format, int width, int height) {
-		for (SurfaceHolder.Callback c : mCallbacks) {
-			c.surfaceChanged(mSurfaceHolder, format, width, height);
+	@Override
+	protected void onAttachedToWindow() {
+		super.onAttachedToWindow();
+		getViewTreeObserver().addOnPreDrawListener(mPreDrawListener);
+	}
+
+	@Override
+	protected void onDetachedFromWindow() {
+		getViewTreeObserver().removeOnPreDrawListener(mPreDrawListener);
+		updateSurface(false);
+		super.onDetachedFromWindow();
+	}
+
+	@Override
+	public void setVisibility(int visibility) {
+		super.setVisibility(visibility);
+		if (visibility != VISIBLE)
+			updateSurface(false);
+	}
+
+	/* As on Android, the surface exists while the view is attached, visible
+	 * and has a size, and its holders are told when it comes and goes. */
+	private void updateSurface(boolean attached) {
+		boolean had = !mFrame.isEmpty();
+		int width = mFrame.width();
+		int height = mFrame.height();
+
+		if (attached && getVisibility() == VISIBLE && getWidth() > 0 && getHeight() > 0) {
+			getLocationInWindow(mLocation);
+			if (had && mFrame.left == mLocation[0] && mFrame.top == mLocation[1] && width == getWidth() && height == getHeight())
+				return;
+			mFrame.set(mLocation[0], mLocation[1], mLocation[0] + getWidth(), mLocation[1] + getHeight());
+		} else if (had) {
+			for (SurfaceHolder.Callback c : callbacks())
+				c.surfaceDestroyed(mSurfaceHolder);
+			mSurface.widget = 0;
+			mFrame.setEmpty();
+		} else {
+			return;
 		}
+		native_setPlace(widget, mFrame.left, mFrame.top, mFrame.right, mFrame.bottom);
+		if (mFrame.isEmpty())
+			return;
+		mSurface.widget = widget;
+		mCreating = !had;
+		if (!had) {
+			for (SurfaceHolder.Callback c : callbacks())
+				c.surfaceCreated(mSurfaceHolder);
+		}
+		if (!had || width != mFrame.width() || height != mFrame.height()) {
+			for (SurfaceHolder.Callback c : callbacks())
+				c.surfaceChanged(mSurfaceHolder, PixelFormat.RGBA_8888, mFrame.width(), mFrame.height());
+		}
+		mCreating = false;
 	}
 
-	@Export
-	private void surfaceCreated() {
-		for (SurfaceHolder.Callback c : mCallbacks) {
-			c.surfaceCreated(mSurfaceHolder);
+	/* A copy: a callback may add or remove others. */
+	private SurfaceHolder.Callback[] callbacks() {
+		synchronized (mCallbacks) {
+			return mCallbacks.toArray(new SurfaceHolder.Callback[0]);
 		}
 	}
 
 	@Override
 	protected native long native_constructor(Context context, AttributeSet attrs);
 
+	private static native void native_setPlace(long widget, int left, int top, int right, int bottom);
+	private static native void native_setOver(long widget, boolean over);
 	protected native long native_createSnapshot();
 	protected native void native_postSnapshot(long surfaceView, long snapshot);
 
@@ -67,8 +122,7 @@ public class SurfaceView extends View {
 
 		@Override
 		public boolean isCreating() {
-			//		return mIsCreating;
-			return false;
+			return mCreating;
 		}
 
 		@Override
@@ -82,9 +136,9 @@ public class SurfaceView extends View {
 
 		@Override
 		public void removeCallback(Callback callback) {
-			/*		synchronized (mCallbacks) {
-					mCallbacks.remove(callback);
-					}*/
+			synchronized (mCallbacks) {
+				mCallbacks.remove(callback);
+			}
 		}
 
 		@Override
@@ -127,9 +181,7 @@ public class SurfaceView extends View {
 
 		@Override
 		public void setKeepScreenOn(boolean screenOn) {
-			//		Message msg = mHandler.obtainMessage(KEEP_SCREEN_ON_MSG);
-			//		msg.arg1 = screenOn ? 1 : 0;
-			//		mHandler.sendMessage(msg);
+			SurfaceView.this.setKeepScreenOn(screenOn);
 		}
 
 		/**
@@ -228,8 +280,7 @@ public class SurfaceView extends View {
 
 		@Override
 		public Rect getSurfaceFrame() {
-			//		return mSurfaceFrame;
-			return new Rect(0, 0, 400, 400);
+			return new Rect(0, 0, mFrame.width(), mFrame.height());
 		}
 	};
 
@@ -238,6 +289,6 @@ public class SurfaceView extends View {
 	}
 
 	public void setZOrderMediaOverlay(boolean mediaOverlay) {
-		/* TODO */
+		native_setOver(widget, mediaOverlay);
 	}
 }

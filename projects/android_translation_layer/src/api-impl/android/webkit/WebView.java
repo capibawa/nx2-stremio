@@ -1,16 +1,29 @@
 package android.webkit;
 
-import android.atl.annotation.Export;
 import android.content.Context;
-import android.content.res.AssetManager;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.util.AttributeSet;
-import android.util.Base64;
-import android.view.MotionEvent;
 import android.view.ViewGroup;
+import java.util.Arrays;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+/**
+ * There is no browser here (WebKit is larger than the rest of the app): a page is shown as a QR code, to be opened on
+ * a phone.
+ */
 public class WebView extends ViewGroup {
 
-	private WebViewClient webViewClient;
+	private static final int QUIET = 4; // light squares around the code
+
+	/** what the YouTube player of an app asks its page for */
+	private static final Pattern VIDEO = Pattern.compile("(?:load|cue)Video\\('([\\w-]+)'");
+
+	private byte[] code; // see native_code()
+	private String[] text; // two lines below the code
+	private Object youTubeBridge;
 
 	public WebView(Context context) {
 		this(context, null);
@@ -22,11 +35,36 @@ public class WebView extends ViewGroup {
 
 	public WebView(Context context, AttributeSet attrs, int defStyleAttr) {
 		super(context, attrs, defStyleAttr);
+		setWillNotDraw(false);
 	}
 
 	@Override
-	public boolean onTouchEvent(MotionEvent event) {
-		return native_gtkEventPropagation();
+	public void onDraw(Canvas canvas) {
+		if (code == null)
+			return;
+		int side = (int)Math.sqrt(code.length);
+		float line = getHeight() / 20f;
+		int square = Math.max(1, (int)(Math.min(getWidth(), getHeight() - 4 * line) / (side + 2 * QUIET)));
+		int size = square * (side + 2 * QUIET);
+		int left = (getWidth() - size) / 2;
+		int top = (int)((getHeight() - 4 * line - size) / 2);
+		Paint paint = new Paint();
+
+		canvas.drawColor(Color.BLACK);
+		paint.setColor(Color.WHITE);
+		canvas.drawRect(left, top, left + size, top + size, paint);
+		paint.setColor(Color.BLACK);
+		for (int i = 0; i < code.length; i++) {
+			int x = left + (QUIET + i % side) * square, y = top + (QUIET + i / side) * square;
+			if (code[i] != 0)
+				canvas.drawRect(x, y, x + square, y + square, paint);
+		}
+		paint.setColor(Color.WHITE);
+		paint.setAntiAlias(true);
+		paint.setTextSize(line * 0.8f);
+		paint.setTextAlign(Paint.Align.CENTER);
+		canvas.drawText(text[0], getWidth() / 2f, top + size + 1.5f * line, paint);
+		canvas.drawText(text[1], getWidth() / 2f, top + size + 2.7f * line, paint);
 	}
 
 	public WebSettings getSettings() {
@@ -37,41 +75,21 @@ public class WebView extends ViewGroup {
 
 	public void setScrollBarStyle(int scrollBarStyle) {}
 
-	public void setWebViewClient(WebViewClient webViewClient) {
-		this.webViewClient = webViewClient;
+	public void setWebViewClient(WebViewClient webViewClient) {}
+
+	public boolean canGoBack() {
+		return false;
 	}
 
-	// to be used by native code
-	@Export
-	void internalLoadChanged(int loadState, String url) {
-		if (loadState == /*WEBKIT_LOAD_STARTED*/ 0 && webViewClient != null) {
-			webViewClient.onPageStarted(this, url);
-		} else if (loadState == /*WEBKIT_LOAD_FINISHED*/ 3 && webViewClient != null) {
-			webViewClient.onPageFinished(this, url);
-		}
-	}
-
-	@Export
-	boolean internalShouldOverrideUrlLoading(String url) {
-		if (webViewClient != null)
-			return webViewClient.shouldOverrideUrlLoading(this, url);
-		else
-			return false;
-	}
+	public void goBack() {}
 
 	public void setVerticalScrollBarEnabled(boolean enabled) {}
 	public void setVerticalScrollbarOverlay(boolean overlay) {}
 	public void setInitialScale(int scaleInPercent) {}
 
 	public void addJavascriptInterface(Object object, String name) {
-		// HACK: directly call onRenderingDone for OctoDroid, as the javascript interface is not implemented yet
-		if (object.getClass().getName().startsWith("com.gh4a") && "NativeClient".equals(name)) {
-			try {
-				object.getClass().getMethod("onRenderingDone").invoke(object);
-			} catch (ReflectiveOperationException e) {
-				e.printStackTrace();
-			}
-		}
+		if ("YouTubePlayerBridge".equals(name)) // of the library androidyoutubeplayer
+			youTubeBridge = object;
 	}
 
 	public void setWebChromeClient(WebChromeClient dummy) {}
@@ -80,35 +98,52 @@ public class WebView extends ViewGroup {
 
 	public void destroy() {}
 
-	public void loadDataWithBaseURL(String baseUrl, String data, String mimeType, String encoding, String historyUrl) {
-		if ("base64".equals(encoding)) {
-			data = new String(Base64.decode(data, 0));
-		}
-		if (mimeType != null && mimeType.contains(";")) {
-			mimeType = mimeType.substring(0, mimeType.indexOf(";"));
-		}
-		// webkit doesn't allow overwriting the file:// uri scheme. So we replace it with the android-asset:// scheme
-		data = data.replace("file:///android_asset/", "android-asset:///assets/");
-		native_loadDataWithBaseURL(widget, baseUrl, data, mimeType, encoding);
-	}
-
 	public void loadUrl(String url) {
-		if (url.startsWith("javascript:")) {
-			System.out.println("loadUrl: " + url + " - not implemented yet");
+		if (!url.startsWith("javascript:")) {
+			show(url, "Scan this code to open the page on your phone.", "What you install there shows up here after a restart.");
 			return;
 		}
-		// webkit doesn't allow overwriting the file:// uri scheme. So we replace it with the android-asset:// scheme
-		url = url.replace("file:///android_asset/", "android-asset:///assets/");
-		native_loadUrl(widget, url);
+		Matcher video = VIDEO.matcher(url);
+		if (youTubeBridge != null && video.find()) {
+			show("https://youtu.be/" + video.group(1), "Scan this code to watch the video on your phone.", "It is on YouTube, which cannot be played here.");
+			// the app's loading screen stays in front until it knows a duration
+			callYouTubeBridge("sendVideoDuration", "1");
+			callYouTubeBridge("sendStateChange", "PLAYING");
+		}
+	}
+
+	/** a page that an app opens in the browser, see ContextImpl.startActivity() */
+	public void internalShowLink(String url) {
+		show(url, "Scan this code to open the page on your phone.", "Press B to go back.");
+	}
+
+	private void show(String url, String... text) {
+		code = native_code(url);
+		if (code == null) // of nearly 3000 letters
+			throw new IllegalArgumentException("the address is too long for a QR code");
+		this.text = text;
+		invalidate();
+	}
+
+	/** The page of a YouTube player: with the answers it would give, the app says which video it wants. */
+	public void loadDataWithBaseURL(String baseUrl, String data, String mimeType, String encoding, String historyUrl) {
+		if (youTubeBridge == null)
+			throw new UnsupportedOperationException("there is no browser to show a page");
+		callYouTubeBridge("sendYouTubeIFrameAPIReady");
+		callYouTubeBridge("sendReady");
+	}
+
+	private void callYouTubeBridge(String method, String... arguments) {
+		try {
+			Class<?>[] types = new Class<?>[arguments.length];
+			Arrays.fill(types, String.class);
+			youTubeBridge.getClass().getMethod(method, types).invoke(youTubeBridge, (Object[])arguments);
+		} catch (ReflectiveOperationException e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	public void stopLoading() {}
-
-	// to be used by native code
-	@Export
-	AssetManager internalGetAssetManager() {
-		return getContext().getResources().getAssets();
-	}
 
 	public void onPause() {}
 
@@ -119,10 +154,6 @@ public class WebView extends ViewGroup {
 	}
 
 	public void resumeTimers() {}
-
-	public void loadData(String data, String mimeType, String encoding) {
-		loadDataWithBaseURL("about:blank", data, mimeType, encoding, "about:blank");
-	}
 
 	public void evaluateJavascript(String script, ValueCallback resultCallback) {}
 
@@ -145,8 +176,5 @@ public class WebView extends ViewGroup {
 
 	public void removeJavascriptInterface(String name) {}
 
-	@Override
-	protected native long native_constructor(Context context, AttributeSet attrs);
-	private native void native_loadDataWithBaseURL(long widget, String baseUrl, String data, String mimeType, String encoding);
-	private native void native_loadUrl(long widget, String url);
+	private static native byte[] native_code(String text);
 }
