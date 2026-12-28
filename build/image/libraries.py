@@ -40,7 +40,8 @@ for lib in sorted(empty):
     code=GONE+''.join(f'char {n}[{size}] __attribute__((aligned(16)));\n' if kind=='OBJECT' else f'long {n}(void) {{ return gone("empty library called: {lib} {n}\\n"); }}\n' for n,(kind,size) in has)
     subprocess.run(['clang','--target=aarch64-alpine-linux-musl','-O1','-w','-shared','-fPIC','-nostdlib','-fno-builtin','-fuse-ld=lld','-Wl,-soname,'+lib,'-x','c','-','-o',HERE+lib],input=code,text=True,check=True)
     print('empty:',lib,len(has))
-there={n for n,_,has,*_ in symbols([*ours,*(HERE+n for n in empty),glob.glob(ALPINE+'../../lib/ld-musl-*')[0]]) if has}
-nowhere={n for n,_,has,_,weak in symbols(ours) if not has and not weak}-there
+# An app's library gets the layer's bionic_name for a name, if there is one. Crashlytics, which reports crashes to Stremio, does without the rest
+there={name for n,_,has,*_ in symbols([*ours,*(HERE+n for n in empty),*glob.glob(app+'/lib/*.so'),glob.glob(ALPINE+'../../lib/ld-musl-*')[0]]) if has for name in (n,n.removeprefix('bionic_'))}
+nowhere={n for n,_,has,_,weak in symbols(ours+[f for f in glob.glob(app+'/lib/*.so') if 'crashlytics' not in f]) if not has and not weak}-there
 assert not nowhere,f'no library has {nowhere}, so what needs them would not start'
 print('Alpine:',*sorted(at.values()))
