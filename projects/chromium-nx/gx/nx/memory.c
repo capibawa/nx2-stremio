@@ -539,7 +539,12 @@ static u64 largest_free(u64 start, u64 size, u64 margin, u64 *out, u64 *total)
 
 /* Memory below 4 GB for the guest: heap pages that RO maps there too, as data
  * of an image. What a process may map itself goes in the alias and stack
- * regions, which are at random in 512 GB; RO maps anywhere that is free. */
+ * regions, which are at random in 512 GB; RO maps anywhere that is free.
+ * The heap is at random too, anew each time the game starts that homebrew runs
+ * in. Now and then it is what fills the room below 4 GB (seen): then its pages
+ * are taken as they are. */
+static int low_mapped;   /* by RO */
+
 void *host_low_reserve(size_t *len)
 {
 	u64 aslr = 0, at = 0, free_run, total;
@@ -552,15 +557,22 @@ void *host_low_reserve(size_t *len)
 	free_run = aslr < (1UL << 32) ? largest_free(aslr, (1UL << 32) - aslr, 0x200000, &at, &total) : 0;
 	host_log("gx: addresses start at %#lx; largest free run below 4 GB: %lu MB at %#lx\n",
 		 (unsigned long)aslr, (unsigned long)(free_run >> 20), (unsigned long)at);
-	if (free_run < LOW_SIZE) {
-		virtmemUnlock();
-		host_log("gx: no room below 4 GB for the runtime's objects (%lu MB needed)\n", LOW_SIZE >> 20);
-		return NULL;
-	}
 	source = memalign(0x200000, LOW_SIZE);
 	if (!source) {
 		virtmemUnlock();
 		host_log("gx: no memory for the runtime's objects (%lu MB)\n", LOW_SIZE >> 20);
+		return NULL;
+	}
+	if (free_run < LOW_SIZE) {
+		virtmemUnlock();
+		if ((u64)source + LOW_SIZE <= 1UL << 32) {
+			host_log("gx: the heap is below 4 GB itself\n");
+			*len = LOW_SIZE;
+			return source;
+		}
+		host_log("gx: no room below 4 GB for the runtime's objects (%lu MB needed), and the heap has %p\n",
+			 LOW_SIZE >> 20, source);
+		free(source);
 		return NULL;
 	}
 	virtmemAddReservation((void *)at, LOW_SIZE);
@@ -571,6 +583,7 @@ void *host_low_reserve(size_t *len)
 			 (unsigned long)at, rc);
 		return NULL;
 	}
+	low_mapped = 1;
 	*len = LOW_SIZE;
 	return (void *)at;
 }
@@ -669,11 +682,11 @@ void *host_reserve(size_t *len)
 		svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
 		svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
 		host_log("gx: data at %#lx, %lu GB of addresses, %lu MB of memory; programs and libraries "
-			 "at %#lx, %lu MB of addresses of %lu MB free, %lu MB of memory; heap %lu MB\n",
+			 "at %#lx, %lu MB of addresses of %lu MB free, %lu MB of memory; heap %lu MB at %p\n",
 			 (unsigned long)alias_lo, (unsigned long)((alias_hi - alias_lo) >> 30),
 			 (unsigned long)((total - used) >> 20), (unsigned long)image_lo,
 			 (unsigned long)((image_hi - image_lo) >> 20), (unsigned long)(stacks_free >> 20),
-			 (unsigned long)(size >> 20), (unsigned long)((fake_heap_end - fake_heap_start) >> 20));
+			 (unsigned long)(size >> 20), (unsigned long)((fake_heap_end - fake_heap_start) >> 20), fake_heap_start);
 	}
 	return arena;
 }
@@ -888,7 +901,8 @@ Result nx_memory_give_back(void)
 	}
 	/* host_low_reserve()'s. */
 	if (serviceIsActive(&ro) &&
-	    R_FAILED(rc = serviceDispatchInOut(&ro, RO_RELEASE_JIT_CODE, pid_placeholder, released, .in_send_pid = true)))
+	    R_FAILED(rc = serviceDispatchInOut(&ro, RO_RELEASE_JIT_CODE, pid_placeholder, released, .in_send_pid = true)) &&
+	    low_mapped)
 		return rc;
 	return svcSetHeapSize(&heap, nx_heap_whole);
 }
