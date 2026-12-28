@@ -176,7 +176,7 @@ static void populate_root(void)
 	gx_seed_random();
 }
 
-const char *nx_export_path;   /* a guest file to copy to sdmc:/gx when the guest exits */
+const char *nx_export_path;   /* a guest file to copy when the guest exits, to the folder of the .nro */
 
 void nx_export_file(void)
 {

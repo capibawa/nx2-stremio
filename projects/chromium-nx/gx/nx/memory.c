@@ -273,8 +273,10 @@ static int records_short(void)
  *   by RO's MapJitCode (read and execute). Data becomes code by being
  *   unmapped and mapped as code from the same pages of the pool, which keep
  *   what was written.
- * Code anywhere else, and memory that is writable and executable by turns,
- * cannot be: programs run without their compilers (DEFAULT_COMMAND).
+ * Code anywhere else cannot be. That goes for memory that is writable and
+ * executable by turns too (gmem_fault()), as long as it is put among the data:
+ * programs run without their compilers so far (DEFAULT_COMMAND). Among the
+ * images it could be, whose pages take turns already.
  */
 #define DATA_WINDOW (32UL << 30)      /* of the alias region, at most: every page of it is looked at */
 #define IMAGE_WINDOW (1280UL << 20)   /* of the stack region, at most */
