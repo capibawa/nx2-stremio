@@ -2288,13 +2288,14 @@ index 71bd89c..673cfa1 100644
  	return _INTPTR(texture);
  }
 diff --git a/src/api-impl-jni/graphics/android_graphics_Paint.c b/src/api-impl-jni/graphics/android_graphics_Paint.c
-index b7a12a3..321a649 100644
+index b7a12a3..8f674da 100644
 --- a/src/api-impl-jni/graphics/android_graphics_Paint.c
 +++ b/src/api-impl-jni/graphics/android_graphics_Paint.c
-@@ -1,8 +1,12 @@
+@@ -1,8 +1,13 @@
  #include <glib.h>
  #include <gsk/gsk.h>
  #include <gtk/gtk.h>
++#include <hb-ot.h>
 +#include <hb.h>
 +#include <math.h>
 +#include <pango/pangocairo.h>
@@ -2304,7 +2305,7 @@ index b7a12a3..321a649 100644
  #include "AndroidPaint.h"
  #include "pango/pango-font.h"
  
-@@ -24,17 +28,35 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Paint_native_1clone(JNIEnv *env, j
+@@ -24,17 +29,35 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Paint_native_1clone(JNIEnv *env, j
  	struct AndroidPaint *clone = g_memdup2(paint, sizeof(struct AndroidPaint));
  	clone->gsk_stroke = gsk_stroke_copy(paint->gsk_stroke);
  	clone->font = pango_font_description_copy(paint->font);
@@ -2342,7 +2343,7 @@ index b7a12a3..321a649 100644
  JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1color(JNIEnv *env, jclass clazz, jlong paint_ptr, jint color)
  {
  	struct AndroidPaint *paint = _PTR(paint_ptr);
-@@ -141,15 +163,7 @@ JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1text_1size(JNI
+@@ -141,15 +164,7 @@ JNIEXPORT jfloat JNICALL Java_android_graphics_Paint_native_1get_1text_1size(JNI
  JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1color_1filter(JNIEnv *env, jclass clazz, jlong paint_ptr, jint mode, jint color)
  {
  	struct AndroidPaint *paint = _PTR(paint_ptr);
@@ -2359,7 +2360,7 @@ index b7a12a3..321a649 100644
  	paint->use_color_filter = mode != -1;
  }
  
-@@ -158,13 +172,9 @@ extern GtkWidget *window;
+@@ -158,13 +173,9 @@ extern GtkWidget *window;
  JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1get_1text_1bounds(JNIEnv *env, jclass clazz, jlong paint_ptr, jstring text_ptr, jobject bounds)
  {
  	struct AndroidPaint *paint = _PTR(paint_ptr);
@@ -2375,7 +2376,7 @@ index b7a12a3..321a649 100644
  	rect.y -= (float)pango_layout_get_baseline(layout) / PANGO_SCALE;
  	if (paint->alignment == PANGO_ALIGN_CENTER)
  		rect.x -= rect.width / 2.f;
-@@ -183,40 +193,194 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1align(JNIE
+@@ -183,40 +194,200 @@ JNIEXPORT void JNICALL Java_android_graphics_Paint_native_1set_1text_1align(JNIE
  	paint->alignment = align;
  }
  
@@ -2507,17 +2508,23 @@ index b7a12a3..321a649 100644
 +static hb_font_t *(*create_hb_font)(PangoFont *font);
 +static hb_font_funcs_t *whole_widths;
 +
-+static hb_position_t get_whole_width(hb_font_t *font, void *font_data, hb_codepoint_t glyph, void *user_data)
++static hb_position_t get_whole_width(hb_font_t *font, void *in_units, hb_codepoint_t glyph, void *user_data)
 +{
-+	int width = (hb_font_get_glyph_h_advance(hb_font_get_parent(font), glyph) + PANGO_SCALE / 128) / (PANGO_SCALE / 64);
++	int size, units = hb_face_get_upem(hb_font_get_face(font)) * (PANGO_SCALE / 64);
++	hb_font_get_scale(font, &size, NULL);
++	int width = ((gint64)hb_font_get_glyph_h_advance(in_units, glyph) * size + units / 2) / units;
 +	return (width + 32) / 64 * PANGO_SCALE;
 +}
 +
 +static hb_font_t *create_whole_hb_font(PangoFont *font)
 +{
 +	hb_font_t *exact = create_hb_font(font);
++	hb_font_t *in_units = hb_font_create_sub_font(exact); /* the exact one's widths are rounded to 1/1024 */
 +	hb_font_t *whole = hb_font_create_sub_font(exact);
-+	hb_font_set_funcs(whole, whole_widths, NULL, NULL);
++	int units = hb_face_get_upem(hb_font_get_face(exact));
++	hb_ot_font_set_funcs(in_units);
++	hb_font_set_scale(in_units, units, units);
++	hb_font_set_funcs(whole, whole_widths, in_units, (hb_destroy_func_t)hb_font_destroy);
 +	hb_font_destroy(exact);
 +	return whole;
 +}
