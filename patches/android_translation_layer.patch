@@ -3121,10 +3121,10 @@ index 915bb93..2fc8d75 100644
  	return _INTPTR(stub_node);
 diff --git a/src/api-impl-jni/graphics/painting.c b/src/api-impl-jni/graphics/painting.c
 new file mode 100644
-index 0000000..8453fce
+index 0000000..7dd9bdc
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.c
-@@ -0,0 +1,1407 @@
+@@ -0,0 +1,1455 @@
 +/*
 + * GTK's cairo renderer copies every picture out of its texture each time it is
 + * drawn. Here a texture keeps a cairo surface over its own pixels. GTK has no
@@ -3289,8 +3289,54 @@ index 0000000..8453fce
 +	return entry;
 +}
 +
-+/* an entry with an empty surface, in place of what was not used for longest; NULL if it is too big to keep */
-+static struct painted *new_painted(cairo_format_t format, int width, int height)
++/*
++ * The memory of the large picture that was let go of last, for the next one.
++ * New memory is slow: the system clears it first, on a PC page by page while
++ * three threads wait for it.
++ */
++struct memory {
++	gsize size;
++	guchar pixels[] __attribute__((aligned(16)));
++};
++static struct memory *spare;
++#define SPARE_MIN (1 << 20) /* bytes: smaller ones come from what the allocator has */
++
++static void keep_memory(gpointer data)
++{
++	g_rec_mutex_lock(&surface_lock);
++	struct memory *before = spare;
++	spare = data;
++	g_rec_mutex_unlock(&surface_lock);
++	g_free(before);
++}
++
++/* With the lock held. empty: transparent, else with anything in it, to be painted all over. NULL if there is no memory. */
++static cairo_surface_t *new_surface(cairo_format_t format, int width, int height, gboolean empty)
++{
++	static const cairo_user_data_key_t key;
++	int stride = cairo_format_stride_for_width(format, width);
++	gsize size = (gsize)stride * height;
++
++	if (size < SPARE_MIN)
++		return cairo_image_surface_create(format, width, height);
++	struct memory *memory = spare;
++	if (memory && memory->size >= size && memory->size / 2 <= size) {
++		spare = NULL;
++	} else {
++		memory = g_try_malloc(sizeof(*memory) + size);
++		if (!memory)
++			return NULL;
++		memory->size = size;
++	}
++	if (empty)
++		memset(memory->pixels, 0, size);
++	cairo_surface_t *surface = cairo_image_surface_create_for_data(memory->pixels, format, width, height, stride);
++	cairo_surface_set_user_data(surface, &key, memory, keep_memory);
++	return surface;
++}
++
++/* an entry with a surface, in place of what was not used for longest; NULL if it is too big to keep, or there is no memory */
++static struct painted *new_painted(cairo_format_t format, int width, int height, gboolean empty)
 +{
 +	gsize bytes = (gsize)cairo_format_stride_for_width(format, width) * height;
 +
@@ -3304,7 +3350,9 @@ index 0000000..8453fce
 +			entry = &painted[i];
 +	if (!entry)
 +		forget_painted(entry = least_used());
-+	entry->surface = cairo_image_surface_create(format, width, height);
++	entry->surface = new_surface(format, width, height, empty);
++	if (!entry->surface)
++		return NULL;
 +	painted_bytes += bytes;
 +	return entry;
 +}
@@ -3441,7 +3489,7 @@ index 0000000..8453fce
 +		if (painted[i].picture == kept && !memcmp(&painted[i].place, &place, sizeof(place)))
 +			found = &painted[i];
 +	if (!found && (at_once || !memcmp(&kept->last, &place, sizeof(place)))
-+	    && (found = new_painted(CAIRO_FORMAT_ARGB32, ceil(place.x + place.width * place.scale_x), ceil(place.y + place.height * place.scale_y)))) {
++	    && (found = new_painted(CAIRO_FORMAT_ARGB32, ceil(place.x + place.width * place.scale_x), ceil(place.y + place.height * place.scale_y), FALSE))) {
 +		found->picture = kept;
 +		found->place = place;
 +		struct fit fit = { kept->surface, pattern, found->surface, &to_pixels };
@@ -3859,7 +3907,7 @@ index 0000000..8453fce
 +		if (painted[i].node && painted[i].masks_only == masks_only && !memcmp(&painted[i].place, place, sizeof(*place)) && (masks_only ? same_masks : same_drawing)(painted[i].node, node))
 +			found = &painted[i];
 +	if (!found && seen_before(node, place, masks_only)
-+	    && (found = new_painted(masks_only ? CAIRO_FORMAT_A8 : CAIRO_FORMAT_ARGB32, ceil(place->x + place->width * place->scale_x), ceil(place->y + place->height * place->scale_y)))) {
++	    && (found = new_painted(masks_only ? CAIRO_FORMAT_A8 : CAIRO_FORMAT_ARGB32, ceil(place->x + place->width * place->scale_x), ceil(place->y + place->height * place->scale_y), TRUE))) {
 +		found->node = gsk_render_node_ref(node);
 +		found->masks_only = masks_only;
 +		found->place = *place;
@@ -4303,7 +4351,7 @@ index 0000000..8453fce
 +	for (int i = 0; i < G_N_ELEMENTS(painted) && !found; i++)
 +		if (painted[i].node && !memcmp(&painted[i].place, &place, sizeof(place)) && same_drawing(painted[i].node, node))
 +			found = &painted[i];
-+	if (!found && (found = new_painted(CAIRO_FORMAT_ARGB32, ceil(place.x + place.width * place.scale_x), ceil(place.y + place.height * place.scale_y)))) {
++	if (!found && (found = new_painted(CAIRO_FORMAT_ARGB32, ceil(place.x + place.width * place.scale_x), ceil(place.y + place.height * place.scale_y), TRUE))) {
 +		found->node = gsk_render_node_ref(node);
 +		found->place = place;
 +		cairo_t *whole = cairo_create(found->surface);
