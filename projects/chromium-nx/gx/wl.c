@@ -1264,16 +1264,6 @@ void wl_address_bar(int left, int top, int right, int bottom)
 static uint64_t address_touched;
 static int edit_is_address;
 
-/* A finger on the right edge of the window, where a page has its scroll bar:
- * Chromium does not let a finger take the bar (the touch goes to the page
- * under it), so there it is the mouse, which can. */
-#define SCROLL_BAR_EDGE 22
-/* The mouse goes on the bar itself (15 pixels wide), wherever in the edge
- * the finger is: the panel says a finger at the very edge is a few pixels
- * in from it. */
-#define SCROLL_BAR_X (wl_width - 7)
-static int touch_is_mouse;
-
 static int popup_at(int x, int y)
 {
 	for (int i = 0; i < MAX_POPUPS; i++)
@@ -1370,14 +1360,6 @@ int wl_pointer_at(int *x, int *y)
 	return pointer_inside;
 }
 
-static void pointer_to(int x, int y, uint32_t ms)
-{
-	pointer_enter();
-	pointer_x = x;
-	pointer_y = y;
-	event(pointer_id, 2, "uff", ms, x, y);
-}
-
 static void input(const struct cdp_input *in, uint32_t ms)
 {
 	/* Each finger is its own touch point: two make a pinch, which Chromium
@@ -1386,26 +1368,8 @@ static void input(const struct cdp_input *in, uint32_t ms)
 
 	if (!main_surface)
 		return;
-	if (touch_is_mouse && pointer_id && f == 0 &&
-	    (in->type == CDP_TOUCH_MOVE || in->type == CDP_TOUCH_UP)) {
-		pointer_to(SCROLL_BAR_X, in->y, ms);
-		if (in->type == CDP_TOUCH_UP) {
-			event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 0);   /* left button up */
-			touch_is_mouse = 0;
-		}
-		pointer_frame();
-		return;
-	}
 	switch (in->type) {
 	case CDP_TOUCH_DOWN:
-		if (pointer_id && f == 0 && in->x >= wl_width - SCROLL_BAR_EDGE && in->y >= address_bottom &&
-		    !popup_at(in->x, in->y)) {
-			touch_is_mouse = 1;
-			pointer_to(SCROLL_BAR_X, in->y, ms);
-			event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 1);   /* left button down */
-			pointer_frame();
-			break;
-		}
 		/* On the popup that is there, the topmost one, or on the window. */
 		touch_surface[f] = main_surface;
 		touch_dx[f] = touch_dy[f] = 0;
@@ -1436,15 +1400,6 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			event(touch_id, 1, "uui", serial++, ms, f);
 			event(touch_id, 3, "");
 		}
-		if (f)
-			break;
-		/* A finger on the address: the keyboard, once the window has
-		 * made the address what keys go to. The page says when its own
-		 * text is touched (cdp.c); the window's has no one to say it,
-		 * but is always in the same place. */
-		if (touch_surface[0] == main_surface && in->y >= address_top && in->y < address_bottom &&
-		    in->x >= address_left && in->x < address_right)
-			address_touched = host_now_ns();
 		break;
 	case CDP_BACK:
 	case CDP_RELOAD:
