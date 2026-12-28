@@ -323,15 +323,6 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	activity_start(env, activity_object);
 
 	g_timeout_add(10, G_SOURCE_FUNC(hacky_on_window_focus_changed_callback), env);
-
-	jobject input_queue_callback = g_object_get_data(G_OBJECT(window), "input_queue_callback");
-	if (input_queue_callback) {
-		jobject input_queue = g_object_get_data(G_OBJECT(window), "input_queue");
-
-		J__InputQueue__Callback__onInputQueueCreated(env, input_queue_callback, input_queue);
-		if ((*env)->ExceptionCheck(env))
-			(*env)->ExceptionDescribe(env);
-	}
 }
 
 static void activate(GtkApplication *app, struct jni_callback_data *d)

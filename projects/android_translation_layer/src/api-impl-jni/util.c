@@ -40,11 +40,6 @@ JNIEnv *get_jni_env(void)
 	return env;
 }
 
-JNIEnv *_gdb_get_jni_env(void)
-{
-	return get_jni_env();
-}
-
 void report_exception(JNIEnv *env)
 {
 	if (!(*env)->ExceptionCheck(env))
@@ -59,20 +54,6 @@ void release_on_main_thread(GDestroyNotify release, gpointer object)
 		release(object);
 	else
 		g_idle_add_once(release, object);
-}
-
-void _gdb_get_java_stack_trace(void)
-{
-	JNIEnv *env = get_jni_env();
-	(*env)->ExceptionDescribe(env);
-}
-
-void _gdb_force_java_stack_trace(void)
-{
-	JNIEnv *env = get_jni_env();
-	(*env)->ThrowNew(env, _CACHED_CLASS(Exception), "forced stack trace");
-	(*env)->ExceptionDescribe(env);
-	(*env)->ExceptionClear(env);
 }
 
 /* logging with fallback to stderr */

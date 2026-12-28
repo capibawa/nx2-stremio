@@ -125,10 +125,6 @@ public class Window {
 		return decorView;
 	}
 
-	public void takeInputQueue(InputQueue.Callback callback) {
-		take_input_queue(native_window, callback, new InputQueue());
-	}
-
 	public boolean requestFeature(int featureId) {
 		return false;
 	}
@@ -256,7 +252,6 @@ public class Window {
 	}
 
 	private native void set_title(long native_window, String title);
-	public native void take_input_queue(long native_window, InputQueue.Callback callback, InputQueue queue);
 	public native void set_layout(long native_window, int width, int height);
 	private static native void set_jobject(long ptr, Window obj);
 	private native void remove_gtk_background(long native_window);

@@ -75,19 +75,14 @@ shared_library('OpenSLES', 'src/libandroid/opensles.c', soversion: 1, install: t
 
 # libandroid
 libandroid_so = shared_library('android', [
-                                          	'src/libandroid/asset_manager.c',
                                           	'src/libandroid/avcodec.c',
                                           	'src/libandroid/bitmap.c',
-                                          	'src/libandroid/configuration.c',
                                           	'src/libandroid/egl.c',
-                                          	'src/libandroid/input.c',
                                           	'src/libandroid/looper.c',
                                           	'src/libandroid/media.c',
                                           	'src/libandroid/mpv.c',
                                           	'src/libandroid/native_window.c',
                                           	'src/libandroid/original.c',
-                                          	'src/libandroid/sensor.c',
-                                          	'src/libandroid/trace.c',
                                           	'src/libandroid/vlc.c',
                                           ],
                                           include_directories: shared_includes_dir,

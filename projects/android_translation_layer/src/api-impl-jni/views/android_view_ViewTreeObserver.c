@@ -32,8 +32,6 @@ static void on_pre_draw_callback(GdkFrameClock *clock, jobject view_tree_observe
 
 extern GtkWidget *window;
 
-void _gdb_force_java_stack_trace(void);
-
 /* A window has its clock from when it is realized, and listeners are often added before it is shown.
  * NULL for one that was closed: its signals ended with it. */
 static GdkFrameClock *window_clock(GtkWidget *window, jboolean have_listeners)

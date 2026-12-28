@@ -228,7 +228,6 @@ void remove_pointer_fast(GPtrArray *pointer_indices, struct pointer *pointer)
 
 static bool action_up_already_handled = false;
 
-// TODO: find a way to reconcile this with libandroid/input.c?
 static gboolean on_pointer_event(GtkEventControllerLegacy *event_controller, GdkEvent *event, WrapperWidget *wrapper)
 {
 	double x;

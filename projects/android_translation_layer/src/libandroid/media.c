@@ -196,7 +196,6 @@ struct AMediaCodecBufferInfo {
 	uint32_t flags;
 };
 typedef struct AMediaCodecBufferInfo AMediaCodecBufferInfo;
-typedef struct AMediaCodecCryptoInfo AMediaCodecCryptoInfo;
 
 enum {
 	AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM = 4,
@@ -321,15 +320,6 @@ media_status_t AMediaCodec_queueInputBuffer(AMediaCodec *,
 }
 
 /**
- * Send the specified buffer to the codec for processing.
- */
-media_status_t AMediaCodec_queueSecureInputBuffer(AMediaCodec *,
-                                                  size_t idx, off_t offset, AMediaCodecCryptoInfo *, uint64_t time, uint32_t flags)
-{
-	return -1;
-}
-
-/**
  * Get the index of the next available buffer of processed data.
  */
 ssize_t AMediaCodec_dequeueOutputBuffer(AMediaCodec *, AMediaCodecBufferInfo *info,
@@ -395,12 +385,6 @@ media_status_t AMediaCodec_releaseOutputBufferAtTime(
  *
  * For more details, see the Java documentation for MediaCodec.createInputSurface.
  */
-media_status_t AMediaCodec_createInputSurface(
-    AMediaCodec *mData, ANativeWindow **surface)
-{
-	return -1;
-}
-
 /**
  * Creates a persistent Surface that can be used as the input to encoder
  *
@@ -440,20 +424,6 @@ media_status_t AMediaCodec_setInputSurface(
 }
 
 /**
- * Signal additional parameters to the codec instance.
- *
- * Parameters can be communicated only when the codec is running, i.e
- * after AMediaCodec_start() has been called.
- *
- * NOTE: Some of these parameter changes may silently fail to apply.
- */
-media_status_t AMediaCodec_setParameters(
-    AMediaCodec *mData, const AMediaFormat *params)
-{
-	return -1;
-}
-
-/**
  * Signals end-of-stream on input. Equivalent to submitting an empty buffer with
  * AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM set.
  *
@@ -470,114 +440,4 @@ media_status_t AMediaCodec_setParameters(
 media_status_t AMediaCodec_signalEndOfInputStream(AMediaCodec *mData)
 {
 	return -1;
-}
-
-typedef enum {
-	AMEDIACODECRYPTOINFO_MODE_CLEAR = 0,
-	AMEDIACODECRYPTOINFO_MODE_AES_CTR = 1,
-	AMEDIACODECRYPTOINFO_MODE_AES_WV = 2,
-	AMEDIACODECRYPTOINFO_MODE_AES_CBC = 3
-} cryptoinfo_mode_t;
-
-typedef struct {
-	int32_t encryptBlocks;
-	int32_t skipBlocks;
-} cryptoinfo_pattern_t;
-
-/**
- * Create an AMediaCodecCryptoInfo from scratch. Use this if you need to use custom
- * crypto info, rather than one obtained from AMediaExtractor.
- *
- * AMediaCodecCryptoInfo describes the structure of an (at least
- * partially) encrypted input sample.
- * A buffer's data is considered to be partitioned into "subsamples",
- * each subsample starts with a (potentially empty) run of plain,
- * unencrypted bytes followed by a (also potentially empty) run of
- * encrypted bytes.
- * numBytesOfClearData can be null to indicate that all data is encrypted.
- * This information encapsulates per-sample metadata as outlined in
- * ISO/IEC FDIS 23001-7:2011 "Common encryption in ISO base media file format files".
- */
-AMediaCodecCryptoInfo *AMediaCodecCryptoInfo_new(
-    int numsubsamples,
-    uint8_t key[16],
-    uint8_t iv[16],
-    cryptoinfo_mode_t mode,
-    size_t *clearbytes,
-    size_t *encryptedbytes)
-{
-	return -0;
-}
-
-/**
- * delete an AMediaCodecCryptoInfo created previously with AMediaCodecCryptoInfo_new, or
- * obtained from AMediaExtractor
- */
-media_status_t AMediaCodecCryptoInfo_delete(AMediaCodecCryptoInfo *)
-{
-	return -1;
-}
-
-/**
- * Set the crypto pattern on an AMediaCryptoInfo object
- */
-void AMediaCodecCryptoInfo_setPattern(
-    AMediaCodecCryptoInfo *info,
-    cryptoinfo_pattern_t *pattern)
-{
-	return;
-}
-
-/**
- * The number of subsamples that make up the buffer's contents.
- */
-size_t AMediaCodecCryptoInfo_getNumSubSamples(AMediaCodecCryptoInfo *)
-{
-	return -1;
-}
-
-/**
- * A 16-byte opaque key
- */
-media_status_t AMediaCodecCryptoInfo_getKey(AMediaCodecCryptoInfo *, uint8_t *dst)
-{
-	return -1;
-}
-
-/**
- * A 16-byte initialization vector
- */
-media_status_t AMediaCodecCryptoInfo_getIV(AMediaCodecCryptoInfo *, uint8_t *dst)
-{
-	return -1;
-}
-
-/**
- * The type of encryption that has been applied,
- * one of AMEDIACODECRYPTOINFO_MODE_CLEAR or AMEDIACODECRYPTOINFO_MODE_AES_CTR.
- */
-cryptoinfo_mode_t AMediaCodecCryptoInfo_getMode(AMediaCodecCryptoInfo *)
-{
-	return -1;
-}
-
-/**
- * The number of leading unencrypted bytes in each subsample.
- */
-media_status_t AMediaCodecCryptoInfo_getClearBytes(AMediaCodecCryptoInfo *, size_t *dst)
-{
-	return -1;
-}
-
-/**
- * The number of trailing encrypted bytes in each subsample.
- */
-media_status_t AMediaCodecCryptoInfo_getEncryptedBytes(AMediaCodecCryptoInfo *, size_t *dst)
-{
-	return -1;
-}
-
-void *AMediaExtractor_new(void)
-{
-	return NULL;
 }

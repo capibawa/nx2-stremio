@@ -17,14 +17,11 @@
  * limitations under the License.
  */
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 
 #include <gtk/gtk.h>
-
-#include <assert.h>
-#include <dlfcn.h>
-#include <errno.h>
 
 #include <jni.h>
 
@@ -34,23 +31,6 @@
 #include "native_window.h"
 #include "../api-impl-jni/widgets/android_view_SurfaceView.h"
 #include <gxhost.h>
-
-/**
- * Transforms that can be applied to buffers as they are displayed to a window.
- *
- * Supported transforms are any combination of horizontal mirror, vertical
- * mirror, and clockwise 90 degree rotation, in that order. Rotations of 180
- * and 270 degrees are made up of those basic transforms.
- */
-enum ANativeWindowTransform {
-	ANATIVEWINDOW_TRANSFORM_IDENTITY = 0x00,
-	ANATIVEWINDOW_TRANSFORM_MIRROR_HORIZONTAL = 0x01,
-	ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL = 0x02,
-	ANATIVEWINDOW_TRANSFORM_ROTATE_90 = 0x04,
-
-	ANATIVEWINDOW_TRANSFORM_ROTATE_180 = ANATIVEWINDOW_TRANSFORM_MIRROR_HORIZONTAL | ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL,
-	ANATIVEWINDOW_TRANSFORM_ROTATE_270 = ANATIVEWINDOW_TRANSFORM_ROTATE_180 | ANATIVEWINDOW_TRANSFORM_ROTATE_90,
-};
 
 /* AHARDWAREBUFFER_FORMAT_*, and HAL_PIXEL_FORMAT_YV12 of the platform */
 #define FORMAT_RGBA_8888 1
@@ -373,22 +353,6 @@ int32_t ANativeWindow_unlockAndPost(ANativeWindow *window)
 	return surface_place_show(place, &picture) ? 0 : -ENODEV;
 }
 
-int32_t ANativeWindow_setFrameRate(ANativeWindow *window, float frameRate, int8_t compatibility)
-{
-	return 0; // success
-}
-
-/**
- * Set a transform that will be applied to future buffers posted to the window.
- *
- * \param transform combination of {@link ANativeWindowTransform} flags
- * \return 0 for success, or -EINVAL if \p transform is invalid
- */
-int32_t ANativeWindow_setBuffersTransform(ANativeWindow *window, int32_t transform)
-{
-	return -1;
-}
-
 ANativeWindow *ANativeWindow_fromSurface(JNIEnv *env, jobject surface)
 {
 	GtkWidget *widget = _PTR(_GET_LONG_FIELD(surface, "widget"));
@@ -406,7 +370,3 @@ ANativeWindow *ANativeWindow_fromSurface(JNIEnv *env, jobject surface)
 	return native_window;
 }
 
-ANativeWindow *ANativeWindow_fromSurfaceTexture(JNIEnv *env, jobject surfaceTexture)
-{
-	return NULL;
-}
