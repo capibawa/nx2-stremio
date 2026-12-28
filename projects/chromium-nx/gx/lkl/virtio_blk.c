@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * gx: LKL's tools/lkl/lib/virtio_blk.c, with requests done on threads of
  * their own (see virtio-defer.c, appended to virtio.c): the kernel's driver
@@ -5,6 +6,7 @@
  * interrupt when the data is there, as a disk does. build-nx.sh puts this file
  * in place of LKL's.
  */
+#include <string.h>
 #include <lkl_host.h>
 #include "virtio.h"
 #include "endian.h"
@@ -29,6 +31,30 @@ static int blk_check_features(struct virtio_dev *dev)
 		return 0;
 
 	return -LKL_EINVAL;
+}
+
+/* Writes a copy. The kernel lets a file's page be written to while it is on its
+ * way to the disk, and Horizon makes the pages of a buffer read-only for as
+ * long as another process, here the card's, reads them: a thread that wrote to
+ * one then ended the program, now and then. */
+static int blk_write(struct virtio_blk_dev *blk_dev, struct lkl_blk_req *req)
+{
+	struct iovec whole = { 0 }, *buf = req->buf;
+	int count = req->count, status;
+	char *at;
+
+	for (int i = 0; i < count; i++)
+		whole.iov_len += buf[i].iov_len;
+	at = whole.iov_base = lkl_host_ops.page_alloc(whole.iov_len);
+	if (!at)
+		return LKL_DEV_BLK_STATUS_IOERR;
+	for (int i = 0; i < count; at += buf[i++].iov_len)
+		memcpy(at, buf[i].iov_base, buf[i].iov_len);
+	req->buf = &whole;
+	req->count = 1;
+	status = blk_dev->ops->request(blk_dev->disk, req);
+	lkl_host_ops.page_free(whole.iov_base, whole.iov_len);
+	return status;
 }
 
 /* Does the request; its status goes in its last buffer. */
@@ -66,8 +92,17 @@ static void blk_do(struct virtio_dev *dev, struct virtio_req *req)
 	lkl_req.buf = &req->buf[1];
 	lkl_req.count = req->buf_count - 2;
 
-	t->status = blk_dev->ops->request(blk_dev->disk, &lkl_req);
+	t->status = lkl_req.type == LKL_DEV_BLK_TYPE_WRITE ? blk_write(blk_dev, &lkl_req)
+							   : blk_dev->ops->request(blk_dev->disk, &lkl_req);
 }
+
+/* The pieces of memory a request may have. LKL's device names no number, which
+ * means one to the driver: every page of 4 KB was a request, and a read of the
+ * card, of its own. virtio.h's VIRTIO_REQ_MAX_BUFS is raised for it by the
+ * build scripts; the ring has room for three such requests. */
+#define BLK_SEGMENTS 128
+#define BLK_RING 512
+_Static_assert(VIRTIO_REQ_MAX_BUFS >= BLK_SEGMENTS + 2, "a request does not fit in struct virtio_req");
 
 /* The requests waiting for a thread, first in first out, and the threads. */
 #define BLK_THREADS 2
@@ -177,7 +212,7 @@ int lkl_disk_add(struct lkl_disk *disk)
 
 	dev->dev.device_id = LKL_VIRTIO_ID_BLOCK;
 	dev->dev.vendor_id = 0;
-	dev->dev.device_features = 0;
+	dev->dev.device_features = 1ULL << LKL_VIRTIO_BLK_F_SEG_MAX;
 	dev->dev.config_gen = 0;
 	dev->dev.config_data = &dev->config;
 	dev->dev.config_len = sizeof(dev->config);
@@ -194,8 +229,9 @@ int lkl_disk_add(struct lkl_disk *disk)
 		goto out_free;
 	}
 	dev->config.capacity = htole64(capacity / 512);
+	dev->config.seg_max = htole32(BLK_SEGMENTS);
 
-	ret = virtio_dev_setup(&dev->dev, 1, 32);
+	ret = virtio_dev_setup(&dev->dev, 1, BLK_RING);
 	if (ret)
 		goto out_free;
 

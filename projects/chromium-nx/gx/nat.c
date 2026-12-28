@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * nat.c - a network device for LKL made of host sockets.
  *
@@ -49,6 +50,17 @@
 #define FRAME_MAX 1514
 #define MSS 1460
 #define TCP_BUFFER 65536
+/* A connection is read again once this much of its buffer is empty, not as soon
+ * as there is a little: reading is a call to another process. */
+#define TCP_ROOM (TCP_BUFFER / 2)
+/* A server far away sends no more than one receive buffer of the host's socket
+ * for each round trip. Horizon's begin small (host_nx.c). So a connection that
+ * has brought this much, as a film's does, gets a large one, unless a few that
+ * are in use have one already. Early, because the layer measures from the first
+ * second on whether one connection is enough for a film (PartsStream.java). */
+#define TCP_BUSY (1 << 20)
+#define TCP_LARGE (1792 << 10)   /* Horizon grants no more */
+#define MAX_LARGE 4
 #define WINDOW 65535
 #define RETRANSMIT_MS 1000
 #define CONNECT_MS 30000
@@ -79,6 +91,8 @@ struct tcp_conn {
 	uint64_t timer;                    /* last progress, for retransmission */
 	uint64_t active;                   /* last time anything went either way */
 	uint32_t life;                     /* which of the connections this slot has held */
+	uint64_t received;                 /* from the host, all of it */
+	int large;                         /* its socket's buffer: 1 large, -1 the host gave none */
 };
 
 struct udp_flow {
@@ -107,6 +121,10 @@ struct nat {
 	int head, count;
 	int wake_fd;                       /* a UDP socket connected to itself */
 	int closing;
+	int room;                          /* a connection that was not read has room again */
+	uint64_t said_at, looked_at;       /* for the line about the speed */
+	uint64_t received, held_ms;
+	int held;
 	uint32_t dns, dns2;                /* host byte order; dns2 may be 0 */
 	uint32_t lives;                    /* connections opened so far */
 	uint16_t ip_id;
@@ -363,8 +381,7 @@ static void tcp_open(struct nat *nat, uint16_t gport, uint32_t remote, uint16_t 
 	c->timer = c->active = now_ms();
 	c->life = ++nat->lives;
 	if (connect(c->fd, (struct sockaddr *)&sa, sizeof(sa)) && errno != EINPROGRESS) {
-		COMPLAIN("cannot connect to %u.%u.%u.%u:%u (error %d)\n", remote >> 24, remote >> 16 & 255,
-			 remote >> 8 & 255, remote & 255, rport, errno);
+		COMPLAIN("cannot connect to port %u (error %d)\n", rport, errno);
 		tcp_reset(nat, c);
 	}
 }
@@ -422,6 +439,8 @@ static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size
 			acked = c->buf_len;
 		}
 		memmove(c->buf, c->buf + acked, c->buf_len - acked);
+		if (c->buf_len > TCP_ROOM && c->buf_len - acked <= TCP_ROOM)
+			nat->room = 1;
 		c->buf_len -= acked;
 		c->snd_una = ack;
 		c->dup_acks = 0;
@@ -465,6 +484,23 @@ static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size
 	tcp_output(nat, c);
 }
 
+static void tcp_enlarge(struct nat *nat, struct tcp_conn *c)
+{
+	int size = TCP_LARGE, large = 0, was = 0;
+	socklen_t len = sizeof(was);
+
+	for (int i = 0; i < MAX_TCP; i++)
+		large += nat->tcp[i].large > 0 && c->active - nat->tcp[i].active < QUIET_MS;
+	if (large >= MAX_LARGE)
+		return;                    /* one of them may be done later */
+	getsockopt(c->fd, SOL_SOCKET, SO_RCVBUF, &was, &len);
+	c->large = setsockopt(c->fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) ? -1 : 1;
+	if (c->large < 0)
+		COMPLAIN("no large buffer for a connection (error %d)\n", errno);
+	else
+		host_log("gx: network: a busy connection has %d KB for what arrives, before %d\n", size >> 10, was >> 10);
+}
+
 /* The host side of a connection has something to say. */
 static void tcp_host_event(struct nat *nat, struct tcp_conn *c, int revents)
 {
@@ -476,9 +512,7 @@ static void tcp_host_event(struct nat *nat, struct tcp_conn *c, int revents)
 			return;
 		if (getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &error, &len) || error ||
 		    (revents & (POLLERR | POLLHUP | POLLNVAL))) {
-			COMPLAIN("connection to %u.%u.%u.%u:%u failed (error %d, events %#x)\n",
-				 c->remote >> 24, c->remote >> 16 & 255, c->remote >> 8 & 255,
-				 c->remote & 255, c->rport, error, revents);
+			COMPLAIN("a connection to port %u failed (error %d, events %#x)\n", c->rport, error, revents);
 			tcp_reset(nat, c);
 			return;
 		}
@@ -500,6 +534,10 @@ static void tcp_host_event(struct nat *nat, struct tcp_conn *c, int revents)
 				c->timer = now_ms();
 			c->active = now_ms();
 			c->buf_len += n;
+			nat->received += n;
+			c->received += n;
+			if (c->received >= TCP_BUSY && !c->large)
+				tcp_enlarge(nat, c);
 		} else if (n == 0) {
 			c->host_eof = 1;
 		} else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
@@ -594,12 +632,47 @@ static struct udp_flow *udp_flow(struct nat *nat, uint16_t gport)
 	return f;
 }
 
+/*
+ * Answers a question for IPv6 addresses itself: there are none, as the guest
+ * has IPv4 only. libc asks for both kinds at once from one socket, and gives up
+ * on a name if either question fails; some resolvers fail all of these.
+ */
+static int answer_ipv6(struct nat *nat, uint16_t gport, const uint8_t *question, size_t len)
+{
+	struct frame *slot;
+	size_t end = 12;
+	uint8_t *udp;
+
+	if (len < 12 || get16(question + 4) != 1)
+		return 0;
+	while (end < len && question[end])
+		end += question[end] + 1;
+	end += 5;                          /* the name's end, type and class */
+	if (end > len || get16(question + end - 4) != 28 || end > FRAME_MAX - 42)
+		return 0;
+	slot = queue_slot(nat);
+	if (!slot)
+		return 1;                  /* lost, as a packet may be: it asks again */
+	udp = slot->data + 34;
+	memcpy(udp + 8, question, end);
+	udp[8 + 2] = 0x80 | (question[2] & 1);   /* an answer, to a recursive question */
+	udp[8 + 3] = 0x80;                 /* of a recursive resolver, without error */
+	memset(udp + 8 + 6, 0, 6);         /* no answers, nothing added */
+	put16(udp, 53);
+	put16(udp + 2, gport);
+	put16(udp + 4, 8 + end);
+	queue_ip(nat, slot, IPPROTO_UDP, NAT_DNS, 8 + end);
+	return 1;
+}
+
 static void udp_input(struct nat *nat, uint32_t remote, const uint8_t *udp, size_t len)
 {
 	struct sockaddr_in sa = { 0 };
 	struct udp_flow *f;
 
 	if (len < 8 || get16(udp + 4) < 8 || get16(udp + 4) > len)
+		return;
+	if (remote == NAT_DNS && answer_ipv6(nat, get16(udp), udp + 8, get16(udp + 4) - 8))
 		return;
 	f = udp_flow(nat, get16(udp));
 	if (!f)
@@ -645,8 +718,13 @@ static void udp_host_event(struct nat *nat, struct udp_flow *f)
 			return;
 		udp = slot->data + 34;
 		n = recvfrom(f->fd, udp + 8, FRAME_MAX - 42, 0, (struct sockaddr *)&sa, &sa_len);
-		if (n < 0)
+		if (n < 0) {
+			if (errno != EAGAIN) {
+				close(f->fd);      /* dead, as in nat_poll() */
+				f->fd = -1;
+			}
 			return;
+		}
 		remote = ntohl(sa.sin_addr.s_addr);
 		if ((remote == nat->dns || (nat->dns2 && remote == nat->dns2)) && ntohs(sa.sin_port) == 53) {
 			remote = NAT_DNS;
@@ -727,7 +805,9 @@ static int nat_tx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
 				udp_input(nat, get32(ip + 16), ip + ihl, ip_len - ihl);
 		}
 	}
-	if (nat->count)
+	/* nat_poll() may be asleep without the connection that has room now. Its
+	 * next look could be 20 ms away, and 64 KB in 20 ms are 26 Mbit/s. */
+	if (nat->count || nat->room)
 		wake(nat);
 	pthread_mutex_unlock(&nat->lock);
 	return total;
@@ -757,6 +837,26 @@ static int nat_rx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
 	return len;
 }
 
+static int wake_socket(void);
+
+/* How fast it comes, every 10 s in which there was much, and for how long of it
+ * the program was the slower side. A film that stops while the program was
+ * hardly ever the slower one waits for the network. */
+static void say_speed(struct nat *nat, uint64_t now)
+{
+	if (nat->held)
+		nat->held_ms += now - nat->looked_at;
+	nat->looked_at = now;
+	if (now - nat->said_at < 10000)
+		return;
+	if (nat->received >= 4 << 20)
+		host_log("gx: network: %u MB in %u ms, for %u ms the program was slower\n",
+			 (unsigned)(nat->received >> 20), (unsigned)(now - nat->said_at),
+			 (unsigned)nat->held_ms);
+	nat->said_at = now;
+	nat->received = nat->held_ms = 0;
+}
+
 /* Waits for the host sockets and turns what they bring into frames. */
 static int nat_poll(struct lkl_netdev *nd)
 {
@@ -781,11 +881,13 @@ static int nat_poll(struct lkl_netdev *nd)
 		}
 		tcp_timers(nat, now);
 		udp_timers(nat, now);
+		say_speed(nat, now);
 		if (nat->count) {
 			pthread_mutex_unlock(&nat->lock);
 			return LKL_DEV_NET_POLL_RX;
 		}
 
+		nat->room = nat->held = 0;
 		fds[n].fd = nat->wake_fd;
 		fds[n].events = POLLIN;
 		who[n++].index = -1;
@@ -793,8 +895,9 @@ static int nat_poll(struct lkl_netdev *nd)
 			struct tcp_conn *c = &nat->tcp[i];
 			short events = c->state == T_CONNECTING ? POLLOUT :
 				       (c->state == T_OPEN && !c->host_eof &&
-					c->buf_len < TCP_BUFFER) ? POLLIN : 0;
+					c->buf_len <= TCP_ROOM) ? POLLIN : 0;
 
+			nat->held |= c->buf_len > TCP_ROOM;
 			if (!events)
 				continue;
 			fds[n].fd = c->fd;
@@ -833,6 +936,13 @@ static int nat_poll(struct lkl_netdev *nd)
 
 			while (recv(nat->wake_fd, drain, sizeof(drain), 0) > 0)
 				;
+			/* The console's sleep ends its sockets, and poll() returns
+			 * at once for a dead one, for ever. */
+			if (errno != EAGAIN) {
+				host_log("gx: network: a new wake socket (%s)\n", strerror(errno));
+				close(nat->wake_fd);
+				nat->wake_fd = wake_socket();
+			}
 		}
 		for (int k = 1; k < n; k++) {
 			int i = who[k].index;

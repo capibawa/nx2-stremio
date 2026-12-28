@@ -423,7 +423,9 @@ static void *nx_timer_alloc(void (*fn)(void))
 	 * escalonado quando elas monopolizavam o core, e o tick nao chegava (boot
 	 * travava). O fflush do oplog mascarava isso ao forcar as threads a bloquear.
 	 */
-	rc = threadCreate(&t->thread, nx_timer_thread, t, NULL, 0x8000,
+	/* gx: the kernel handles what the network brings on this thread too,
+	 * which takes half of the 32 KB that it had. */
+	rc = threadCreate(&t->thread, nx_timer_thread, t, NULL, NX_THREAD_STACK,
 			  0x20, NX_THREAD_CORE);
 	if (R_FAILED(rc)) {
 		free(t);

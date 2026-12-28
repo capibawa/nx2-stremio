@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * gsys.c - what a guest syscall becomes.
  *
@@ -9,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <lkl.h>
+#include <lkl_host.h>
 #include "gx.h"
+#include "wl.h"
 
 #define CLONE_VM 0x100
 #define CLONE_THREAD 0x10000
@@ -259,7 +262,7 @@ static void thread_main(void *arg)
 	gx_enter_frame(t->start, t);
 }
 
-static long do_clone(struct gx_frame *f)
+static long do_clone(struct gx_frame *f, struct gx_thread *self)
 {
 	uint64_t flags = f->x[0], stack = f->x[1], tls = f->x[3];
 	int *ptid = (int *)f->x[2], *ctid = (int *)f->x[4];
@@ -286,6 +289,11 @@ static long do_clone(struct gx_frame *f)
 		return -GX_EAGAIN;
 	}
 	t->clear_tid = NULL;
+	/* As Linux: no signal stack of its own, the mask of its parent. */
+	t->alt_stack[0] = t->alt_stack[2] = 0;
+	t->alt_stack[1] = GX_SS_DISABLE;
+	t->blocked = self->blocked;
+	t->own_stack[1] = 0;
 	t->nr = -1;
 	t->host_id = 0;
 	t->name[0] = 0;
@@ -327,6 +335,7 @@ static long do_clone(struct gx_frame *f)
 static void do_exit_thread(struct gx_thread *t, int code)
 {
 	int *clear_tid = t->clear_tid;
+	uint64_t stack = t->own_stack[0], stack_len = t->own_stack[1];
 	int last;
 
 	/* Out of the table first, then the joiner is told. Once told, the
@@ -346,15 +355,99 @@ static void do_exit_thread(struct gx_thread *t, int code)
 	}
 	unlock();
 	if (clear_tid) {
-		*clear_tid = 0;
+		__atomic_store_n(clear_tid, 0, __ATOMIC_SEQ_CST);
 		futex_wake((uint32_t *)clear_tid, 1, ~0u, NULL, 0);
 	}
 	if (last)
 		host_exit(code);
+	if (stack_len)
+		gmem_munmap(stack, stack_len);
 	host_thread_exit();
 }
 
 /* ---------- everything else ---------- */
+
+/* A disk whose file was made larger: lets the ext4 file system on it, mounted
+ * at path, have all of it. */
+void gx_fill_disk(const char *path, struct lkl_disk *disk)
+{
+	unsigned long long bytes = 0;
+	struct lkl_statfs fs;
+	uint64_t blocks;
+	int fd = lkl_sys_open(path, LKL_O_RDONLY | LKL_O_DIRECTORY, 0);
+	long ret = fd < 0 ? fd : lkl_sys_fstatfs(fd, &fs);
+
+	if (!ret)
+		ret = lkl_dev_blk_ops.get_capacity(*disk, &bytes);
+	if (!ret) {
+		long args[6] = { fd, 0x40086610 /* EXT4_IOC_RESIZE_FS */, (long)&blocks };
+
+		blocks = bytes / fs.f_bsize;
+		ret = lkl_syscall(__lkl__NR_ioctl, args);
+	}
+	if (ret)
+		host_log("gx: %s stays as small as it is (%ld)\n", path, ret);
+	if (fd >= 0)
+		lkl_sys_close(fd);
+}
+
+/* Copies a list of the guest's strings into ours, which has room for as much
+ * as gx_exec() takes; returns their number, or -1. */
+static int copy_strings(char **from, char **list, int room, char **at, char *end)
+{
+	int n = 0;
+
+	for (; from && from[n]; n++) {
+		size_t len = strlen(from[n]) + 1;
+
+		if (n == room - 1 || len > (size_t)(end - *at))
+			return -1;
+		list[n] = memcpy(*at, from[n], len);
+		*at += len;
+	}
+	list[n] = NULL;
+	return n;
+}
+
+static uint64_t actions[65][4];   /* sigaction()'s: handler, flags, restorer, mask */
+
+/*
+ * execve(), for a program that has one thread left (Linux ends the others;
+ * the host cannot): its memory is given back, and the new one starts on this
+ * thread. Returns only if the program is left as it was.
+ */
+static long do_exec(const char *path, char **argv, char **envp)
+{
+	static char strings[64 << 10], *args[250], *env[250];
+	char *at = strings, *file;
+	long params[6] = { LKL_AT_FDCWD, (long)path, 1 /* X_OK */ }, ret;
+	int argc;
+
+	if (live_threads > 1) {
+		host_log("gx: %s cannot be started: this program still has %d threads\n", path, live_threads);
+		return -GX_EAGAIN;
+	}
+	ret = lkl_syscall(__lkl__NR_faccessat, params);
+	if (ret)
+		return ret;
+	argc = copy_strings(argv, args, sizeof(args) / sizeof(args[0]), &at, strings + sizeof(strings));
+	if (argc < 0 || copy_strings(envp, env, sizeof(env) / sizeof(env[0]), &at, strings + sizeof(strings)) < 0 ||
+	    strlen(path) >= (size_t)(strings + sizeof(strings) - at))
+		return -7 /* E2BIG */;
+	file = strcpy(at, path);
+	for (int fd = 3; fd < 1024; fd++) {
+		long get[6] = { fd, 1 /* F_GETFD */ };
+
+		if (lkl_syscall(__lkl__NR_fcntl, get) > 0)   /* FD_CLOEXEC */
+			lkl_sys_close(fd);
+	}
+	memset(actions, 0, sizeof(actions));
+	gmem_forget();
+	host_log("gx: running %s\n", file);
+	gx_exec(file, argc, args, env);
+	host_exit(127);
+	return 0;
+}
 
 static long translate_open_flags(long af)
 {
@@ -374,8 +467,6 @@ static long translate_open_flags(long af)
 	if (af & 010000000) lf |= 010000000; /* O_PATH */
 	return lf;
 }
-
-struct gx_iovec { void *base; uint64_t len; };
 
 static void hostcall_missing(void)
 {
@@ -427,6 +518,102 @@ static long set_thread_priority(struct gx_thread *self, int tid, int policy, int
 }
 
 int gx_no_priorities;
+
+/* No handler is ever called here, but programs read back what they set (and
+ * Android's runtime frees the signal stack it is told it had). */
+static long do_sigaction(int sig, const void *act, void *old)
+{
+	uint64_t was[4];
+
+	if (sig < 1 || sig > 64)
+		return -GX_EINVAL;
+	lock();
+	memcpy(was, actions[sig], sizeof(was));
+	if (act)
+		memcpy(actions[sig], act, sizeof(was));
+	unlock();
+	if (old)
+		memcpy(old, was, sizeof(was));
+	return 0;
+}
+
+/* Java ends a thread's wait on a connection that is being closed with this signal. musl keeps the
+ * number for itself and refuses a handler, so one without a handler is Java's; nothing but the end
+ * of the wait is asked for. */
+#define END_WAIT 34
+
+static int is_end_wait(int sig)
+{
+	uint64_t action[4];
+
+	return sig == END_WAIT && !do_sigaction(sig, NULL, action) && !action[0];
+}
+
+static long end_wait(struct gx_thread *self, int tid)
+{
+	struct gx_thread *t = thread_of(self, tid);
+	uint64_t action[4] = { 2 };   /* any handler: without one the kernel would end every thread */
+	long set[6] = { END_WAIT, (long)action, 0, 8 }, kill[6] = { 0, END_WAIT };
+	long ret;
+
+	if (!t || !t->kernel_tid)
+		return -3;   /* ESRCH */
+	ret = lkl_syscall(__lkl__NR_rt_sigaction, set);
+	if (ret)
+		return ret;
+	kill[0] = t->kernel_tid;
+	return lkl_syscall(__lkl__NR_tkill, kill);
+}
+
+/* After a wait that was ended: the kernel must forget the signal, or it ends the next wait too. */
+static void forget_end_wait(void)
+{
+	uint64_t signals = 1UL << (END_WAIT - 1);
+	struct __lkl__kernel_timespec now = { 0 };
+	long params[6] = { (long)&signals, 0, (long)&now, 8 };
+
+	lkl_syscall(__lkl__NR_rt_sigtimedwait, params);
+}
+
+/* The guest's copies of its output (dup(), as Android's runtime makes for
+ * System.out) are the host's console too: what each descriptor stands for, 1
+ * or 2, or 0. The kernel only knows them as /tmp/.stdio. */
+static uint8_t console_fd[1024] = { 0, 1, 2 };
+
+static int is_console(int fd)
+{
+	return fd >= 0 && fd < (int)sizeof(console_fd) ? console_fd[fd] : 0;
+}
+
+/* dup(), dup3() and fcntl(F_DUPFD...): the copy stands for the same. */
+static long copy_of(int fd, long copy)
+{
+	if (copy >= 0 && copy < (long)sizeof(console_fd))
+		console_fd[copy] = is_console(fd);
+	return copy;
+}
+
+/* Who made this syscall: the thread, and the frames of its stack, each as an
+ * offset in the library that gx said the code of. */
+static void report_caller(struct gx_frame *f, struct gx_thread *self)
+{
+	uint64_t fp = f->x22_29[7], pc = f->x30;
+
+	host_log("gx: by thread %d (%s)\n", self->tid, self->name);
+	for (int depth = 0; depth < 24; depth++) {
+		uint64_t base = 0;
+
+		pc &= (1UL << 48) - 1;   /* without its signature (PAC) */
+		gmem_describe(pc, &base);
+		host_log("gx:   %#lx (%#lx+%#lx)\n", (unsigned long)pc, (unsigned long)base, (unsigned long)(pc - base));
+		if (!fp || (fp & 15) || !gmem_accessible(fp, 16, 0))
+			break;
+		pc = ((uint64_t *)fp)[1];
+		if (((uint64_t *)fp)[0] <= fp)
+			break;
+		fp = ((uint64_t *)fp)[0];
+	}
+}
 
 static long dispatch(struct gx_frame *f, struct gx_thread *self)
 {
@@ -487,9 +674,12 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 
 	switch (nr) {
 	case 222: {
-		long ret = gmem_mmap(f->x[0], f->x[1], (int)f->x[2], (int)f->x[3], (int)f->x[4], f->x[5]);
 		static int said;
+		long ret = gmem_low_mmap(f->x[0], f->x[1], (int)f->x[2], (int)f->x[3], (int)f->x[4], f->x[5]);
 
+		if (ret)
+			return ret;
+		ret = gmem_mmap(f->x[0], f->x[1], (int)f->x[2], (int)f->x[3], (int)f->x[4], f->x[5]);
 		/* A program that is refused memory seldom says so before it
 		 * stops: the first few refusals are worth a line. (Not those of
 		 * hundreds of gigabytes of addresses: a browser tries sizes.) */
@@ -498,11 +688,33 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 				 (unsigned long)(f->x[1] >> 10), (int)f->x[2], (int)f->x[3], (int)f->x[4], ret);
 		return ret;
 	}
-	case 215: return gmem_munmap(f->x[0], f->x[1]);
-	case 226: return gmem_mprotect(f->x[0], f->x[1], (int)f->x[2]);
+	case 215:
+		/* musl's detached threads unmap their own stack, then exit without
+		 * one. Our frame of this very syscall is on it. */
+		if ((uint64_t)f >= f->x[0] && (uint64_t)f - f->x[0] < f->x[1]) {
+			self->own_stack[0] = f->x[0];
+			self->own_stack[1] = f->x[1];
+			return 0;
+		}
+		return gmem_low_has(f->x[0], f->x[1]) ? gmem_low_munmap(f->x[0], f->x[1])
+						      : gmem_munmap(f->x[0], f->x[1]);
+	case 226:
+		return gmem_low_has(f->x[0], f->x[1]) ? gmem_low_mprotect(f->x[0], f->x[1], (int)f->x[2])
+						      : gmem_mprotect(f->x[0], f->x[1], (int)f->x[2]);
+	case 227: return gmem_low_msync(f->x[0], f->x[1]);
+	case 232: return gmem_mincore(f->x[0], f->x[1], (uint8_t *)f->x[2]);
 	case 214: return gmem_brk(f->x[0]);
-	case 216: return -GX_ENOMEM;       /* mremap: glibc falls back to malloc+copy */
-	case 233: return gmem_madvise(f->x[0], f->x[1], (int)f->x[2]);
+	/* mremap: the C libraries fall back to malloc+copy. musl measures the main
+	 * thread's stack with it, going down until a page is not mapped (EFAULT).
+	 * Linux keeps a gap there; here other memory may be right below, which
+	 * Android's runtime then cleared as unused stack. */
+	case 216:
+		if (f->x[0] < gx_main_stack && f->x[0] >= gx_main_stack - GX_PAGE)
+			return -14 /* EFAULT */;
+		return gmem_low_msync(f->x[0], GX_PAGE) ? -14 : -GX_ENOMEM;
+	case 233:
+		return gmem_low_has(f->x[0], f->x[1]) ? gmem_low_madvise(f->x[0], f->x[1], (int)f->x[2])
+						      : gmem_madvise(f->x[0], f->x[1], (int)f->x[2]);
 
 	case GX_SYS_HOST_SYMBOL: {
 		void *fn = host_symbol((const char *)f->x[0]);
@@ -513,15 +725,18 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 	}
 	case GX_SYS_HOSTCALL:
 		return f->x[0] ? (long)hostcall_missing : (long)gx_hostcall;
+	case GX_SYS_ASK_TEXT:
+		return wl_ask_text((char *)f->x[0], f->x[1]);
 
-	case 220: return do_clone(f);
+	case 220: return do_clone(f, self);
+	case 221: return do_exec((const char *)f->x[0], (char **)f->x[1], (char **)f->x[2]);
 	case 435: return -GX_ENOSYS;       /* clone3: glibc falls back to clone */
 	case 98:  return do_futex(f, self);
 	case 93:  do_exit_thread(self, (int)f->x[0]); return 0;
 	case 94:
 		if (gx_trace) {
 			gmem_report();
-			gx_report_kernel_memory();
+			gx_check_kernel_memory(1);
 		}
 		host_exit((int)f->x[0]);
 		return 0;
@@ -558,12 +773,32 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 		return 8;
 
 	case 134:                          /* rt_sigaction */
-	case 135:                          /* rt_sigprocmask */
-	case 132:                          /* sigaltstack */
+		return do_sigaction((int)f->x[0], (void *)f->x[1], (void *)f->x[2]);
+	case 135: {                        /* rt_sigprocmask */
+		uint64_t *set = (void *)f->x[1], *old = (void *)f->x[2], was = self->blocked;
+
+		if (set)
+			self->blocked = f->x[0] == 0 ? was | *set : f->x[0] == 1 ? was & ~*set : *set;
+		if (old)
+			*old = was;
 		return 0;
+	}
+	case 132: {                        /* sigaltstack */
+		uint64_t was[3];
+
+		memcpy(was, self->alt_stack, sizeof(was));
+		if (f->x[0])
+			memcpy(self->alt_stack, (void *)f->x[0], sizeof(was));
+		if (f->x[1])
+			memcpy((void *)f->x[1], was, sizeof(was));
+		return 0;
+	}
 	case 129: case 130: case 131:      /* kill, tkill, tgkill */
+		if (nr != 129 && is_end_wait((int)(nr == 131 ? f->x[2] : f->x[1])))
+			return end_wait(self, (int)(nr == 131 ? f->x[1] : f->x[0]));
 		host_log("gx: the guest raised signal %ld\n",
 			 nr == 131 ? (long)f->x[2] : (long)f->x[1]);
+		report_caller(f, self);
 		host_exit(128 + (int)(nr == 131 ? f->x[2] : f->x[1]));
 		return 0;
 
@@ -626,7 +861,25 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 	case 25:                           /* fcntl */
 		if (f->x[1] == 1033 /* F_ADD_SEALS */ || f->x[1] == 1034 /* F_GET_SEALS */)
 			return 0;              /* only memfd has seals */
+		if (f->x[1] == 0 /* F_DUPFD */ || f->x[1] == 1030 /* F_DUPFD_CLOEXEC */)
+			return copy_of(fd, lkl_syscall(nr, params));
 		break;
+	case 160: {                        /* uname: the machine is ours, not "lkl" */
+		long ret = lkl_syscall(nr, params);
+
+		if (!ret)
+			strcpy((char *)f->x[0] + 4 * 65, "aarch64");   /* the fifth name */
+		return ret;
+	}
+	case 24:                           /* dup3 */
+		/* The console's stay the console's. An app that has a thread log
+		 * what comes out of a pipe in their place (Android's own log is not
+		 * stderr) would log its own logging, for ever. */
+		if (f->x[1] == 1 || f->x[1] == 2)
+			return f->x[1];
+		return copy_of(fd, lkl_syscall(nr, params));
+	case 23:                           /* dup */
+		return copy_of(fd, lkl_syscall(nr, params));
 
 	case 278:                          /* getrandom */
 		/* From the host: the kernel has no source of entropy of its own
@@ -647,22 +900,15 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 		break;
 
 	case 64:                           /* write */
-		if (fd == 1 || fd == 2) {
-			host_console_write(fd, (void *)f->x[1], f->x[2]);
-			return f->x[2];
+		if (is_console(fd)) {
+			struct gx_iovec whole = { (void *)f->x[1], f->x[2] };
+
+			return gx_print(is_console(fd), &whole, 1);
 		}
 		break;
 	case 66:                           /* writev */
-		if (fd == 1 || fd == 2) {
-			struct gx_iovec *iov = (struct gx_iovec *)f->x[1];
-			long total = 0;
-
-			for (int i = 0; i < (int)f->x[2]; i++) {
-				host_console_write(fd, iov[i].base, iov[i].len);
-				total += iov[i].len;
-			}
-			return total;
-		}
+		if (is_console(fd))
+			return gx_print(is_console(fd), (struct gx_iovec *)f->x[1], (int)f->x[2]);
 		break;
 	case 80:                           /* fstat */
 		if (fd >= 0 && fd <= 2) {
@@ -680,11 +926,15 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 		break;
 	case 29:                           /* ioctl */
 		if (fd >= 0 && fd <= 2)
-			return f->x[1] == 0x5401 /* TCGETS */ ? -GX_ENOTTY : 0;
+			/* Not a terminal, however it is asked: glibc's isatty() is
+			 * TCGETS, musl's TIOCGWINSZ. */
+			return f->x[1] == 0x5401 || f->x[1] == 0x5413 ? -GX_ENOTTY : 0;
 		break;
 	case 57:                           /* close */
 		if (fd >= 0 && fd <= 2)
 			return 0;
+		if (is_console(fd))
+			console_fd[fd] = 0;
 		break;
 	case 56:                           /* openat */
 		params[2] = translate_open_flags(params[2]);
@@ -719,7 +969,7 @@ static void report_thread(struct gx_thread *t, uint64_t elapsed)
 			 (unsigned long)t->args[1], (unsigned long)t->args[2]);
 }
 
-void gx_report_kernel_memory(void)
+void gx_check_kernel_memory(int say)
 {
 	static const char *const wanted[] = { "MemTotal", "MemFree", "Cached", "Unevictable", "Slab" };
 	char text[2048], line[160] = "gx: kernel memory:";
@@ -773,7 +1023,8 @@ void gx_report_kernel_memory(void)
 		}
 	}
 	line[strlen(line) - 1] = '\n';
-	host_log("%s", line);
+	if (say)
+		host_log("%s", line);
 	/* The kernel keeps what it read of files in its memory, all of it it
 	 * can: a root image is read once into the guest's own memory and that
 	 * copy serves nothing, but it leaves the kernel's memory in crumbs, and
@@ -790,6 +1041,8 @@ void gx_report_kernel_memory(void)
 			host_log("gx: the kernel cannot be told to drop what it cached (%d)\n", drop);
 		}
 	}
+	if (!say)
+		return;
 	/* And how many tasks it has, its own threads and the guest's: each of
 	 * its own is a thread of the host, which may have few to give. The
 	 * fourth word of /proc/loadavg is "running/all". */
@@ -887,6 +1140,23 @@ void gx_report_syscall_cost(void)
 	host_log("%s\n", line);
 }
 
+/* Without this the first read of /dev/urandom makes the kernel collect timer
+ * jitter for up to three seconds, and nothing else gets into it meanwhile. */
+void gx_seed_random(void)
+{
+	struct { int bits, len; uint8_t data[64]; } seed = { 8 * sizeof(seed.data), sizeof(seed.data) };
+	int fd = lkl_sys_open("/dev/random", LKL_O_RDWR, 0);
+	long ret = fd;
+
+	host_random(seed.data, sizeof(seed.data));
+	if (fd >= 0) {
+		ret = lkl_sys_ioctl(fd, 0x40085203 /* RNDADDENTROPY */, (long)&seed);
+		lkl_sys_close(fd);
+	}
+	if (ret < 0)
+		host_log("gx: the kernel's random numbers have no seed: %ld\n", ret);
+}
+
 long gx_do_syscall(struct gx_frame *f)
 {
 	struct gx_thread *self = (struct gx_thread *)f->ctx;
@@ -894,10 +1164,13 @@ long gx_do_syscall(struct gx_frame *f)
 
 	for (int i = 0; i < 4; i++)
 		self->args[i] = f->x[i];
+	self->frame = f;
 	self->nr = f->x[8];
 	self->syscalls++;
-	if (!self->host_id)
+	if (!self->host_id) {
 		self->host_id = host_thread_self();
+		self->kernel_tid = lkl_sys_gettid();
+	}
 	if (f->x[8] == 167 && f->x[0] == 15 /* prctl(PR_SET_NAME) */ && f->x[1]) {
 		strncpy(self->name, (const char *)f->x[1], sizeof(self->name) - 1);
 		self->name[sizeof(self->name) - 1] = 0;
@@ -912,8 +1185,22 @@ long gx_do_syscall(struct gx_frame *f)
 			__atomic_add_fetch(&kind_calls[nr], 1, __ATOMIC_RELAXED);
 			__atomic_add_fetch(&kind_ns[nr], host_now_ns() - t0, __ATOMIC_RELAXED);
 		}
+		/* openat, faccessat and newfstatat never wait for anybody else's doing. */
+		if ((nr == 56 || nr == 48 || nr == 79) && host_now_ns() - t0 > 100000000) {
+			char line[300];
+			struct gx_iovec text = { line };
+
+			/* Through the filter: Stremio's server names a folder after the torrent. */
+			text.len = snprintf(line, sizeof(line), "gx: %.200s took %d ms to look up\n", (char *)f->x[1],
+					    (int)((host_now_ns() - t0) / 1000000));
+			gx_print(2, &text, 1);
+		}
 	}
 	self->nr = -1;
+	if (ret == -LKL_EINTR || (ret <= -512 && ret >= -516)) {   /* 512...: the kernel's own ERESTART codes */
+		forget_end_wait();
+		ret = -LKL_EINTR;
+	}
 
 	if (gx_trace) {
 		if (f->x[8] == 56 || f->x[8] == 48 || f->x[8] == 78)

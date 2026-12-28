@@ -1,13 +1,18 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * threads - 8 pthreads fighting over a mutex, a condition variable used as a
  * start gate, thread-local storage and a pthread_cond_timedwait that must
- * time out.
+ * time out; and a thread that waits on a socket and is woken as Java does when
+ * another thread closes the connection.
  */
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
 #include <time.h>
+#include <unistd.h>
 
 #define THREADS 8
 #define ROUNDS 20000
@@ -77,6 +82,41 @@ static void *worker(void *arg)
 	return (void *)(id + 1);
 }
 
+static int pair[2], reader_id;
+
+static void *reader(void *arg)
+{
+	char got = 0;
+
+	__atomic_store_n(&reader_id, (int)syscall(SYS_gettid), __ATOMIC_SEQ_CST);
+	if (recv(pair[0], &got, 1, 0) != -1 || errno != EINTR)
+		fail("a wait that was ended says EINTR");
+	/* and the next wait is a wait again */
+	if (recv(pair[0], &got, 1, 0) != 1 || got != 'x')
+		fail("the wait after it");
+	return NULL;
+}
+
+static void end_a_wait(void)
+{
+	pthread_t thread;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
+		fail("socketpair");
+		return;
+	}
+	pthread_create(&thread, NULL, reader, NULL);
+	while (!__atomic_load_n(&reader_id, __ATOMIC_SEQ_CST))
+		usleep(1000);
+	usleep(200000);
+	if (syscall(SYS_tkill, reader_id, 34))
+		fail("tkill");
+	usleep(200000);
+	if (send(pair[1], "x", 1, 0) != 1)
+		fail("send");
+	pthread_join(thread, NULL);
+}
+
 static long elapsed_ms(const struct timespec *a, const struct timespec *b)
 {
 	return (b->tv_sec - a->tv_sec) * 1000 + (b->tv_nsec - a->tv_nsec) / 1000000;
@@ -139,6 +179,8 @@ int main(void)
 		printf("pthread_cond_timedwait took %ld ms\n", elapsed_ms(&start, &end));
 		fail("pthread_cond_timedwait duration");
 	}
+
+	end_a_wait();
 
 	printf("threads: counter %ld, timedwait %ld ms\n", counter, elapsed_ms(&start, &end));
 	printf("%s\n", failures ? "FAIL" : "PASS");

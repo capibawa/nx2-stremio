@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * gmem.c - the guest's address space.
  *
@@ -54,7 +55,7 @@
  * 256 KB went through them. */
 #define DATA_UNIT (1UL << 20)
 #define DATA_PROT (GX_PROT_READ | GX_PROT_WRITE)
-#define LIBRARY_RESERVATION_MAX (64UL << 20)   /* see find_free_anonymous() */
+#define LIBRARY_RESERVATION_MAX (256UL << 20)   /* see find_free_anonymous() */
 #define MAX_SHARED 512
 #define MAX_VIEWS 4096
 #define MAX_CHUNKS 256
@@ -159,6 +160,8 @@ int gmem_init(void)
 	return 0;
 }
 
+static uint64_t images_reach;   /* the last page used of the images' window */
+
 /* Finds free pages for a kind of memory at an address that is a multiple of
  * align bytes. */
 static uint64_t find_free_aligned(uint64_t pages, uint64_t align, int kind)
@@ -178,11 +181,17 @@ static uint64_t find_free_aligned(uint64_t pages, uint64_t align, int kind)
 			if (p == first + pages) {
 				if (align == GX_PAGE)
 					search_hint[kind] = p;
+				if (kind == GX_ARENA_IMAGES && p > images_reach)
+					images_reach = p;
 				return addr;
 			}
 			addr = (uint64_t)arena + (p + 1) * GX_PAGE;
 		}
 	}
+	if (kind == GX_ARENA_IMAGES)
+		host_log("gx: no room for %lu KB among programs and libraries, which have %lu MB\n",
+			 (unsigned long)(pages * GX_PAGE >> 10),
+			 (unsigned long)((window_hi[kind] - window_lo[kind]) * GX_PAGE >> 20));
 	return 0;
 }
 
@@ -205,7 +214,7 @@ static uint64_t find_free(uint64_t pages)
  * gigabytes) otherwise map twice as much to cut an aligned piece out of it,
  * which the arena may not have. Executable ones go with the images: a host
  * may have code only there. */
-static uint64_t find_free_anonymous(uint64_t size, int prot)
+static uint64_t find_free_anonymous(uint64_t size, int prot, int flags)
 {
 	uint64_t align = GX_PAGE, addr;
 
@@ -215,12 +224,14 @@ static uint64_t find_free_anonymous(uint64_t size, int prot)
 	if (prot & GX_PROT_EXEC)
 		return find_free_aligned(size / GX_PAGE, align, GX_ARENA_IMAGES);
 	/* A small reservation, nothing to be read or written yet, is where
-	 * ld.so puts a library (a file mapped with its code then goes inside
-	 * it, at a fixed address): with the images, while they have room.
-	 * The allocators' reservations are larger (V8's 4 GB, PartitionAlloc's
-	 * pools, glibc's arenas of 128 MB) and data. */
-	if (!(prot & PG_PROT) && size <= LIBRARY_RESERVATION_MAX &&
-	    (addr = find_free_aligned(size / GX_PAGE, align, GX_ARENA_IMAGES)))
+	 * ld.so and Android's runtime put a library (a file mapped with its
+	 * code then goes inside it, at a fixed address): with the images, side
+	 * by side, as code can be nowhere else and its window is small. The
+	 * allocators' reservations are larger (V8's 4 GB, PartitionAlloc's
+	 * pools) or say MAP_NORESERVE, as those for threads' stacks do
+	 * (build/image/muslpatch.py), and are data. */
+	if (!(prot & PG_PROT) && !(flags & GX_MAP_NORESERVE) && size <= LIBRARY_RESERVATION_MAX &&
+	    (addr = find_free_aligned(size / GX_PAGE, GX_PAGE, GX_ARENA_IMAGES)))
 		return addr;
 	return find_free_aligned(size / GX_PAGE, align, GX_ARENA_DATA);
 }
@@ -323,6 +334,10 @@ void gmem_report(void)
 	host_log("gx: reads of the virtual counter made reads of the physical one: %lu\n",
 		 (unsigned long)counter_reads_patched);
 #endif
+	host_log("gx: programs and libraries took %lu MB of the %lu MB of addresses there were\n",
+		 (unsigned long)((images_reach > window_lo[GX_ARENA_IMAGES] ?
+				  images_reach - window_lo[GX_ARENA_IMAGES] : 0) * GX_PAGE >> 20),
+		 (unsigned long)((window_hi[GX_ARENA_IMAGES] - window_lo[GX_ARENA_IMAGES]) * GX_PAGE >> 20));
 	host_log("gx: guest memory: %lu MB committed at most, %lu MB at exit, %lu MB of addresses, "
 		 "%d pieces of shared memory at most\n",
 		 (unsigned long)(committed_peak >> 8), (unsigned long)(committed_pages >> 8),
@@ -768,6 +783,13 @@ static int patch_syscalls(uint64_t addr, uint64_t len)
 			counter_reads_patched++;
 			continue;
 		}
+#else
+		/* Reads of the processor's ID registers end the program on the
+		 * Switch 2, and here too (emulators and kernels answer them). */
+		if ((code[k] & 0xFFFFF000u) == 0xD5380000u && getenv("GX_NO_SHARED")) {
+			code[k] = code[k] & 0xFFF;   /* udf */
+			continue;
+		}
 #endif
 		if (code[k] != SVC0)
 			continue;
@@ -962,6 +984,14 @@ int gmem_in_memory_fs(int fd)
 	long params[6] = { fd, (long)&fs };
 
 	return !lkl_syscall(__lkl__NR_fstatfs, params) && (long)fs.f_type == RAMFS_MAGIC;
+}
+
+static int is_read_only(int fd)
+{
+	struct lkl_statfs fs;
+	long params[6] = { fd, (long)&fs };
+
+	return !lkl_syscall(__lkl__NR_fstatfs, params) && (fs.f_flags & 1 /* ST_RDONLY */);
 }
 
 /* Opens the file behind a guest descriptor for ourselves. */
@@ -1254,6 +1284,11 @@ static long map_shared(uint64_t len, int prot, int fd, uint64_t off)
 	if (!(prot & GX_PROT_WRITE) && st.st_nlink > 0 &&
 	    (lkl_sys_fcntl(fd, LKL_F_GETFL, 0) & LKL_O_ACCMODE) == LKL_O_RDWR)
 		return -19;   /* ENODEV */
+	/* A small piece of a file that nobody can write: the whole of it would be
+	 * read for nothing (Java maps the list at the end of an 80 MB archive, six
+	 * times). */
+	if (size < (uint64_t)st.st_size / 2 && is_read_only(fd))
+		return 0;
 	for (int i = 0; i < MAX_VIEWS && !v; i++)
 		if (!views[i].pages)
 			v = &views[i];
@@ -1341,6 +1376,22 @@ static long map_shared(uint64_t len, int prot, int fd, uint64_t off)
 	return (long)v->addr;
 }
 
+/* The name of an open file, or "?"; its length, or an error. */
+static long path_of(int fd, char *path, size_t size)
+{
+	char link[32];
+	long args[6] = { LKL_AT_FDCWD, (long)link, (long)path, (long)size - 1 };
+	long n;
+
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+	n = lkl_syscall(__lkl__NR_readlinkat, args);
+	if (n > 0)
+		path[n] = 0;
+	else
+		strcpy(path, "?");
+	return n;
+}
+
 static long do_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, uint64_t off)
 {
 	uint64_t size = GX_PAGE_UP(len);
@@ -1371,7 +1422,14 @@ static long do_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, ui
 		}
 		unmap_range(addr, size);
 	} else {
-		addr = anonymous ? find_free_anonymous(size, prot) : new_image(size);
+		/* A library's first mapping is private and not writable. Other
+		 * files need no place among the images, whose window is small. */
+		if (anonymous)
+			addr = find_free_anonymous(size, prot, flags);
+		else if (!(prot & GX_PROT_EXEC) && ((prot & GX_PROT_WRITE) || (flags & GX_MAP_SHARED)))
+			addr = find_free(size / GX_PAGE);
+		else
+			addr = new_image(size);
 		if (!addr)
 			return -GX_ENOMEM;
 	}
@@ -1423,10 +1481,14 @@ static long do_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, ui
 		host_lock_acquire(lock);
 		file_read_ns += host_now_ns() - t0;
 		file_read_bytes += len;
-		if (len >= (8UL << 20))
-			host_log("gx: mmap of %lu MB of file %d at %#lx (prot %d, flags %#x): %lu ms\n",
-				 (unsigned long)(len >> 20), fd, (unsigned long)off, prot, flags,
+		if (len >= (8UL << 20)) {
+			char path[160];
+
+			path_of(fd, path, sizeof(path));
+			host_log("gx: mmap of %lu MB of %s at %#lx (prot %d, flags %#x): %lu ms\n",
+				 (unsigned long)(len >> 20), path, (unsigned long)off, prot, flags,
 				 (unsigned long)((host_now_ns() - t0) / 1000000));
+		}
 	}
 	if (ret < 0) {
 		release(addr, size);
@@ -1434,19 +1496,12 @@ static long do_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, ui
 	}
 	if (prot & GX_PROT_EXEC) {
 		uint64_t t0 = host_now_ns();
-		char link[32], path[160];
-		long n;
+		char path[160];
+		long n = path_of(fd, path, sizeof(path));
 
 		/* Which file the code is from: what a crash or a profile gives
 		 * is an address, and this is how to tell which library it is in. */
-		snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
-		{
-			long args[6] = { LKL_AT_FDCWD, (long)link, (long)path, sizeof(path) - 1 };
-
-			n = lkl_syscall(__lkl__NR_readlinkat, args);
-		}
-		path[n > 0 ? n : 0] = 0;
-		host_log("gx: code of %s at %#lx-%#lx (file offset %#lx)\n", n > 0 ? path : "?",
+		host_log("gx: code of %s at %#lx-%#lx (file offset %#lx)\n", path,
 			 (unsigned long)addr, (unsigned long)(addr + size), (unsigned long)off);
 
 		if (patch_syscalls(addr, size) < 0) {
@@ -1517,6 +1572,26 @@ long gmem_munmap(uint64_t addr, uint64_t len)
 	}
 	host_lock_release(lock);
 	return 0;
+}
+
+void gmem_forget(void)
+{
+	host_lock_acquire(lock);
+	for (int i = 0; i < MAX_IMAGES; i++) {
+		if (images[i].end)
+			release(images[i].pool, images[i].pool_end - images[i].pool);
+		memset(&images[i], 0, sizeof(images[i]));
+	}
+	for (int kind = GX_ARENA_DATA; kind <= GX_ARENA_IMAGES; kind++) {
+		for (uint64_t p = window_lo[kind], q; p < window_hi[kind]; p = q + 1) {
+			for (q = p; q < window_hi[kind] && (page_state[q] & PG_USED); q++)
+				;
+			if (q > p)
+				unmap_range((uint64_t)arena + p * GX_PAGE, (q - p) * GX_PAGE);
+		}
+	}
+	host_lock_release(lock);
+	gmem_low_forget();
 }
 
 long gmem_mprotect(uint64_t addr, uint64_t len, int prot)

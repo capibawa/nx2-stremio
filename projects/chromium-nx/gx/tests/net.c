@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * net - the network, one layer at a time: a UDP exchange with the resolver of
  * /etc/resolv.conf, getaddrinfo(), then an HTTP request over TCP. Each step
@@ -11,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures;
@@ -81,6 +83,29 @@ static void udp_dns(void)
 	close(fd);
 }
 
+/* What most programs do: ask for IPv4 and IPv6 addresses at once. */
+static void both_kinds(void)
+{
+	struct addrinfo hints = { 0 }, *res = NULL;
+	struct timespec start, end;
+	int ret, ms, ipv6 = 0;
+
+	hints.ai_socktype = SOCK_STREAM;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	ret = getaddrinfo("example.com", "80", &hints, &res);
+	clock_gettime(CLOCK_MONOTONIC, &end);
+	ms = (end.tv_sec - start.tv_sec) * 1000 + (end.tv_nsec - start.tv_nsec) / 1000000;
+	printf("both kinds: %s after %d ms\n", ret ? gai_strerror(ret) : "found", ms);
+	for (struct addrinfo *a = res; a; a = a->ai_next)
+		ipv6 |= a->ai_family == AF_INET6;
+	if (ret || ipv6)
+		fail("getaddrinfo for IPv4 and IPv6");
+	if (ms > 2000)
+		fail("an answer was lost");
+	if (res)
+		freeaddrinfo(res);
+}
+
 static void http_get(void)
 {
 	static const char request[] =
@@ -128,6 +153,7 @@ static void http_get(void)
 int main(void)
 {
 	udp_dns();
+	both_kinds();
 	http_get();
 	printf("%s\n", failures ? "FAIL" : "PASS");
 	return failures ? 1 : 0;

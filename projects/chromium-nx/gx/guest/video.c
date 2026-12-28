@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * video.c - libgxvideo.so, loaded ahead of a browser (LD_PRELOAD) to have its
  * H.264 decoded by the host. See ../video.c for the host's side.
@@ -29,7 +30,7 @@
 
 /* The host's (hostlib.c makes them). */
 long gx_video_available(void);
-long gx_video_open(const uint8_t *extradata, long size);
+long gx_video_open(long codec, long width, long height, const uint8_t *extradata, long size);
 long gx_video_send(long handle, const uint8_t *data, long size, int64_t pts);
 long gx_video_receive(long handle, void *frame);
 long gx_video_copy(long handle, uint8_t *y, long y_stride, uint8_t *u, long u_stride,
@@ -115,7 +116,8 @@ static long session_of(void *ctx, int make)
 	}
 	if (!make || spare < 0)
 		return -1;
-	sessions[spare].handle = gx_video_open(FIELD(const uint8_t *, ctx, CTX_EXTRADATA),
+	/* H.264, of a size not known here. */
+	sessions[spare].handle = gx_video_open(0, 0, 0, FIELD(const uint8_t *, ctx, CTX_EXTRADATA),
 					       FIELD(int32_t, ctx, CTX_EXTRADATA_SIZE));
 	if (sessions[spare].handle < 0)
 		return -1;

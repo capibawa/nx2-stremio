@@ -14,7 +14,7 @@ def save(path,data,digest=None):
     os.makedirs(os.path.dirname(path),exist_ok=True); open(path,'wb').write(data)
 
 os.makedirs(out,exist_ok=True)
-for name,folder,commit in ('lkl-linux','out/gx/linux','HEAD'),*((p,f'projects/{p}','base') for p in ('chromium-nx','android_translation_layer','art_standalone','ffmpeg')):   # without our patch (base: sources.sh)
+for name,folder,commit in ('lkl-linux','out/gx/linux','HEAD'),*((p,f'projects/{p}','base') for p in ('android_translation_layer','art_standalone','ffmpeg')):   # without our patch (base: sources.sh)
     subprocess.run(['bash','-o','pipefail','-c','git -C "$0" archive --prefix="$1/" "$3" | xz -T0 > "$2/$1.tar.xz"',folder,name,out,commit],check=True); print(name,flush=True)
 save(f'{out}/wolfssl.tar.gz',open('out/downloads/wolfssl.tar.gz','rb').read())
 for origin,p in sorted({p['o']:p for p in licences.shipped(installed,image) if asks(p)}.items()):

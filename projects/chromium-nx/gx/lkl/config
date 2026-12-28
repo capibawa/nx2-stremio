@@ -1,0 +1,61 @@
+# What gx's kernels have and lack, compared with LKL's defconfig (config.sh).
+
+# AF_UNIX sockets, and what is expected of any Linux: timerfd, signalfd, file
+# locks, inotify, fadvise and madvise.
+CONFIG_UNIX=y
+CONFIG_TIMERFD=y
+CONFIG_SIGNALFD=y
+CONFIG_FILE_LOCKING=y
+CONFIG_INOTIFY_USER=y
+CONFIG_ADVISE_SYSCALLS=y
+# Android's Java has no other sockets, and reaches IPv4 addresses through them.
+CONFIG_IPV6=y
+# The root image. The data disk is ext4, which LKL has.
+CONFIG_MISC_FILESYSTEMS=y
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_ZSTD=y
+# CONFIG_SQUASHFS_ZLIB is not set
+
+# Threads of the kernel, each of them one of the host's, of which Horizon gives
+# an application 96 in all.
+# CONFIG_XFS_FS is not set
+# CONFIG_BTRFS_FS is not set
+# CONFIG_BLK_DEV_NVME is not set
+
+# There are two disks without partitions, one network device and a pad (all
+# virtio or uinput), and one route.
+# CONFIG_PCI is not set
+# CONFIG_HID_SUPPORT is not set
+# CONFIG_USB_SUPPORT is not set
+# CONFIG_HWMON is not set
+# CONFIG_HW_RANDOM is not set
+# CONFIG_INPUT_KEYBOARD is not set
+# CONFIG_INPUT_MOUSE is not set
+# CONFIG_SERIO is not set
+# CONFIG_LEGACY_PTYS is not set
+CONFIG_PARTITION_ADVANCED=y
+# CONFIG_MSDOS_PARTITION is not set
+# CONFIG_EFI_PARTITION is not set
+# CONFIG_MQ_IOSCHED_DEADLINE is not set
+# CONFIG_MQ_IOSCHED_KYBER is not set
+# CONFIG_IO_URING is not set
+# CONFIG_IP_ADVANCED_ROUTER is not set
+# CONFIG_IP_PNP is not set
+# CONFIG_IPV6_MULTIPLE_TABLES is not set
+# CONFIG_IPV6_SIT is not set
+# CONFIG_INET_DIAG is not set
+# CONFIG_NET_SCHED is not set
+# CONFIG_TCP_CONG_ADVANCED is not set
+# CONFIG_ETHTOOL_NETLINK is not set
+
+# Nobody debugs or traces it here: the names of its functions are in gx.elf.
+# CONFIG_KALLSYMS is not set
+# CONFIG_SLUB_DEBUG is not set
+# CONFIG_FTRACE is not set
+# CONFIG_RUNTIME_TESTING_MENU is not set
+CONFIG_DEBUG_INFO_NONE=y
+CONFIG_INIT_STACK_NONE=y
+CONFIG_LOG_BUF_SHIFT=14
+
+# With VFAT go its 40 code pages.
+# CONFIG_VFAT_FS is not set

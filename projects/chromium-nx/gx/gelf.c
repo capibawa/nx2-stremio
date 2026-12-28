@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * gelf.c - loads a program the way the Linux kernel would: its PT_LOAD
  * segments, then its interpreter (ld.so), then a process stack with argv,
@@ -14,6 +15,8 @@
 #define ET_DYN 3
 #define EM_AARCH64 183
 #define STACK_SIZE (8UL << 20)
+
+uint64_t gx_main_stack;
 
 struct ehdr {
 	unsigned char ident[16];
@@ -143,6 +146,7 @@ int gx_exec(const char *path, int argc, char **argv, char **envp)
 	stack = gmem_mmap(0, STACK_SIZE, GX_PROT_READ | GX_PROT_WRITE, GX_MAP_ANONYMOUS, -1, 0);
 	if (stack < 0)
 		return -1;
+	gx_main_stack = stack;
 	top = stack + STACK_SIZE;
 
 	while (envp && envp[envc])
@@ -193,6 +197,7 @@ int gx_exec(const char *path, int argc, char **argv, char **envp)
 	frame->exit = interp.entry;
 	main_thread.tid = 100;
 	main_thread.nr = -1;
+	main_thread.alt_stack[1] = GX_SS_DISABLE;
 	gx_main_thread = &main_thread;
 	if (gx_trace)
 		host_log("gx: %s at %#lx, interp at %#lx, entry %#lx, sp %#lx\n", path,

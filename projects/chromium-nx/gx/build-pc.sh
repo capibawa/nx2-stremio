@@ -1,11 +1,13 @@
 #!/bin/bash
+# Changed in December 2026 to run Stremio on the Switch 2.
 # Builds gx for an aarch64 Linux host, prepares a sysroot and runs the tests
 # under qemu-user.
 #
 #   docker exec lkl-gx bash /project/gx/build-pc.sh [test...]
 #
-# With test names (hello, threads, dl, timers, gles, net, curl-http, curl-https), only
-# those are run. GX_TRACE=1 traces the guest's syscalls. The curl tests need the arm64
+# With test names (hello, threads, disk, dl, timers, gles, net, curl-http, curl-https), only
+# those are run. FFMPEG: a folder with an FFmpeg of one's own (include, lib) to
+# link in place of the image's. GX_TRACE=1 traces the guest's syscalls. The curl tests need the arm64
 # curl of the Docker image and Internet access. The gles test needs the arm64
 # Mesa of the Docker image; the last frame it draws ends up in gles.png.
 set -u
@@ -26,17 +28,17 @@ mkdir -p "$OUT" "$SYSROOT/lib" "$SYSROOT/bin" || exit 1
 echo "== gx"
 # Dynamically linked: the host's EGL and GLES are loaded with dlopen(). qemu
 # finds the loader and the libraries in the arm64 packages of the image.
-$CC -O2 -g -Wall -Wextra -Wno-unused-parameter -DGX_ARENA_SIZE='(256UL << 30)' \
-	-I"$LKL/include" -I"$SRC" \
-	"$SRC"/tramp.S "$SRC"/gmem.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/nat.c "$SRC"/cdp.c "$SRC"/wl.c "$SRC"/glwin.c "$SRC"/video.c "$SRC"/host_posix.c \
-	"$LKL/liblkl.a" -lavcodec -lavutil -lpthread -lrt -ldl \
+$CC -O2 -g -Wall -Wextra -Wno-unused-parameter ${GX_1080P:+-DGX_1080P} -DGX_ARENA_SIZE='(256UL << 30)' \
+	-I"$LKL/include" ${FFMPEG:+-I"$FFMPEG/include" -L"$FFMPEG/lib"} -I"$SRC" \
+	"$SRC"/tramp.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/cdp.c "$SRC"/wl.c "$SRC"/glwin.c "$SRC"/video.c "$SRC"/picture.c "$SRC"/pace.c "$SRC"/host_posix.c \
+	"$LKL/liblkl.a" -lavcodec ${FFMPEG:+-ldav1d} -lavutil -lpthread -lrt -ldl -lm \
 	-o "$OUT/gx" || [ -n "${NO_TESTS:-}" ] || exit 1
 
 echo "== sysroot"
 for lib in ld-linux-aarch64.so.1 libc.so.6 libm.so.6; do
 	cp -L "$CROSS_LIB/$lib" "$SYSROOT/lib/$lib" || exit 1
 done
-for t in $TESTS net; do
+for t in $TESTS disk net; do
 	$CC -O2 -g -Wall -pthread "$SRC/tests/$t.c" -ldl -o "$SYSROOT/bin/$t" || exit 1
 done
 
@@ -117,6 +119,12 @@ for t in $TESTS; do
 		run $t "Example Domain" -n "$SYSROOT" /bin/curl -sS -m 60 http://example.com/ ;;
 	curl-https)
 		run $t "Example Domain" -n "$SYSROOT" /bin/curl -sS -m 60 https://example.com/ ;;
+	disk)
+		# only an image as the root can have a disk at /root
+		mkdir -p "$OUT/disk"/{lib,bin,root,dev,proc,sys,tmp} && cp "$SYSROOT"/lib/{ld-linux-aarch64.so.1,libc.so.6} "$OUT/disk/lib/" &&
+			cp "$SYSROOT/bin/disk" "$OUT/disk/bin/" && rm -f "$OUT"/disk.{sqfs,ext4} &&
+			mksquashfs "$OUT/disk" "$OUT/disk.sqfs" -comp zstd -quiet -no-progress && mke2fs -q -t ext4 -b 4096 "$OUT/disk.ext4" 64M &&
+			run $t "^PASS$" -p "$OUT/disk.ext4" "$OUT/disk.sqfs" /bin/disk ;;
 	*)
 		run $t "^PASS$" "$SYSROOT" "/bin/$t" ;;
 	esac

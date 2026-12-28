@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * host_posix.c - the host layer and entry point for an aarch64 Linux host
  * (qemu-user on a PC). This is the development loop: the same core is meant
@@ -23,8 +24,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <math.h>
 #include <pthread.h>
 #include <sched.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -34,6 +37,7 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -42,9 +46,14 @@
 #include "gx.h"
 #include "nat.h"
 #include "cdp.h"
+#include "version.h"
 #include "wl.h"
 #include "glwin.h"
 #include "video.h"
+#include "pace.h"
+#include "picture.h"
+#include "sound.h"
+#include "gxhost.h"
 
 static void export_file(void);
 static const char *export_spec;
@@ -82,12 +91,43 @@ void *host_reserve(size_t *len)
 	return reserved;
 }
 
+/* Where the Switch 2 may have it, and as much. */
+void *host_low_reserve(size_t *len)
+{
+	void *p;
+
+	*len = LOW_SIZE;
+	p = mmap((void *)0x20000000, *len, PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	return p == MAP_FAILED ? NULL : p;
+}
+
 /* Data and images anywhere. */
+/* GX_NO_SHARED=1 is the Switch 2's way: memory let go of comes back with what
+ * was in it, and is cleared when it does; and code can be in one small window
+ * only (its size there varies from start to start). */
+static int recycles(void)
+{
+	static int set = -1;   /* asked for with every change of protection */
+
+	if (set < 0)
+		set = getenv("GX_NO_SHARED") != NULL;
+	return set;
+}
+#define CODE_WINDOW (512UL << 20)
+
 void host_arena_window(int kind, uint64_t *start, uint64_t *end)
 {
-	(void)kind;
 	*start = (uint64_t)reserved;
 	*end = (uint64_t)reserved + reserved_len;
+	if (recycles())
+		*(kind == GX_ARENA_IMAGES ? end : start) = (uint64_t)reserved + CODE_WINDOW;
+}
+
+static int code_outside_window(void *addr, int prot)
+{
+	return (prot & PROT_EXEC) && recycles() &&
+	       (char *)addr >= (char *)reserved + CODE_WINDOW && (char *)addr < (char *)reserved + reserved_len;
 }
 
 /* Linux would allow it, Horizon does not: refusing it here too keeps what
@@ -99,16 +139,23 @@ static int writable_and_executable(int prot)
 
 int host_commit(void *addr, size_t len, int prot)
 {
-	return writable_and_executable(prot) ? -1 : mprotect(addr, len, prot);
+	if (!writable_and_executable(prot) && recycles()) {
+		if (mprotect(addr, len, PROT_READ | PROT_WRITE))
+			return -1;
+		memset(addr, 0, len);
+	}
+	return writable_and_executable(prot) || code_outside_window(addr, prot) ? -1 : mprotect(addr, len, prot);
 }
 
 int host_protect(void *addr, size_t len, int prot)
 {
-	return writable_and_executable(prot) ? -1 : mprotect(addr, len, prot);
+	return writable_and_executable(prot) || code_outside_window(addr, prot) ? -1 : mprotect(addr, len, prot);
 }
 
 int host_decommit(void *addr, size_t len)
 {
+	if (recycles())
+		return mprotect(addr, len, PROT_NONE);
 	/* A fresh mapping drops the pages, so the next commit reads zeroes. */
 	void *p = mmap(addr, len, PROT_NONE,
 		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
@@ -331,9 +378,8 @@ uint64_t host_now_ns(void)
 
 uint64_t host_hwcap(int which)
 {
-	/* HWCAP_CPUID (bit 11) would make glibc read ID registers with mrs,
-	 * which only a kernel that emulates them can answer. */
-	return which ? getauxval(AT_HWCAP2) : (getauxval(AT_HWCAP) & ~(1UL << 11));
+	/* As host_nx.c: programs choose the same code as on the console. */
+	return which ? 0 : GX_HWCAP_A78C;
 }
 
 /* ---------- host functions for the guest: EGL and GLES ---------- */
@@ -355,8 +401,6 @@ uint64_t host_hwcap(int which)
 #define GL_UNSIGNED_BYTE 0x1401
 #define GL_FRAMEBUFFER 0x8D40
 #define GL_FRAMEBUFFER_BINDING 0x8CA6
-#define SCREEN_WIDTH 1280
-#define SCREEN_HEIGHT 720
 
 static pthread_once_t gl_once = PTHREAD_ONCE_INIT;
 static void *egl_lib, *gles_lib;
@@ -425,7 +469,7 @@ static void save_frame(const char *path, void *dpy, void *surface);
 static void *gl_screen(void *dpy, void *config)
 {
 	static const int32_t screen[] = {
-		EGL_WIDTH, SCREEN_WIDTH, EGL_HEIGHT, SCREEN_HEIGHT, EGL_NONE,
+		EGL_WIDTH, WL_SCREEN_WIDTH, EGL_HEIGHT, WL_SCREEN_HEIGHT, EGL_NONE,
 	};
 	void *(*create)(void *, void *, const int32_t *) = gl_real("eglCreatePbufferSurface");
 
@@ -538,21 +582,28 @@ static unsigned gl_swap_buffers_with_damage(void *dpy, void *surface, const int3
 
 /*
  * What the guest's libasound (guest/asound.c) plays. There is nothing to hear
- * here: the samples go to the file GX_AUDIO names, if it names one, and are
+ * here: the samples go to the file GX_AUDIO names, if it names one, as an
+ * output of two channels would get them (of six with GX_SURROUND), and are
  * counted as played at the pace a sound card would play them.
  */
 static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static FILE *audio_file;
 static long audio_rate;
 static uint64_t audio_written, audio_loud, audio_start_ns;
+static uint64_t audio_paused_ns;        /* since when, or 0 */
+
+static uint64_t audio_now_ns(void)
+{
+	return audio_paused_ns ? audio_paused_ns : host_now_ns();
+}
 
 static long audio_queued_locked(void)
 {
-	uint64_t played = audio_rate ? (host_now_ns() - audio_start_ns) * audio_rate / 1000000000ULL : 0;
+	uint64_t played = audio_rate ? (audio_now_ns() - audio_start_ns) * audio_rate / 1000000000ULL : 0;
 
 	if (played >= audio_written) {
 		/* All of it is played: what comes next starts from now. */
-		audio_start_ns = host_now_ns() - audio_written * 1000000000ULL / (audio_rate ? audio_rate : 1);
+		audio_start_ns = audio_now_ns() - audio_written * 1000000000ULL / (audio_rate ? audio_rate : 1);
 		return 0;
 	}
 	return audio_written - played;
@@ -562,30 +613,46 @@ static long gx_audio_open(long rate, long channels)
 {
 	const char *path = getenv("GX_AUDIO");
 
-	if (channels != 2 || rate <= 0)
+	if ((channels != 2 && channels != SOUND_CHANNELS) || rate <= 0)
 		return -1;
 	pthread_mutex_lock(&audio_lock);
 	audio_rate = rate;
 	audio_written = 0;
+	audio_paused_ns = 0;
 	audio_start_ns = host_now_ns();
 	if (path && !audio_file)
 		audio_file = fopen(path, "wb");
 	pthread_mutex_unlock(&audio_lock);
-	fprintf(stderr, "gx: audio: %ld Hz\n", rate);
+	fprintf(stderr, "gx: audio: %ld Hz, %ld channels\n", rate, channels);
 	return 0;
+}
+
+static long audio_write(const int16_t *frames, long count, int channels)
+{
+	int out = getenv("GX_SURROUND") ? SOUND_CHANNELS : 2;
+
+	pthread_mutex_lock(&audio_lock);
+	audio_queued_locked();
+	audio_written += count;
+	for (long i = 0; i < count; i++) {
+		int32_t mix[SOUND_CHANNELS] = { 0 };
+		int16_t frame[SOUND_CHANNELS];
+
+		sound_add(mix, out, frames + i * channels, channels);
+		for (int c = 0; c < out; c++) {
+			frame[c] = sound_clip(mix[c]);
+			audio_loud += frame[c] > 256 || frame[c] < -256;
+		}
+		if (audio_file)
+			fwrite(frame, 2, out, audio_file);
+	}
+	pthread_mutex_unlock(&audio_lock);
+	return count;
 }
 
 static long gx_audio_write(const int16_t *frames, long count)
 {
-	pthread_mutex_lock(&audio_lock);
-	audio_queued_locked();
-	audio_written += count;
-	for (long i = 0; i < count * 2; i++)
-		audio_loud += frames[i] > 256 || frames[i] < -256;
-	if (audio_file)
-		fwrite(frames, 4, count, audio_file);
-	pthread_mutex_unlock(&audio_lock);
-	return count;
+	return audio_write(frames, count, 2);
 }
 
 static long gx_audio_queued(void)
@@ -601,7 +668,7 @@ static long gx_audio_queued(void)
 static void gx_audio_drop(void)
 {
 	pthread_mutex_lock(&audio_lock);
-	audio_start_ns = host_now_ns() - audio_written * 1000000000ULL / (audio_rate ? audio_rate : 1);
+	audio_start_ns = audio_now_ns() - audio_written * 1000000000ULL / (audio_rate ? audio_rate : 1);
 	pthread_mutex_unlock(&audio_lock);
 }
 
@@ -619,9 +686,9 @@ static void gx_audio_close(void)
  * one above, counted together, which is enough for there being nothing to
  * hear. A number for each, as the console gives. */
 #define AUDIO_STREAMS 8
-static int audio_streams_used[AUDIO_STREAMS];
+static int audio_streams_used[AUDIO_STREAMS];    /* its channels, or 0 */
 
-static long gx_audio_stream_open(long rate, long channels)
+long gx_audio_stream_open(long rate, long channels)
 {
 	long id = -1;
 
@@ -630,31 +697,44 @@ static long gx_audio_stream_open(long rate, long channels)
 	pthread_mutex_lock(&audio_lock);
 	for (int s = 0; s < AUDIO_STREAMS && id < 0; s++)
 		if (!audio_streams_used[s]) {
-			audio_streams_used[s] = 1;
+			audio_streams_used[s] = channels;
 			id = s;
 		}
 	pthread_mutex_unlock(&audio_lock);
 	return id;
 }
 
-static long gx_audio_stream_write(long id, const int16_t *frames, long count)
+long gx_audio_stream_write(long id, const void *frames, long count)
 {
-	return id < 0 || id >= AUDIO_STREAMS ? -1 : gx_audio_write(frames, count);
+	return id < 0 || id >= AUDIO_STREAMS ? -1 : audio_write(frames, count, audio_streams_used[id]);
 }
 
-static long gx_audio_stream_queued(long id)
+long gx_audio_stream_queued(long id)
 {
 	(void)id;
 	return gx_audio_queued();
 }
 
-static void gx_audio_stream_drop(long id)
+void gx_audio_stream_drop(long id)
 {
 	(void)id;
 	gx_audio_drop();
 }
 
-static void gx_audio_stream_close(long id)
+void gx_audio_stream_pause(long id, long paused)
+{
+	(void)id;
+	pthread_mutex_lock(&audio_lock);
+	if (paused && !audio_paused_ns) {
+		audio_paused_ns = host_now_ns();
+	} else if (!paused && audio_paused_ns) {
+		audio_start_ns += host_now_ns() - audio_paused_ns;
+		audio_paused_ns = 0;
+	}
+	pthread_mutex_unlock(&audio_lock);
+}
+
+void gx_audio_stream_close(long id)
 {
 	if (id < 0 || id >= AUDIO_STREAMS)
 		return;
@@ -675,6 +755,7 @@ static void *audio_symbol(const char *name)
 		{ "gx_audio_close", gx_audio_close },
 		{ "gx_audio_stream_open", gx_audio_stream_open }, { "gx_audio_stream_write", gx_audio_stream_write },
 		{ "gx_audio_stream_queued", gx_audio_stream_queued }, { "gx_audio_stream_drop", gx_audio_stream_drop },
+		{ "gx_audio_stream_pause", gx_audio_stream_pause },
 		{ "gx_audio_stream_close", gx_audio_stream_close },
 	};
 
@@ -689,6 +770,23 @@ volatile int gx_hostcall_tracing;
 void gx_hostcall_trace(void *fn)
 {
 	(void)fn;
+}
+
+/* There is no start screen here: its words go into the log. */
+void gx_start_say(const char *text, long done)
+{
+	static char last[400];
+
+	if (strncmp(text, last, 11) || done == 100)   /* not each megabyte */
+		host_log("gx: start screen: %.*s\n", (int)strcspn(text, "\n"), text);
+	snprintf(last, sizeof(last), "%s", text);
+}
+
+long gx_start_ask(const char *text, int again)
+{
+	host_log("gx: start screen: %.*s (%sanswered with +)\n", (int)strcspn(text, "\n"), text,
+		 again ? "A tries again; " : "");
+	return 0;
 }
 
 void *host_symbol(const char *name)
@@ -723,6 +821,12 @@ void *host_symbol(const char *name)
 		return audio_symbol(name);
 	if (!strncmp(name, "gx_video_", 9))
 		return video_symbol(name);
+	if (!strncmp(name, "gx_picture_", 11))
+		return picture_symbol(name);
+	if (!strcmp(name, "gx_start_say"))
+		return gx_start_say;
+	if (!strcmp(name, "gx_start_ask"))
+		return gx_start_ask;
 	if (strncmp(name, "egl", 3) && strncmp(name, "gl", 2))
 		return NULL;
 	pthread_once(&gl_once, gl_open);
@@ -800,46 +904,151 @@ int host_ask_text(char *text, size_t room)
 	const char *answer = getenv("GX_TEXT");
 
 	fprintf(stderr, "gx: keyboard asked to edit \"%s\"\n", text);
+	sleep(1);   /* nothing is drawn meanwhile, as on the console */
 	if (!answer)
 		return 0;
 	snprintf(text, room, "%s", answer);
 	return 1;
 }
 
-/* The same for the window of a Chromium that has one (wl.c): the pixels as
- * they are, in files a viewer opens (PPM). Not all of them: they are large. */
-void host_present(const uint8_t *pixels, int width, int height, int stride)
+/*
+ * GX_SCREEN is a screen to pretend for pace.c: how many pictures a second it
+ * shows, at beats of its own (60, 59.94, 120), or "vrr" for one that shows each
+ * when it is there, but once it was left without for 28 ms only looks so often
+ * until one is there in time, as the console's log says of the Switch 2's.
+ * Putting the screen together takes 3 ms.
+ */
+static struct { uint64_t given, at; } flights[16];
+static sem_t in_flight;
+
+static void *pretend_screen(void *arg)
 {
-	static int count;
-	const char *dir = getenv("GX_FRAMES");
+	for (unsigned i = 0;; i = (i + 1) % 16) {
+		while (sem_wait(&in_flight)) {}
+		struct timespec at = { flights[i].at / 1000000000, flights[i].at % 1000000000 };
+
+		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &at, NULL);
+		pace_shown(flights[i].given, host_now_ns());
+	}
+	return arg;
+}
+
+static void pretend_present(void)
+{
+	const double SLOWEST = 1e9 / 36;
+	static double beat;
+	static uint64_t last;
+	static unsigned next;
+	static int slow;
+	const char *screen = getenv("GX_SCREEN");
+	uint64_t given = host_now_ns(), at = given + 3000000;
+	pthread_t thread;
+
+	if (!screen)
+		return;
+	if (!beat) {
+		beat = atof(screen) > 0 ? 1e9 / atof(screen) : 1e9 / 120;
+		pace_screen(atof(screen) > 0 ? atof(screen) + 0.5 : 120, atof(screen) <= 0);
+		sem_init(&in_flight, 0, 0);
+		pthread_create(&thread, NULL, pretend_screen, NULL);
+	}
+	if (atof(screen) > 0)
+		at = ceil(at / beat) * beat;
+	else if (at > last + SLOWEST || slow) {
+		slow = at > last + SLOWEST;
+		at = last + ceil(((double)at - last) / SLOWEST) * SLOWEST;
+	}
+	if (at < last + (atof(screen) > 0 ? beat / 2 : beat))
+		at = last + beat;
+	flights[next].given = given;
+	flights[next].at = last = at;
+	next = (next + 1) % 16;
+	pace_given();
+	sem_post(&in_flight);
+}
+
+int host_screen_changed(void) { return 0; }
+
+/* The same for the window of a Chromium that has one (wl.c): the pixels as they
+ * are and the video behind them, for frames.py to put together. Not all of
+ * them, they are large: the first 120, then one in GX_FRAMES_EACH. Like the
+ * console it only takes the rows that changed, and says so if others did. */
+static struct {
+	uint8_t *pixels;
+	int width, height, video, wanted;
+} window;
+
+static void keep_picture(int number, const char *kind, const struct picture *video)
+{
 	char path[1024];
 	FILE *f;
 
-	count++;
-	if (!dir || (count > 40 && count % 20))
-		return;
-	snprintf(path, sizeof(path), "%s/frame-%04d.ppm", dir, count);
+	snprintf(path, sizeof(path), "%s/%s-%04d.raw", getenv("GX_FRAMES"), kind, number);
 	f = fopen(path, "wb");
 	if (!f)
 		return;
-	fprintf(f, "P6\n%d %d\n255\n", width, height);
-	for (int y = 0; y < height; y++) {
-		const uint8_t *row = pixels + (size_t)y * stride;
-
-		for (int x = 0; x < width; x++) {
-			fputc(row[x * 4 + 2], f);
-			fputc(row[x * 4 + 1], f);
-			fputc(row[x * 4], f);
-		}
-	}
+	fprintf(f, "%d %d", window.width, window.height);
+	if (video)
+		fprintf(f, " %d %d %d %d %d %d %d %d %d %d %d", video->width, video->height, video->left, video->top,
+			video->right, video->bottom, video->colours.full_range,
+			video->colours.space, video->colours.transfer, video->colours.primaries, video->turned);
+	fputc('\n', f);
+	fwrite(window.pixels, 4, (size_t)window.width * window.height, f);
+	if (video)
+		fwrite(video->y, 1, (size_t)video->width * video->height * 3 / 2, f);
 	fclose(f);
+}
+
+uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, int top, int bottom,
+		      const struct picture *video, int now)
+{
+	static int count;
+	const char *dir = getenv("GX_FRAMES"), *each = getenv("GX_FRAMES_EACH");
+
+	if (now) {
+		pretend_present();
+		count++;
+	}
+	if (!dir)
+		return 0;
+	/* The window is needed again under every picture of a video. */
+	if (pixels) {
+		if (width != window.width || height != window.height) {
+			window.pixels = realloc(window.pixels, (size_t)width * height * 4);
+			top = 0;
+			bottom = height;
+		}
+		if (!window.pixels)
+			return 0;
+		for (int y = 0; y < height; y++) {
+			if (y >= top && y < bottom)
+				memcpy(window.pixels + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
+			else if (memcmp(window.pixels + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4))
+				host_log("gx: fault: row %d of picture %d changed, but only %d to %d were said to\n",
+					 y, count, top, bottom);
+		}
+		window.width = width;
+		window.height = height;
+	}
+	if (!now || !window.pixels)
+		return 0;
+	window.video = video != NULL;
+	if (window.wanted) {
+		keep_picture(window.wanted, "step", video);
+		window.wanted = 0;
+	}
+	if (count <= 120 || !(count % (each ? atoi(each) : 20)))
+		keep_picture(count, "frame", video);
+	return 0;
 }
 
 /*
  * The user is a script, one action per line, each with the time it happens
  * at in milliseconds after the first look:
  *   <ms> tap <x> <y> | drag <x1> <y1> <x2> <y2> | scroll <dy> | back | reload
- *   <ms> nav <url> | text <words> | enter | quit
+ *   <ms> nav <url> | text <words> | enter | quit | down <key> | up <key>
+ *   <ms> memory (says how much the guest has, as kill -PWR does)
+ *   <ms> picture <number> (keeps what is shown)
  */
 int host_input(struct cdp_input *in)
 {
@@ -890,22 +1099,34 @@ int host_input(struct cdp_input *in)
 	queued = next = 0;
 	memset(queue, 0, sizeof(queue));
 	if (sscanf(action, "tap %d %d", &x1, &y1) == 2) {
-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1, "" };
-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x1, y1, "" };
+		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1 };
+		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x1, y1 };
 	} else if (sscanf(action, "drag %d %d %d %d", &x1, &y1, &x2, &y2) == 4) {
-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1, "" };
+		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1 };
 		for (int i = 1; i <= 8; i++)
 			queue[queued++] = (struct cdp_input){ CDP_TOUCH_MOVE, x1 + (x2 - x1) * i / 8,
-							      y1 + (y2 - y1) * i / 8, "" };
-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x2, y2, "" };
+							      y1 + (y2 - y1) * i / 8 };
+		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x2, y2 };
 	} else if (sscanf(action, "scroll %d", &y1) == 1) {
-		queue[queued++] = (struct cdp_input){ CDP_SCROLL, 0, y1, "" };
+		queue[queued++] = (struct cdp_input){ CDP_SCROLL, 0, y1 };
 	} else if (!strcmp(action, "back")) {
 		queue[queued++].type = CDP_BACK;
 	} else if (!strcmp(action, "reload")) {
 		queue[queued++].type = CDP_RELOAD;
 	} else if (sscanf(action, "key %d", &x1) == 1) {
-		queue[queued++] = (struct cdp_input){ CDP_KEY, x1, 0, "" };
+		queue[queued++] = (struct cdp_input){ CDP_KEY, x1, 0 };
+	} else if (sscanf(action, "down %d", &x1) == 1) {
+		queue[queued++] = (struct cdp_input){ CDP_KEY_DOWN, x1, 0 };
+	} else if (sscanf(action, "up %d", &x1) == 1) {
+		queue[queued++] = (struct cdp_input){ CDP_KEY_UP, x1, 0 };
+	} else if (sscanf(action, "picture %d", &x1) == 1) {
+		window.wanted = x1;
+		if (!window.video) {
+			keep_picture(x1, "step", NULL);
+			window.wanted = 0;
+		}
+	} else if (!strcmp(action, "memory")) {
+		gmem_report();
 	} else if (!strcmp(action, "activate")) {
 		queue[queued++].type = CDP_ACTIVATE;
 	} else if (!strcmp(action, "enter")) {
@@ -928,6 +1149,17 @@ int host_input(struct cdp_input *in)
 
 /* ---------- crash report ---------- */
 
+/* The report runs on whatever thread pointer the fault found: the C library's
+ * write() and _exit() look there for a thread of its own, and one report ended
+ * after its first line. */
+static long raw_syscall(long nr, long a, long b, long c)
+{
+	register long x8 __asm__("x8") = nr, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c;
+
+	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory", "cc");
+	return x0;
+}
+
 static void put_hex(const char *label, uint64_t v)
 {
 	char buf[64];
@@ -940,7 +1172,26 @@ static void put_hex(const char *label, uint64_t v)
 	for (int shift = 60; shift >= 0; shift -= 4)
 		buf[n++] = "0123456789abcdef"[(v >> shift) & 15];
 	buf[n++] = '\n';
-	write(2, buf, n);
+	raw_syscall(SYS_write, 2, (long)buf, n);
+}
+
+/* The frames of a stack, for the reports. */
+static void put_frames(uint64_t fp, uint64_t from)
+{
+	for (int depth = 0; depth < 40 && !(fp & 15) && gmem_page_state(fp) > 0 && gmem_accessible(fp, 16, 0); depth++) {
+		put_hex("  from ", ((uint64_t *)fp)[1] & ((1UL << 48) - 1));
+		if (((uint64_t *)fp)[0] <= fp)
+			break;
+		fp = ((uint64_t *)fp)[0];
+	}
+	/* Compiled Java keeps no frame pointers: what looks like a return address. */
+	for (uint64_t *sp = (uint64_t *)from, *end = sp + 4096;
+	     sp < end && gmem_page_state((uint64_t)sp) > 0 && gmem_accessible((uint64_t)sp, 8, 0); sp++) {
+		int state = gmem_page_state(*sp);
+
+		if (!(*sp & 3) && state > 0 && (state & GX_PROT_EXEC))
+			put_hex("  st ", *sp);
+	}
 }
 
 /* Runs on a guest thread pointer: nothing here may touch host TLS. */
@@ -973,14 +1224,28 @@ static void on_fault(int sig, siginfo_t *info, void *uctx)
 		put_hex(kind == 2 ? "  image   " : "  arena   ", base);
 		put_hex("  offset  ", pc - base);
 	} else {
-		write(2, "  (pc is in the host)\n", 22);
+		static const char in_host[] = "  (pc is in the host)\n";
+
+		raw_syscall(SYS_write, 2, (long)in_host, sizeof(in_host) - 1);
 	}
 	put_hex("  lr      ", uc->uc_mcontext.regs[30]);
 	if (gmem_describe(uc->uc_mcontext.regs[30], &base) == 2)
 		put_hex("  lr off  ", uc->uc_mcontext.regs[30] - base);
 	put_hex("  sp      ", uc->uc_mcontext.sp);
-	for (int i = 0; i < 9; i++)
+	for (int i = 0; i < 30; i++)
 		put_hex("  x       ", uc->uc_mcontext.regs[i]);
+	for (int i = 0; i < GX_MAX_THREADS; i++) {
+		struct gx_thread *t = gx_tp_tab[i].thread;
+		uint64_t tp;
+
+		__asm__ volatile("mrs %0, tpidr_el0" : "=r"(tp));
+		if (gx_tp_tab[i].guest_tp == ~0UL || (gx_tp_tab[i].guest_tp != tp && t->host_tp != tp))
+			continue;
+		put_hex("  thread  ", t->tid);
+		raw_syscall(SYS_write, 2, (long)t->name, strnlen(t->name, sizeof(t->name)));
+		put_hex("  in syscall ", t->nr);
+	}
+	put_frames(uc->uc_mcontext.regs[29], uc->uc_mcontext.sp);
 	if (kind && export_spec) {
 		/* The guest died in its own code, so the kernel is in order:
 		 * back on this thread's host thread pointer, what the guest
@@ -995,7 +1260,7 @@ static void on_fault(int sig, siginfo_t *info, void *uctx)
 		__asm__ volatile("msr tpidr_el0, %0" : : "r"(self->host_tp));
 		export_file();
 	}
-	_exit(128 + sig);
+	raw_syscall(SYS_exit_group, 128 + sig, 0, 0);
 }
 
 /* ---------- sysroot import ---------- */
@@ -1092,6 +1357,34 @@ static int net_up(int id)
 
 /* ---------- the root filesystem ---------- */
 
+/* Under the console's rule: while another process reads a buffer, as the one
+ * for the card does with what is written, its whole pages are read-only. */
+static int (*posix_request)(struct lkl_disk disk, struct lkl_blk_req *req);
+
+static void protect_pages(struct lkl_blk_req *req, int prot)
+{
+	for (int i = 0; i < req->count; i++) {
+		uintptr_t start = (uintptr_t)req->buf[i].iov_base, end = start + req->buf[i].iov_len;
+
+		start = (start + GX_PAGE - 1) & ~(uintptr_t)(GX_PAGE - 1);
+		end &= ~(uintptr_t)(GX_PAGE - 1);
+		if (start < end && mprotect((void *)start, end - start, prot))
+			perror("gx: mprotect");
+	}
+}
+
+static int image_request(struct lkl_disk disk, struct lkl_blk_req *req)
+{
+	int status;
+
+	if (req->type != LKL_DEV_BLK_TYPE_WRITE)
+		return posix_request(disk, req);
+	protect_pages(req, PROT_READ);
+	status = posix_request(disk, req);
+	protect_pages(req, PROT_READ | PROT_WRITE);
+	return status;
+}
+
 static struct lkl_disk root_disk;
 /* -p <image>: an ext4 image that is the guest's /root, where what a program
  * keeps from one run to the next goes (a browser's profile). Read and
@@ -1134,6 +1427,7 @@ static void populate_root(void)
 	lkl_sys_mkdir("/dev/shm", 01777);
 	for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
 		lkl_sys_mknod(nodes[i].path, LKL_S_IFCHR | 0666, 1 << 8 | nodes[i].minor);
+	gx_seed_random();
 }
 
 /* GX_RAMFS_WATCH=1: every 5 s, the files of the kernel's memory filesystem
@@ -1255,12 +1549,95 @@ static void *ramfs_watch(void *arg)
 	return NULL;
 }
 
+static void report_memory(int sig) { gmem_report(); }
+
+/* tgkill -USR2: where that thread is, by the frames of its stack. */
+static void say_where(int sig, siginfo_t *info, void *uctx)
+{
+	ucontext_t *uc = uctx;
+	uint64_t fp = uc->uc_mcontext.regs[29], pc = uc->uc_mcontext.pc, lr = uc->uc_mcontext.regs[30];
+	uint64_t from = uc->uc_mcontext.sp;
+
+	/* In a syscall: the program's own registers are in the frame. */
+	for (int i = -1; i < GX_MAX_THREADS; i++) {
+		struct gx_thread *t = i < 0 ? gx_main_thread : gx_tp_tab[i].thread;   /* main may not be in the table */
+
+		if (!t || t->nr < 0 || t->host_sp - from >= 65536)   /* not on its stack */
+			continue;
+		put_hex("gx: in syscall ", t->nr);
+		pc = t->frame->exit;
+		lr = t->frame->x30;
+		fp = t->frame->x22_29[7];
+		from = (uint64_t)(t->frame + 1);
+	}
+	put_hex("gx: at ", pc);
+	put_hex("  lr ", lr & ((1UL << 48) - 1));
+	put_frames(fp, from);
+}
+
+static void toggle_trace(int sig)
+{
+	gx_trace = !gx_trace;
+}
+
+/* The kernel's timers, on one thread as on the console (nro/source/nx_host.c). LKL's own start a
+ * thread each time one is due, and qemu keeps some memory for each: too much for a long run. */
+static struct {
+	pthread_mutex_t lock;
+	pthread_cond_t changed;
+	void (*due)(void);
+	uint64_t at;   /* ns, or 0 */
+} timer = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void *timer_thread(void *arg)
+{
+	pthread_mutex_lock(&timer.lock);
+	for (;;) {
+		struct timespec at = { timer.at / 1000000000, timer.at % 1000000000 };
+
+		if (!timer.at) {
+			pthread_cond_wait(&timer.changed, &timer.lock);
+		} else if (host_now_ns() < timer.at) {
+			pthread_cond_timedwait(&timer.changed, &timer.lock, &at);
+		} else {
+			timer.at = 0;
+			pthread_mutex_unlock(&timer.lock);
+			timer.due();
+			pthread_mutex_lock(&timer.lock);
+		}
+	}
+	return arg;
+}
+
+static void *timer_new(void (*due)(void))
+{
+	pthread_condattr_t clock;
+	pthread_t thread;
+
+	pthread_condattr_init(&clock);
+	pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
+	pthread_cond_init(&timer.changed, &clock);
+	timer.due = due;
+	return pthread_create(&thread, NULL, timer_thread, NULL) ? NULL : &timer;
+}
+
+static int timer_set(void *t, unsigned long ns)
+{
+	(void)t;
+	pthread_mutex_lock(&timer.lock);
+	timer.at = host_now_ns() + ns;
+	pthread_cond_signal(&timer.changed);
+	pthread_mutex_unlock(&timer.lock);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	static char *guest_env[32] = {
 		"PATH=/bin:/usr/bin", "HOME=/root", "LD_LIBRARY_PATH=/lib", "TMPDIR=/tmp",
+		"GX_VERSION=" GX_VERSION,
 	};
-	int env_count = 4;
+	int env_count = 5;
 	struct sigaction sa = { 0 };
 	struct stat root;
 	int disk_id = -1, profile_id = -1;
@@ -1283,8 +1660,16 @@ int main(int argc, char **argv)
 			if (sscanf(argv[++arg], "%d,%d,%d,%d", &l, &t, &r, &b) == 4)
 				wl_address_bar(l, t, r, b);
 		}
-		else if (!strcmp(argv[arg], "-e") && arg + 1 < argc && env_count < 31)
-			guest_env[env_count++] = argv[++arg];
+		else if (!strcmp(argv[arg], "-e") && arg + 1 < argc && env_count < 31) {
+			/* In place of a variable of that name, if there is one. */
+			size_t name = strcspn(argv[++arg], "=") + 1;
+			int i = 0;
+
+			while (i < env_count && strncmp(guest_env[i], argv[arg], name))
+				i++;
+			guest_env[i] = argv[arg];
+			env_count += i == env_count;
+		}
 		else if (!strcmp(argv[arg], "-c") && arg + 1 < argc)
 			cpu_count = atoi(argv[++arg]);
 		else if (!strcmp(argv[arg], "-o") && arg + 1 < argc)
@@ -1301,6 +1686,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "gx: cannot read %s\n", argv[arg]);
 		return 1;
 	}
+	posix_request = lkl_dev_blk_ops.request;
+	lkl_dev_blk_ops.request = image_request;
 	ret = lkl_init(&lkl_host_ops);
 	if (!ret && net && (net_id = net_add()) < 0)
 		return 1;
@@ -1318,6 +1705,8 @@ int main(int argc, char **argv)
 		if (profile_id < 0)
 			fprintf(stderr, "gx: cannot use %s as a disk: nothing will be kept\n", profile_path);
 	}
+	lkl_host_ops.timer_alloc = timer_new;
+	lkl_host_ops.timer_set_oneshot = timer_set;
 	if (!ret)
 		ret = lkl_start_kernel(getenv("GX_KERNEL_ARGS") ? getenv("GX_KERNEL_ARGS") : "mem=512M loglevel=0");
 	if (ret) {
@@ -1350,7 +1739,7 @@ int main(int argc, char **argv)
 	if (disk_id >= 0) {
 		char mnt[64];
 
-		ret = lkl_mount_dev(disk_id, 0, "ext4", LKL_MS_RDONLY, NULL, mnt, sizeof(mnt));
+		ret = lkl_mount_dev(disk_id, 0, "squashfs", LKL_MS_RDONLY, NULL, mnt, sizeof(mnt));
 		if (!ret && profile_id >= 0) {
 			/* Before the root is the root: its /root is where the
 			 * profile goes, and the device's name cannot be made on a
@@ -1364,11 +1753,13 @@ int main(int argc, char **argv)
 			if (!err)
 				err = lkl_sys_mknod(node, LKL_S_IFBLK | 0600, dev);
 			if (!err)
-				err = lkl_sys_mount((char *)node, target, "ext4", 0, NULL);
+				err = lkl_sys_mount((char *)node, target, "ext4", 0, "nodelalloc"); /* as host_nx.c */
 			if (err)
 				fprintf(stderr, "gx: cannot mount %s (%s): nothing will be kept\n",
 					profile_path, lkl_strerror(err));
 			profile_mounted = !err;
+			if (!err)
+				gx_fill_disk(target, &profile_disk);
 		}
 		if (!ret)
 			ret = lkl_sys_chroot(mnt);
@@ -1391,7 +1782,7 @@ int main(int argc, char **argv)
 	for (int i = 0; i < 3; i++)
 		lkl_sys_open("/tmp/.stdio", LKL_O_RDWR | LKL_O_CREAT, 0644);
 
-	if (gmem_init()) {
+	if (gmem_init() || gmem_low_init()) {
 		fprintf(stderr, "gx: cannot reserve the guest address space\n");
 		return 1;
 	}
@@ -1415,6 +1806,13 @@ int main(int argc, char **argv)
 	sigaction(SIGILL, &sa, NULL);
 	sigaction(SIGTRAP, &sa, NULL);
 
+	/* kill -USR1: the guest's syscalls from here on, or no more. */
+	signal(SIGUSR1, toggle_trace);
+	sa.sa_sigaction = say_where;
+	sa.sa_flags |= SA_RESTART;   /* the kernel's waits do not expect to be cut short */
+	sigaction(SIGUSR2, &sa, NULL);
+	/* kill -PWR: how much memory the guest has, and where. */
+	signal(SIGPWR, report_memory);
 	fflush(NULL);
 	gx_exec(argv[arg + 1], argc - arg - 1, argv + arg + 1, guest_env);
 	return 1;

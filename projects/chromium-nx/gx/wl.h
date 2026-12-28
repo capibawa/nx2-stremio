@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * wl - the display a Chromium with a window draws on: a Wayland compositor
  * small enough to live in the host. See wl.c.
@@ -8,8 +9,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* GX_1080P (a build of its own): for a client that draws with the processor
+ * and knows no scales. */
+#ifdef GX_1080P
+#define WL_SCREEN_WIDTH 1920
+#define WL_SCREEN_HEIGHT 1080
+#else
 #define WL_SCREEN_WIDTH 1280
 #define WL_SCREEN_HEIGHT 720
+#endif
 /* Fingers on the touch screen told apart (struct cdp_input's finger). */
 #define WL_FINGERS 5
 
@@ -67,8 +75,22 @@ int wl_portrait(void);
  * the user does. */
 int host_ask_text(char *text, size_t room);
 
+/* The same for a program that asks for it itself (GX_SYS_ASK_TEXT): waits for
+ * the answer. Any thread but the one of wl.c. */
+int wl_ask_text(char *text, size_t room);
+
 /* The window's picture: rows of stride bytes, four per pixel in the order
- * blue, green, red, unused. Valid until the call returns. */
-void host_present(const uint8_t *pixels, int width, int height, int stride);
+ * blue, green, red, opacity. Valid until the call returns. NULL if it is still
+ * the last one. Behind it, where it is not opaque, the video there is, or
+ * black (NULL). Only the rows from top to before bottom differ from the last
+ * one, if that was as large. If not `now` they are only taken, for the next
+ * call to show. The time copying them took, in nanoseconds. */
+struct picture;
+uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, int top, int bottom,
+		      const struct picture *video, int now);
+
+/* Whether the screen has had another size since the last picture (the dock):
+ * what is on it is then to be shown again. */
+int host_screen_changed(void);
 
 #endif

@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * wl.c - a Wayland compositor for one client with one window.
  *
@@ -13,6 +14,7 @@
  * xdg-shell for the window, a seat with touch and pointer. Requests that
  * change nothing for a single full-screen window are read and dropped.
  */
+#include <arm_neon.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +22,8 @@
 #include "gx.h"
 #include "cdp.h"
 #include "wl.h"
+#include "pace.h"
+#include "picture.h"
 
 #define SOCKET_PATH "/run/wayland-0"
 #define KEYMAP_PATH "/usr/share/gx/keymap.xkb"
@@ -91,6 +95,7 @@ struct object {
 	int32_t offset, width, height, stride;
 	uint8_t attached, configured;
 	uint8_t full_screen;   /* wl_surface of a window: asked for and not undone */
+	int32_t top, bottom;   /* wl_surface: the rows it says changed */
 };
 
 struct pool {
@@ -100,9 +105,11 @@ struct pool {
 static struct object objects[MAX_OBJECTS];
 static struct pool pools[MAX_POOLS];
 static int client = -1;
+static uint32_t shown_surface;   /* the window of the last picture, and how many others were in it */
+static int shown_others;
 static uint32_t serial = 1;
 static uint32_t main_surface, output_id, touch_id, pointer_id, pointer_inside;
-static uint32_t keyboard_id, keyboard_inside;
+static uint32_t keyboard_id, keyboard_inside;   /* the inside ones: the surface it is on */
 /* The pointer lock: the relative pointer told of moves, and the lock that is
  * on (0: none); where the pointer is when it is not locked. */
 static uint32_t relative_id, locked_id;
@@ -127,8 +134,9 @@ static uint32_t source_mime_id[8];
 static uint32_t callbacks[MAX_CALLBACKS];
 static int callback_count;
 static uint64_t last_frame;
+static uint64_t window_due = UINT64_MAX;        /* one that waits for a video's */
 static int frames, counted;
-static uint64_t count_since, present_ns;
+static uint64_t count_since, present_ns, copy_ns, rows;
 
 /*
  * Windows on top of the window: menus, the list under an address being typed.
@@ -157,7 +165,13 @@ struct popup {
 
 static struct positioner positioners[MAX_POSITIONERS];
 static struct popup popups[MAX_POPUPS];   /* the later ones are on top */
-static uint32_t main_buffer;              /* the window's picture: kept until the next */
+static uint32_t main_buffer;              /* the window's last picture: the client's again */
+/* The windows behind the one on the screen, the last one nearest: a dialog
+ * is a window too, and what it covered comes back when it closes. */
+static struct {
+	uint32_t surface, buffer;         /* and its last picture */
+} behind[8];
+static int behind_count;
 static uint8_t *canvas;                   /* the screen when there are popups */
 static uint32_t touch_surface[WL_FINGERS];   /* what each finger went down on */
 static int32_t touch_dx[WL_FINGERS], touch_dy[WL_FINGERS];
@@ -286,57 +300,91 @@ static struct popup *popup_of(uint32_t surface)
 	return NULL;
 }
 
-/* Puts the screen together and shows it: the window, and the popups over it
- * in the order they came. Their pixels come with their colours already
- * multiplied by their opacity, which is how they are laid over. */
-static void compose(void)
+/* Lays a picture that is at (left, at) over the rows from top to bottom of the
+ * screen being put together. Its colours come already multiplied by their
+ * opacity. */
+static void lay(const uint8_t *pixels, int32_t stride, int32_t left, int32_t at, int32_t width, int32_t height,
+		int top, int bottom)
+{
+	static const uint8x16_t alpha = { 3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15 };
+	int from = left < 0 ? -left : 0, to = left + width > WL_SCREEN_WIDTH ? WL_SCREEN_WIDTH - left : width;
+
+	for (int y = top > at ? top : at; y < bottom && y < at + height; y++) {
+		const uint8_t *src = pixels + (size_t)(y - at) * stride + (size_t)from * 4;
+		uint8_t *dst = canvas + ((size_t)y * WL_SCREEN_WIDTH + left + from) * 4;
+		int x = from;
+
+		for (; x + 4 <= to; x += 4, src += 16, dst += 16) {
+			uint8x16_t over = vld1q_u8(src), under = vld1q_u8(dst);
+			uint8x16_t keep = vmvnq_u8(vqtbl1q_u8(over, alpha));
+			uint16x8_t low = vmull_u8(vget_low_u8(under), vget_low_u8(keep));
+			uint16x8_t high = vmull_high_u8(under, keep);
+
+			/* The sum with its own upper half: divided by 255. */
+			vst1q_u8(dst, vaddq_u8(over, vcombine_u8(vraddhn_u16(low, vrshrq_n_u16(low, 8)),
+								 vraddhn_u16(high, vrshrq_n_u16(high, 8)))));
+		}
+		for (; x < to; x++, src += 4, dst += 4)
+			for (int c = 0; c < 4; c++)
+				dst[c] = src[c] + dst[c] * (255 - src[3]) / 255;
+	}
+}
+
+/* Gives the window's pixels to the screen, now or with the next picture of a
+ * video. */
+static void show_window(const uint8_t *pixels, int width, int height, int stride, int top, int bottom)
+{
+	uint64_t due = picture_due();
+	int wait = pace_together(due);
+
+	window_due = wait ? due : UINT64_MAX;
+	copy_ns += host_present(pixels, width, height, stride, top, bottom, wait ? NULL : picture_take(), !wait);
+}
+
+/* Puts the screen together and shows it: the window, over the ones behind it
+ * (a dialog leaves them visible around it), and the popups over it in the
+ * order they came. The rows are those of the window that changed: the rest is
+ * on the screen already, if the last picture was of the same windows. */
+static void compose_changed(int top, int bottom)
 {
 	struct object *buffer = &objects[main_buffer < MAX_OBJECTS ? main_buffer : 0];
 	uint8_t *window = buffer_pixels(main_buffer);
 	uint64_t start = host_now_ns(), took;
-	int covered = 0;
+	int others = behind_count;
 
 	if (!window)
 		return;
 	for (int i = 0; i < MAX_POPUPS; i++)
-		covered |= popups[i].id && popups[i].pixels;
-	if (covered && !canvas)
+		others += popups[i].id && popups[i].pixels;
+	if (others && !canvas)
 		canvas = malloc(WL_SCREEN_WIDTH * WL_SCREEN_HEIGHT * 4);
-	if (!covered || !canvas || buffer->width != WL_SCREEN_WIDTH || buffer->height != WL_SCREEN_HEIGHT) {
-		host_present(window, buffer->width, buffer->height, buffer->stride);
+	if (!canvas || buffer->width != WL_SCREEN_WIDTH || buffer->height != WL_SCREEN_HEIGHT)
+		others = 0;
+	top = top < 0 ? 0 : top;
+	bottom = bottom > buffer->height ? buffer->height : bottom;
+	if (shown_surface != main_surface || shown_others != others || top >= bottom) {
+		top = 0;
+		bottom = buffer->height;
+	}
+	shown_surface = main_surface;
+	shown_others = others;
+	rows += bottom - top;
+	if (!others) {
+		show_window(window, buffer->width, buffer->height, buffer->stride, top, bottom);
 	} else {
-		for (int y = 0; y < WL_SCREEN_HEIGHT; y++)
-			memcpy(canvas + (size_t)y * WL_SCREEN_WIDTH * 4, window + (size_t)y * buffer->stride,
-			       WL_SCREEN_WIDTH * 4);
-		for (int i = 0; i < MAX_POPUPS; i++) {
-			const struct popup *p = &popups[i];
+		memset(canvas + (size_t)top * WL_SCREEN_WIDTH * 4, 0, (size_t)(bottom - top) * WL_SCREEN_WIDTH * 4);
+		for (int i = 0; i <= behind_count; i++) {
+			uint32_t id = i < behind_count ? behind[i].buffer : main_buffer;
+			const uint8_t *pixels = buffer_pixels(id);
 
-			if (!p->id || !p->pixels)
-				continue;
-			for (int y = 0; y < p->height; y++) {
-				const uint8_t *src = p->pixels + (size_t)y * p->width * 4;
-				int sy = p->y + y;
-
-				if (sy < 0 || sy >= WL_SCREEN_HEIGHT)
-					continue;
-				for (int x = 0; x < p->width; x++, src += 4) {
-					int sx = p->x + x;
-					uint8_t *dst;
-					unsigned keep = 255 - src[3];
-
-					if (sx < 0 || sx >= WL_SCREEN_WIDTH || !src[3])
-						continue;
-					dst = canvas + ((size_t)sy * WL_SCREEN_WIDTH + sx) * 4;
-					if (!keep) {
-						memcpy(dst, src, 4);
-						continue;
-					}
-					for (int c = 0; c < 3; c++)
-						dst[c] = src[c] + dst[c] * keep / 255;
-				}
-			}
+			if (pixels)
+				lay(pixels, objects[id].stride, 0, 0, objects[id].width, objects[id].height, top, bottom);
 		}
-		host_present(canvas, WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT, WL_SCREEN_WIDTH * 4);
+		for (int i = 0; i < MAX_POPUPS; i++)
+			if (popups[i].id && popups[i].pixels)
+				lay(popups[i].pixels, popups[i].width * 4, popups[i].x, popups[i].y,
+				    popups[i].width, popups[i].height, top, bottom);
+		show_window(canvas, WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT, WL_SCREEN_WIDTH * 4, top, bottom);
 	}
 	took = host_now_ns() - start;
 	if (!frames++ || gx_trace)
@@ -347,18 +395,26 @@ static void compose(void)
 	counted++;
 	present_ns += took;
 	if (start - count_since >= 5000000000ULL) {
-		host_log("gx: wayland: %d pictures in %lu ms, %lu ms each to show\n", counted,
-			 (unsigned long)((start - count_since) / 1000000),
-			 (unsigned long)(present_ns / counted / 1000000));
+		host_log("gx: wayland: %d pictures in %lu ms, %lu us each to show, %lu of them to copy %lu rows\n",
+			 counted, (unsigned long)((start - count_since) / 1000000),
+			 (unsigned long)(present_ns / counted / 1000), (unsigned long)(copy_ns / counted / 1000),
+			 (unsigned long)(rows / counted));
 		count_since = start;
 		counted = 0;
-		present_ns = 0;
+		present_ns = copy_ns = rows = 0;
 	}
 }
 
+static void compose(void)
+{
+	compose_changed(0, WL_SCREEN_HEIGHT);
+}
+
 /* Shows the buffer a surface just committed, if it is the window's or a
- * popup's. The window's buffer stays ours until its next one: a popup that
- * comes or goes needs the window drawn again under it. A popup's is copied. */
+ * popup's, and gives it back at once: showing copies it, and GTK, once it has
+ * had to draw in two buffers by turns, draws all of every picture instead of
+ * what changed. A popup that comes or goes has the window drawn again under it
+ * from the buffer as it is: the client that asks is not drawing meanwhile. */
 static void show(struct object *surface, uint32_t surface_id)
 {
 	struct popup *p = popup_of(surface_id);
@@ -367,11 +423,14 @@ static void show(struct object *surface, uint32_t surface_id)
 	if (!buffer || buffer->type != T_BUFFER)
 		return;
 	if (surface_id == main_surface) {
-		if (main_buffer && main_buffer != surface->pending)
-			event(main_buffer, 0, "");   /* wl_buffer.release */
 		main_buffer = surface->pending;
-		compose();
-		return;
+		compose_changed(surface->top, surface->bottom);
+	}
+	for (int i = 0; i < behind_count; i++) {
+		if (behind[i].surface == surface_id) {
+			behind[i].buffer = surface->pending;
+			compose();
+		}
 	}
 	if (p) {
 		const uint8_t *pixels = buffer_pixels(surface->pending);
@@ -391,7 +450,6 @@ static void show(struct object *surface, uint32_t surface_id)
 			compose();
 		}
 	}
-	/* We keep nothing of it: the client may draw in it again. */
 	event(surface->pending, 0, "");   /* wl_buffer.release */
 }
 
@@ -462,6 +520,39 @@ static void place_popup(const struct positioner *q, int32_t x, int32_t y, int32_
 
 static void keyboard_focus(void);
 
+static void window_gone(uint32_t id)
+{
+	int kept = 0;
+
+	for (int i = 0; i < behind_count; i++)
+		if (behind[i].surface != id)
+			behind[kept++] = behind[i];
+	behind_count = kept;
+	if (keyboard_inside == id)
+		keyboard_inside = 0;
+	if (pointer_inside == id)
+		pointer_inside = 0;
+	if (id != main_surface)
+		return;
+	main_surface = 0;
+	if (!behind_count)
+		return;
+	main_surface = behind[--behind_count].surface;
+	main_buffer = behind[behind_count].buffer;
+	compose();
+	keyboard_focus();
+}
+
+static void window_opens(uint32_t id)
+{
+	if (main_surface && main_surface != id && behind_count < 8) {
+		behind[behind_count].surface = main_surface;
+		behind[behind_count++].buffer = main_buffer;
+		main_buffer = 0;
+	}
+	main_surface = id;
+}
+
 /* The window is the screen, whatever it asks to be: maximized (1), which is
  * what makes a browser drop the margin it draws its shadow in, and active
  * (4); full-screen (2) when it asks for that, which is a page that wants the
@@ -483,7 +574,7 @@ static void commit(uint32_t id)
 
 	if (surface->toplevel && !surface->configured) {
 		surface->configured = 1;
-		main_surface = id;
+		window_opens(id);
 		configure_window(surface);
 		if (output_id)
 			event(id, 0, "u", output_id);    /* wl_surface.enter */
@@ -502,6 +593,7 @@ static void commit(uint32_t id)
 			compose();
 		}
 		surface->pending = 0;
+		surface->top = surface->bottom = 0;
 	}
 }
 
@@ -525,9 +617,11 @@ static void keyboard_focus(void)
 {
 	static const uint32_t none[1];
 
-	if (!keyboard_id || !main_surface || keyboard_inside)
+	if (!keyboard_id || !main_surface || keyboard_inside == main_surface)
 		return;
-	keyboard_inside = 1;
+	if (keyboard_inside)
+		event(keyboard_id, 2, "uu", serial++, keyboard_inside);   /* leave */
+	keyboard_inside = main_surface;
 	/* enter, then "modifiers" as a real keyboard would send, unless there
 	 * is no key map: Chromium then has no keyboard state to put them in,
 	 * and crashes on it. */
@@ -536,12 +630,14 @@ static void keyboard_focus(void)
 		event(keyboard_id, 4, "uuuuu", serial++, 0, 0, 0, 0);
 }
 
-/* Tells the client it may draw the next frame, at the pace of the screen. */
+/* Tells the client it may draw the next frame, at the pace of the screen: from
+ * when the last one was due, not from when wl_thread() came round to it, which
+ * made 20 ms of the 16.7. */
 static void frame_tick(uint64_t now)
 {
 	if (!callback_count || now - last_frame < FRAME_NS)
 		return;
-	last_frame = now;
+	last_frame = now - last_frame < 2 * FRAME_NS ? last_frame + FRAME_NS : now;
 	for (int i = 0; i < callback_count; i++) {
 		event(callbacks[i], 0, "u", (uint32_t)(now / 1000000));   /* wl_callback.done */
 		event(1, 1, "u", callbacks[i]);
@@ -694,20 +790,31 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		if (opcode == 0) {
 			if (id == main_buffer)
 				main_buffer = 0;
+			for (int i = 0; i < behind_count; i++)
+				if (id == behind[i].buffer)
+					behind[i].buffer = 0;
 			pool_unref(o->pool);
 			delete_id(id);
 		}
 		break;
 	case T_SURFACE:
 		if (opcode == 0) {            /* destroy */
-			if (id == main_surface)
-				main_surface = 0;
+			window_gone(id);
 			if (popup_of(id))
 				popup_gone(popup_of(id));
 			delete_id(id);
 		} else if (opcode == 1) {     /* attach */
 			o->pending = w[0];
 			o->attached = 1;
+		} else if (opcode == 2) {     /* damage, not in the picture's pixels: all of it */
+			o->top = 0;
+			o->bottom = INT32_MAX;
+		} else if (opcode == 9) {     /* damage_buffer */
+			int32_t top = w[1], height = w[3], bottom = height > INT32_MAX - (top > 0 ? top : 0) ?
+				INT32_MAX : top + height;
+
+			o->top = o->top < o->bottom && o->top < top ? o->top : top;
+			o->bottom = o->bottom > bottom ? o->bottom : bottom;
 		} else if (opcode == 3) {     /* frame */
 			if (callback_count < MAX_CALLBACKS)
 				callbacks[callback_count++] = w[0];
@@ -865,6 +972,11 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		break;
 	case T_TOPLEVEL:
 		if (opcode == 0) {
+			if (o->surface < MAX_OBJECTS) {
+				objects[o->surface].toplevel = 0;
+				objects[o->surface].configured = 0;
+				window_gone(o->surface);
+			}
 			delete_id(id);
 		} else if (opcode >= 9 && opcode <= 12 && o->surface < MAX_OBJECTS &&
 			   objects[o->surface].configured) {
@@ -1049,11 +1161,43 @@ static void press_key(uint32_t key, int shift, uint32_t ms)
 	}
 }
 
+/* An arrow key (or a player's rewind or fast forward) held down comes again, as with a keyboard: after a while, then
+ * at Android's pace, but not before the last one led to a picture. A list that
+ * cannot keep up would otherwise run on after the key is let go. */
+#define REPEAT_AFTER_NS 400000000ULL
+#define REPEAT_NS 50000000ULL
+
+static uint32_t repeat_key;
+static uint64_t repeat_at;
+static int repeat_frames;
+
+static void repeat_start(uint32_t key, int down)
+{
+	if (down && (key == 103 || key == 105 || key == 106 || key == 108 || key == 168 || key == 208)) {
+		repeat_key = key;
+		repeat_at = host_now_ns() + REPEAT_AFTER_NS;
+		repeat_frames = frames;
+	} else if (!down && key == repeat_key) {
+		repeat_key = 0;
+	}
+}
+
+static void repeat_tick(uint64_t now)
+{
+	if (!repeat_key || now < repeat_at || frames == repeat_frames || !keyboard_inside)
+		return;
+	event(keyboard_id, 3, "uuuu", serial++, (uint32_t)(now / 1000000), repeat_key, 1);
+	repeat_at = now + REPEAT_NS;
+	repeat_frames = frames;
+}
+
 /* The pointer on the window, as a mouse would come onto it. */
 static void pointer_enter(void)
 {
-	if (pointer_id && !pointer_inside) {
-		pointer_inside = 1;
+	if (pointer_id && main_surface && pointer_inside != main_surface) {
+		if (pointer_inside)
+			event(pointer_id, 1, "uu", serial++, pointer_inside);   /* leave */
+		pointer_inside = main_surface;
 		event(pointer_id, 0, "uuff", serial++, main_surface, pointer_x, pointer_y);
 	}
 }
@@ -1336,6 +1480,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 				key == 56 || key == 100 ? 8 : key == 125 || key == 126 ? 64 : 0;
 
 			event(keyboard_id, 3, "uuuu", serial++, ms, key, in->type == CDP_KEY_DOWN);
+			repeat_start(key, in->type == CDP_KEY_DOWN);
 			if (mask) {
 				held = in->type == CDP_KEY_DOWN ? held | mask : held & ~mask;
 				event(keyboard_id, 4, "uuuuu", serial++, held, 0, 0, 0);
@@ -1429,7 +1574,7 @@ static void leave(void)
 {
 	if (gx_trace) {
 		gmem_report();
-		gx_report_kernel_memory();
+		gx_check_kernel_memory(1);
 	}
 	host_exit(0);
 }
@@ -1463,6 +1608,44 @@ static void edit_start(void)
 	edited_len = 0;
 	press_control(30, ms);   /* A: select all */
 	press_control(46, ms);   /* C: copy */
+}
+
+/*
+ * The program knows its text and asks for the keyboard (GX_SYS_ASK_TEXT). It is
+ * shown from this file's thread like for everyone else: nothing may be drawn
+ * while it covers the screen.
+ */
+static struct host_lock *ask_lock;
+static struct host_cond *ask_done;
+static char *ask_buffer;   /* until answered */
+static size_t ask_room;
+static int ask_answer;
+
+int wl_ask_text(char *text, size_t room)
+{
+	int answer;
+
+	host_lock_acquire(ask_lock);
+	while (ask_buffer)   /* someone else's text */
+		host_cond_wait(ask_done, ask_lock, 100000000);
+	ask_buffer = text;
+	ask_room = room;
+	while (ask_buffer == text)
+		host_cond_wait(ask_done, ask_lock, 100000000);
+	answer = ask_answer;
+	host_lock_release(ask_lock);
+	return answer;
+}
+
+static void ask_step(void)
+{
+	host_lock_acquire(ask_lock);
+	if (ask_buffer) {
+		ask_answer = host_ask_text(ask_buffer, ask_room);
+		ask_buffer = NULL;
+		host_cond_signal(ask_done);
+	}
+	host_lock_release(ask_lock);
 }
 
 /* The text is known (or there is none): over to the user. */
@@ -1581,12 +1764,39 @@ static int receive(void)
 	return 1;
 }
 
+static uint64_t picture_or_window_due(void)
+{
+	uint64_t due = picture_due();
+
+	return due < window_due ? due : window_due;
+}
+
+/* How long wl_thread() may wait: short, for frames are paced and the user
+ * looked at in between, and no longer than to the next frame or the next
+ * picture of a video. */
+static uint64_t wait_ns(void)
+{
+	uint64_t now = host_now_ns(), until = now + 4000000, due = last_frame + FRAME_NS;
+
+	if (callback_count && due < until)
+		until = due;
+	due = picture_or_window_due();
+	if (due <= now && pace_in_flight())
+		due = now + 1000000;
+	if (frames && due < until)
+		until = due;
+	return until > now ? until - now : 0;
+}
+
 static int listener = -1;
 
 static void wl_thread(void *arg)
 {
 	long params[6] = { listener, 0, 0 };
 
+	/* The decoder of a video can keep every processor busy: in turns with
+	 * its threads, pictures came to the screen up to 40 ms late. */
+	host_thread_priority(host_thread_self(), 2);
 	client = lkl_syscall(__lkl__NR_accept, params);
 	if (client < 0) {
 		host_log("gx: wayland: no client (%d)\n", client);
@@ -1596,11 +1806,11 @@ static void wl_thread(void *arg)
 	create(1, T_DISPLAY, 1);
 	for (;;) {
 		struct lkl_pollfd pfd = { .fd = client, .events = LKL_POLLIN };
+		struct __lkl__kernel_timespec wait = { .tv_nsec = wait_ns() };
 		struct cdp_input in;
 		uint64_t now;
 
-		/* Short waits: frames are paced and the user looked at in between. */
-		if (lkl_sys_poll(&pfd, 1, 4) > 0 && !receive())
+		if (lkl_sys_ppoll(&pfd, 1, &wait, NULL, 0) > 0 && !receive())
 			break;
 		now = host_now_ns();
 		while (host_input(&in))
@@ -1628,9 +1838,19 @@ static void wl_thread(void *arg)
 			break;
 		}
 		edit_step(now);
+		ask_step();
+		repeat_tick(now);
+		/* While the last one is not on the screen yet another would wait
+		 * behind it, and so would the window's next frame. */
+		if (frames && (picture_or_window_due() <= now || host_screen_changed()) && !pace_in_flight()) {
+			window_due = UINT64_MAX;
+			host_present(NULL, 0, 0, 0, 0, 0, picture_take(), 1);
+		}
 		frame_tick(now);
 		if (__atomic_load_n(&close_wanted, __ATOMIC_SEQ_CST) && !closing_since) {
-			struct object *window = &objects[main_surface < MAX_OBJECTS ? main_surface : 0];
+			/* The last one behind: a dialog in front of it would only close itself. */
+			uint32_t id = behind_count ? behind[0].surface : main_surface;
+			struct object *window = &objects[id < MAX_OBJECTS ? id : 0];
 
 			closing_since = now ? now : 1;
 			if (window->toplevel)
@@ -1656,6 +1876,8 @@ int wl_start(void)
 	} address = { 1 /* AF_UNIX */, SOCKET_PATH };
 	long params[6] = { 1, 1 /* SOCK_STREAM */, 0 };
 
+	ask_lock = host_lock_new();
+	ask_done = host_cond_new();
 	listener = lkl_syscall(__lkl__NR_socket, params);
 	if (listener < 0)
 		return -1;

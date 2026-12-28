@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * host_nx.c - the host layer and entry point for Horizon (Nintendo Switch,
  * libnx). The LKL host operations are the ones of nro/source/nx_host.c.
@@ -45,6 +46,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <switch.h>
+#include <kaihen.h>
 #include <sys/iosupport.h>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -59,51 +61,30 @@
 #include "wl.h"
 #include "glwin.h"
 #include "video.h"
+#include "pace.h"
+#include "picture.h"
+#include "sound.h"
 #include "overlay.h"
+#include "update.h"
+#include "version.h"
 #include "keys.h"
 #include <math.h>
 
 /* Where everything is on the SD card: the root image next to the program, the
  * log, and programs.txt if there is to be a menu. */
-#define GX_DIR "sdmc:/switch/chromium-nx"
-/* What runs when there is no programs.txt: the whole browser with its window
- * (-w) and the debugging pipe (-b), drawing with the GPU, V8 with its
- * compilers. build-nx.sh writes the same line, with the flags of its build of
- * the image, in programs.txt. */
-/* V8's. On the Switch 2, no compiled code at all (--jitless, the
- * interpreter): its code memory is writable and executable by turns, each
- * turn a fault that gx handles (gmem_fault()), and there a fault never
- * reaches the program. Homebrew there runs in a game's process on the stock
- * kernel, which kills the process instead (seen: a read of an unmapped page
- * on purpose ended it; on the Switch 1, Atmosphere enables user exception
- * handlers). */
-#ifdef __SWITCH2__
-#define JS_FLAGS "--js-flags=--jitless "
-#else
-#define JS_FLAGS "--js-flags=--no-sparkplug "
-#endif
+#define GX_DIR "sdmc:/switch/nx2-stremio"
+/* What runs when there is no programs.txt: the official Stremio TV app in the
+ * Android Translation Layer. Both, and Android's core library, were compiled
+ * ahead of time (oat/ next to them), since a program here has no memory it can
+ * write code to and then run.
+ * HeapMaxFree, as on Android devices: with the runtime's 2 MB it collects
+ * garbage twice as often.
+ * -T: B is Escape, the app's Back. -l: its pictures are drawn by the
+ * processor, and 1080p is more than twice the work. */
 #define DEFAULT_COMMAND \
-	"-w -b -c3 @chromium-full.ext4 =profile.ext4 -A225,46,1150,80 /usr/lib/chromium/chromium " \
-	"--no-sandbox --single-process --no-zygote --ozone-platform=wayland --user-data-dir=/root/profile " \
-	"--no-first-run --no-default-browser-check --disable-breakpad --disable-crashpad-for-testing " \
-	"--test-type --password-store=basic --disable-background-networking --disable-component-update " \
-	"--disk-cache-size=33554432 --media-cache-size=33554432 --disable-quic --hide-crash-restore-bubble " \
-	"--enable-spatial-navigation --remote-debugging-pipe --disable-blink-features=AutomationControlled " \
-	/* One renderer for every site: in a single process Chromium stops \
-	   (GetProcessHostForSiteInstance) when a site wants one of its own, \
-	   as a download from "Save link as" did. */ \
-	"--disable-site-isolation-trials " \
-	"--disable-features=OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel," \
-	"OnDeviceModelBackgroundDownload,MediaRouter,DialMediaRouteProvider,BackForwardCache " \
-	"--force-gpu-mem-available-mb=128 --force-gpu-mem-discardable-limit-mb=32 " \
-	"--force-max-texture-size=4096 " \
-	/* nouveau's GPU clock drifts: Chromium then sees no frame presented and \
-	   leaves fullscreen after 1.5 s. */ \
-	"--disable-gl-extensions=GL_EXT_disjoint_timer_query,GL_EXT_disjoint_timer_query_webgl2," \
-	"GL_ARB_timer_query,GL_EXT_timer_query " \
-	JS_FLAGS \
-	"--use-gl=angle --use-angle=gles-egl --ignore-gpu-blocklist --disable-gpu-sandbox --in-process-gpu " \
-	"https://www.google.com/"
+	"-w -T -l -c3 @nx2-stremio.img =stremio-data.ext4 /usr/bin/stremio-start " \
+	"/usr/bin/android-translation-layer /root/stremio/stremio-tv.apk -X -Xmx" STR(JAVA_HEAP_MB) "m -X -Xusejit:false " \
+	"-X -Xnoimage-dex2oat -X -XX:DisableHSpaceCompactForOOM -X -XX:HeapMaxFree=8m -w " STR(WL_SCREEN_WIDTH) " -h " STR(WL_SCREEN_HEIGHT)
 /* The kernel's memory holds every file that is not on the root image (its
  * /tmp, a browser's profile and cache) and its network buffers: a browser on
  * a busy site went through 192 MB and the kernel panicked. With a profile
@@ -143,7 +124,7 @@ extern int lkl_blk_sync;   /* gx/lkl/virtio_blk.c */
 /* Host functions called for the guest (the GL driver) run on these too. On
  * the Switch 2 the driver is Zink over NVK, whose shader compiler (NIR, NAK)
  * wants more than Mesa for the Switch did, and an overflow there is a fault,
- * which ends the process without a word (see JS_FLAGS). Not more: the stacks
+ * which ends the process without a word. Not more: the stacks
  * are in the stack region, of which the images take most (host_reserve()). */
 #ifdef __SWITCH2__
 #define MAIN_STACK (4UL << 20)
@@ -181,12 +162,214 @@ static void cores_init(void)
 static Mutex print_lock, mem_lock, screen_lock;
 static FILE *log_file;
 static volatile int finished;
+static int quit_wanted;   /* Quit, chosen in the overlay, or the program ended */
 /* Something died that the guest cannot go on without: the main thread then
  * says so on the screen, where the browser's last picture would otherwise
  * stay as if it had frozen, and ends the program. ran_out: memory was
  * refused before it, the likely reason. */
+static int wayland;   /* -w: the program wants a Wayland display (wl.c) */
+static int browser;   /* -b: the program is a Chromium to drive (cdp.c) */
+static int profiling;   /* -p: diagnostics in the log, see watchdog() and profiler() */
 static volatile int crashed, ran_out;
-static volatile int console_on = 1;   /* changed under screen_lock */
+/* What of ours is on the screen; changed under screen_lock. The start screen
+ * is for a program with a window (-w), which takes its place; the log is then
+ * in its file only. */
+enum { SCREEN_GIVEN, SCREEN_LOG, SCREEN_START };
+static volatile int console_on;
+
+/* What the start screen says: the guest sets it (gx_start_say(),
+ * gx_start_ask()), display() draws it, the main thread answers. */
+#define START_COMES_NS 350000000ULL
+#define START_FADES_NS 150000000ULL
+static Mutex start_lock;
+static char start_text[400] = "Starting";
+static long start_done = OVERLAY_START_WORKS;
+static const char *start_buttons;   /* a line "A Try again" each; NULL: nothing is asked */
+static volatile char start_answer;   /* the button pressed, or 0 */
+static Framebuffer start_screen;
+static volatile int start_ends;   /* 1: it is to fade out; 2: it has */
+
+#ifdef __SWITCH2__
+/* libounce's own (display/cpu_window.h). */
+typedef struct CpuWindow CpuWindow;
+CpuWindow *cpuwinGet(NWindow *window);
+u32 cpuwinPixelOffset(u32 width, u32 x, u32 y);
+Result cpuwinPresentImage(CpuWindow *window, u32 image);
+
+/* framebufferEnd() converts all of the picture, dot by dot, which takes longer
+ * than the screen shows one: this only what moves in it, unless it is whole.
+ * Where a dot of the image is, is the sum of what its column and its row say;
+ * blocks of 16 x 128 dots are 8 KB, one after another from the left. */
+static void start_screen_show(const u32 *picture, u32 stride, int whole)
+{
+	enum { WIDTH = OVERLAY_START_WIDTH, HEIGHT = OVERLAY_START_HEIGHT, BLOCK = 128 };
+	static u32 columns[WIDTH / 4], rows[HEIGHT];
+	NWindow *window = start_screen.win;
+	u8 *image = (u8 *)start_screen.buf + window->cur_slot * start_screen.fb_size;
+	Result rc;
+
+	if (!columns[1]) {
+		for (int x = 0; x < WIDTH; x += 4)
+			columns[x / 4] = cpuwinPixelOffset(WIDTH, x, 0);
+		for (int y = 0; y < HEIGHT; y++)
+			rows[y] = cpuwinPixelOffset(WIDTH, 0, y);
+	}
+	for (int top = 0; top < HEIGHT; top += BLOCK) {
+		int widest = 0;
+
+		for (int y = top; y < top + BLOCK && y < HEIGHT; y++) {
+			int width = whole ? WIDTH : overlay_start_moves(y);
+
+			for (int x = 0; x < width; x += 4)
+				memcpy(image + rows[y] + columns[x / 4], picture + y * stride + x, 16);
+			if (width > widest)
+				widest = width;
+		}
+		armDCacheFlush(image + rows[top], widest * BLOCK * sizeof(u32));
+	}
+	rc = cpuwinPresentImage(cpuwinGet(window), window->cur_slot);
+	if (R_FAILED(rc))
+		diagAbortWithResult(rc);
+}
+#else
+static void start_screen_show(const u32 *picture, u32 stride, int whole)
+{
+	framebufferEnd(&start_screen);
+}
+#endif
+
+/* The next picture of the start screen. It waits for the screen to take the last
+ * one, which keeps the pace. */
+static void start_screen_draw(void)
+{
+	static char drawn_text[sizeof(start_text)];
+	static const char *drawn_buttons;
+	static int drawn_brightness;
+	static int behind;   /* how many of the two images lack more than what moves */
+	static u64 clock, opened_at, ends_at, work, most;
+	static unsigned count;
+	const u64 frame = 1000000000 / 60;
+	char text[sizeof(start_text)];
+	const char *buttons;
+	int brightness;
+	long done;
+	s64 late;
+	u32 stride, *picture;
+	u64 began;
+
+	mutexLock(&start_lock);
+	strcpy(text, start_text);
+	done = start_done;
+	buttons = start_buttons;
+	mutexUnlock(&start_lock);
+	if (buttons != drawn_buttons || strcmp(text, drawn_text)) {
+		overlay_start_say(text, buttons);
+		strcpy(drawn_text, text);
+		drawn_buttons = buttons;
+		behind = 2;
+	}
+	picture = framebufferBegin(&start_screen, &stride);
+	stride /= sizeof(u32);
+	/* In even steps, though the thread does not wake at the same moment of each. */
+	began = host_now_ns();
+	late = began - (clock + frame);
+	clock += frame + (late < 100000000 ? late / 8 : late);
+	if (!opened_at)
+		opened_at = clock;
+	if (start_ends && !ends_at)
+		ends_at = clock;
+	brightness = 256 * fminf(1, (float)(clock - opened_at) / START_COMES_NS) *
+		     (ends_at ? fmaxf(0, 1 - (float)(clock - ends_at) / START_FADES_NS) : 1);
+	if (brightness != drawn_brightness)
+		behind = 2;
+	drawn_brightness = brightness;
+
+	overlay_start_draw(picture, stride, (clock - opened_at) / 1e9f, done, brightness, behind > 0);
+	start_screen_show(picture, stride, behind > 0);
+	if (behind)
+		behind--;
+	began = host_now_ns() - began;
+	work += began;
+	count++;
+	if (began > most)
+		most = began;
+	if (ends_at && !brightness) {
+		host_log("gx: start screen: %u pictures, %.1f ms of work for one, %.1f at most\n", count, work / count / 1e6, most / 1e6);
+		start_ends = 2;
+	}
+}
+
+/* In the place of the log. */
+static Result start_screen_open(void)
+{
+	Result r;
+
+	mutexLock(&screen_lock);
+	if (console_on == SCREEN_LOG)
+		consoleExit(NULL);
+	/* As large as the Switch 2's own screen. */
+	r = overlay_start_open() ? MAKERESULT(Module_Libnx, LibnxError_OutOfMemory) :
+	    framebufferCreate(&start_screen, nwindowGetDefault(), OVERLAY_START_WIDTH, OVERLAY_START_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
+	if (R_SUCCEEDED(r))
+		r = framebufferMakeLinear(&start_screen);
+	console_on = R_SUCCEEDED(r) ? SCREEN_START : SCREEN_GIVEN;
+	mutexUnlock(&screen_lock);
+	return r;
+}
+
+static void screen_close(void)
+{
+	if (console_on == SCREEN_LOG) {
+		consoleExit(NULL);
+	} else if (console_on == SCREEN_START) {
+		framebufferClose(&start_screen);
+		overlay_start_close();
+	}
+	console_on = SCREEN_GIVEN;
+}
+
+static void start_screen_set(const char *text, long done, const char *buttons)
+{
+	mutexLock(&start_lock);
+	snprintf(start_text, sizeof(start_text), "%s", text);
+	start_done = done;
+	start_buttons = buttons;
+	start_answer = 0;
+	mutexUnlock(&start_lock);
+}
+
+/* One of the start screen's buttons was pressed: which, or 0. */
+static char start_screen_pressed(PadState *pad)
+{
+	u64 down = padGetButtonsDown(pad);
+	char pressed = down & HidNpadButton_A ? 'A' : down & HidNpadButton_B ? 'B' : down & HidNpadButton_Plus ? '+' : 0;
+
+	mutexLock(&start_lock);
+	for (const char *b = start_buttons; pressed && b; b = strchr(b, '\n') ? strchr(b, '\n') + 1 : NULL)
+		if (*b == pressed)
+			start_answer = pressed;
+	pressed = start_answer;
+	mutexUnlock(&start_lock);
+	return pressed;
+}
+
+/* gxhost.h's: what the program that starts is doing, and how far it is. */
+void gx_start_say(const char *text, long done)
+{
+	start_screen_set(text, done, NULL);
+}
+
+/* What went wrong. Waits for A (1) or + (0). */
+long gx_start_ask(const char *text, int again)
+{
+	char answer;
+
+	start_screen_set(text, OVERLAY_START_WAITS, again ? "A Try again\n+ Close" : "+ Close");
+	while (!(answer = start_answer))
+		svcSleepThread(20000000ULL);
+	start_screen_set(answer == 'A' ? "Starting" : "Closing", OVERLAY_START_WORKS, NULL);
+	return answer == 'A';
+}
 
 /*
  * The console and whoever takes the screen from it. The console draws under
@@ -198,28 +381,29 @@ static void console_off(void)
 {
 	int locked = 0;
 
+	/* display() draws all the time: it has to leave the lock alone first. */
+	start_ends = 1;
+	for (int i = 0; i < 100 && console_on == SCREEN_START && start_ends == 1; i++)
+		svcSleepThread(5000000ULL);
 	for (int i = 0; i < 50 && !(locked = mutexTryLock(&screen_lock)); i++)
 		svcSleepThread(10000000ULL);
 	if (!locked) {
 		/* The thread that draws is stuck: take the window as it is. */
-		console_on = 0;
+		console_on = SCREEN_GIVEN;
 		nwindowReleaseBuffers(nwindowGetDefault());
 		return;
 	}
-	if (console_on) {
-		console_on = 0;
-		consoleExit(NULL);
-	}
+	screen_close();
 	mutexUnlock(&screen_lock);
 }
 
-static __attribute__((unused)) void console_back(void)
+static void console_back(void)
 {
 	if (!mutexTryLock(&screen_lock))
 		return;
 	if (!console_on) {
 		consoleInit(NULL);
-		console_on = 1;
+		console_on = SCREEN_LOG;
 	}
 	mutexUnlock(&screen_lock);
 }
@@ -227,7 +411,7 @@ static __attribute__((unused)) void console_back(void)
 /* ---------- console, logging ---------- */
 
 /* Where the thread that has print_lock is, for the watchdog to tell when it
- * never lets go: 1 the console, 2 the log, 3 the card. */
+ * never lets go: 1 the console, 2 the log. */
 static volatile int print_stage;
 
 /*
@@ -316,8 +500,79 @@ static void log_tick(void)
 	}
 }
 
+/*
+ * What the card has yet to be given. Only log_writer() waits for the card: a
+ * line in every twentieth of a second did it before, 25 ms of whichever thread
+ * said it (over a second of a start that loads 190 libraries).
+ */
+static char log_waiting[256 << 10];
+static size_t log_waiting_len;   /* under print_lock */
+static Mutex log_file_lock;      /* taken before print_lock */
+
+/* Under print_lock. 0: no room. */
+static int log_queue(const void *buf, size_t len)
+{
+	if (len > sizeof(log_waiting) - log_waiting_len)
+		return 0;
+	memcpy(log_waiting + log_waiting_len, buf, len);
+	log_waiting_len += len;
+	return 1;
+}
+
+/* What fflush() writes is the file system's, in its own process: a program
+ * that dies loses only what was not written yet. fsync() ("commit") is for the
+ * console switched off. Returns how much there was. */
+static size_t write_log(int commit)
+{
+	static char out[sizeof(log_waiting)];
+	size_t len;
+
+	mutexLock(&log_file_lock);
+	mutexLock(&print_lock);
+	len = log_waiting_len;
+	memcpy(out, log_waiting, len);
+	log_waiting_len = 0;
+	mutexUnlock(&print_lock);
+	if (log_file && (len || commit)) {
+		fwrite(out, 1, len, log_file);
+		fflush(log_file);
+		if (commit)
+			fsync(fileno(log_file));
+	}
+	mutexUnlock(&log_file_lock);
+	return len;
+}
+
+/* Often: a program that is ended by a fault loses what was not written yet, and
+ * its last lines are what tells where. The network has every line at once
+ * (log_ring). */
+static void log_writer(void *arg)
+{
+	u64 started = armGetSystemTick(), committed = started;
+	int uncommitted = 0;
+
+	for (;;) {
+		u64 now = armGetSystemTick();
+		int commit = uncommitted && armTicksToNs(now - committed) > 2000000000ULL;
+
+		if (write_log(commit))
+			uncommitted = 1;
+		if (commit) {
+			uncommitted = 0;
+			committed = now;
+		}
+		svcSleepThread(gx_trace ? 20000000ULL :
+			       armTicksToNs(now - started) < 20000000000ULL ? 50000000ULL : 20000000ULL);
+	}
+}
+
 void host_console_write(int fd, const void *buf, size_t len)
 {
+	/* In pieces that log_queue() has room for. */
+	for (; len > sizeof(log_waiting); len -= sizeof(log_waiting)) {
+		host_console_write(fd, buf, sizeof(log_waiting));
+		buf = (const char *)buf + sizeof(log_waiting);
+	}
 	mutexLock(&print_lock);
 	log_ring_add(buf, len);
 	print_stage = 1;
@@ -326,56 +581,24 @@ void host_console_write(int fd, const void *buf, size_t len)
 	 * threads doing so at once stopped both for good, this one with the
 	 * log in hand and every thread of the kernel waiting on it. Not for
 	 * long either: the text is in the log anyway. */
-	if (console_on) {
+	/* Not the traced syscalls ("[<thread>] sys"): the screen is slow. */
+	if (console_on == SCREEN_LOG && !(gx_trace && len > 1 && ((const char *)buf)[0] == '[' && ((const char *)buf)[1] != ' ')) {
 		int locked = 0;
 
 		for (int i = 0; i < 20 && !(locked = mutexTryLock(&screen_lock)); i++)
 			svcSleepThread(1000000ULL);
 		if (locked) {
-			if (console_on)
+			if (console_on == SCREEN_LOG)
 				fwrite(buf, 1, len, stdout);
 			mutexUnlock(&screen_lock);
 		}
 	}
 	print_stage = 2;
-	if (log_file) {
-		static u64 synced;
-		u64 now = armGetSystemTick();
-
-		/* What is not committed to the card is lost if the console is
-		 * switched off or the program is killed. */
-		static u64 started;
-
-		fwrite(buf, 1, len, log_file);
-		/* Every line while things start: a start that hangs is seen
-		 * once in a while, and its last lines are what tells where.
-		 * After, a quarter of a second's lines at once (and all of them
-		 * at the end of each of the watchdog's reports, and when
-		 * something dies: sync_log()): a line at a time, the report
-		 * every ten seconds was eighty writes to the card in a row,
-		 * and a video stopped for a quarter of a second each time. */
-		/* At most every 50 ms while things start, not every line: each
-		 * line written and synced to the card was some milliseconds of
-		 * the thread that said it, and of all the others waiting on the
-		 * log meanwhile (1.2 s of a browser's start, a line per library
-		 * it loads). What fflush() writes is the file system's, in its
-		 * own process: a program that dies loses only what was not
-		 * written yet; fsync() is for the console switched off, every
-		 * two seconds. The network has every line at once (log_ring). */
-		static u64 committed;
-
-		if (!started)
-			started = now;
-		if (armTicksToNs(now - synced) >
-		    (gx_trace ? 20000000ULL : armTicksToNs(now - started) < 20000000000ULL ? 50000000ULL : 250000000ULL)) {
-			print_stage = 3;
-			fflush(log_file);
-			if (armTicksToNs(now - committed) > 2000000000ULL) {
-				fsync(fileno(log_file));
-				committed = now;
-			}
-			synced = now;
-		}
+	/* Full: the card first, by whoever has more to say. */
+	while (log_file && !log_queue(buf, len)) {
+		mutexUnlock(&print_lock);
+		write_log(0);
+		mutexLock(&print_lock);
 	}
 	print_stage = 0;
 	mutexUnlock(&print_lock);
@@ -391,12 +614,62 @@ static ssize_t stderr_to_log(struct _reent *r, void *fd, const char *ptr, size_t
 
 static void sync_log(void)
 {
-	mutexLock(&print_lock);
-	if (log_file) {
-		fflush(log_file);
-		fsync(fileno(log_file));
+	write_log(1);
+}
+
+/* The file of a trial holds the build that began it. */
+static const char this_build[] = __DATE__ " " __TIME__;
+
+static void trial_path(char path[static 128], const char *name)
+{
+	snprintf(path, 128, GX_DIR "/%s.trial", name);
+}
+
+static int trial_failed(const char *name)
+{
+	char path[128], build[sizeof(this_build)] = "";
+	FILE *file;
+
+	trial_path(path, name);
+	file = fopen(path, "r");
+	if (!file)
+		return 0;
+	fread(build, 1, sizeof(build) - 1, file);
+	fclose(file);
+	if (strcmp(build, this_build))
+		return 0;
+	host_log("gx: the program ended during %s last time (%s)\n", name, path);
+	return 1;
+}
+
+int host_trial_begin(const char *name)
+{
+	char path[128];
+	FILE *file;
+
+	/* Closing the app at that moment looks the same as a crash, so this
+	 * start does without, and the next one tries again. */
+	if (trial_failed(name)) {
+		host_trial_end(name);
+		return 0;
 	}
-	mutexUnlock(&print_lock);
+	trial_path(path, name);
+	file = fopen(path, "w");
+	if (!file || fwrite(this_build, 1, sizeof(this_build) - 1, file) != sizeof(this_build) - 1 ||
+	    fflush(file) || fsync(fileno(file)))
+		host_log("gx: %s cannot be written: if %s ends the program, it will again\n", path, name);
+	if (file)
+		fclose(file);
+	return 1;
+}
+
+void host_trial_end(const char *name)
+{
+	char path[128];
+
+	trial_path(path, name);
+	if (remove(path))
+		host_log("gx: %s cannot be deleted\n", path);
 }
 
 void host_log(const char *fmt, ...)
@@ -490,7 +763,7 @@ static Handle self;
  * Switch 2's guest memory" below.
  */
 #ifdef __SWITCH2__
-enum { RO_MAP_JIT_CODE = 65010, RO_UNMAP_JIT_CODE = 65011 };
+enum { RO_MAP_JIT_CODE = 65010, RO_UNMAP_JIT_CODE = 65011, RO_RELEASE_JIT_CODE = 65012 };
 static Service ro;
 
 static int ro_open(void)
@@ -498,13 +771,15 @@ static int ro_open(void)
 	Handle session = smGetServiceOverride(smEncodeName("ldr:ro"));
 
 	if (session == INVALID_HANDLE) {
-		host_log("gx: no ldr:ro session from the Homebrew loader: start Chromium NX from hbmenu\n");
+		host_log("gx: no ldr:ro session from the Homebrew loader: start it from hbmenu\n");
 		return -1;
 	}
 	serviceCreate(&ro, session);
 	ro.own_handle = 0;   /* hbloader's: never closed here */
 	return 0;
 }
+
+extern char _start[];   /* the first instruction of the NRO (libnx's crt0) */
 
 static Result ro_call3(u32 cmd, u64 a, u64 b, u64 c)
 {
@@ -825,6 +1100,59 @@ static size_t run_of(size_t p, size_t n)
 static volatile unsigned long kernel_blocks;
 #define KERNEL_BLOCKS_MAX 8500
 
+struct kernel_use {
+	unsigned long blocks, code, shared, heap;
+	/* The guest's, by size (up to 16 KB, 256 KB, 2 MB, and above) and by
+	 * what may be done with them (nothing, read, write, run). */
+	unsigned long sizes[4], perms[4];
+};
+
+static struct kernel_use count_kernel_use(void)
+{
+	struct kernel_use use = { 0 };
+	u64 addr = 0, end = 0, size = 0;
+
+	svcGetInfo(&addr, InfoType_AslrRegionAddress, CUR_PROCESS_HANDLE, 0);
+	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
+	end = addr + size;
+	while (addr < end) {
+		MemoryInfo info;
+		u32 page_info;
+
+		if (R_FAILED(svcQueryMemory(&info, &page_info, addr)) || !info.size)
+			break;
+		addr = info.addr + info.size;
+		if (info.type == MemType_Unmapped || info.type == MemType_Reserved)
+			continue;
+		use.blocks++;
+		if (info.type == MemType_ModuleCodeStatic || info.type == MemType_ModuleCodeMutable) {
+			use.code++;
+			use.sizes[info.size <= 0x4000 ? 0 : info.size <= 0x40000 ? 1 : info.size <= 0x200000 ? 2 : 3]++;
+			use.perms[(info.perm & Perm_X) ? 3 : (info.perm & Perm_W) ? 2 : (info.perm & Perm_R) ? 1 : 0]++;
+		} else if (info.type == MemType_SharedMem)
+			use.shared++;
+		else if (info.type == MemType_Heap)
+			use.heap++;
+	}
+	kernel_blocks = use.blocks;
+	return use;
+}
+
+/* Whether the records are running out. Between counts kernel_blocks only goes
+ * up, with every piece committed, also when it was soon given back: thousands
+ * a second while a list scrolls. So they are counted before saying so. */
+static int records_short(void)
+{
+	static int said;
+
+	if (kernel_blocks <= KERNEL_BLOCKS_MAX || count_kernel_use().blocks <= KERNEL_BLOCKS_MAX)
+		return 0;
+	if (!said++)
+		host_log("gx: the kernel is short of memory records (%lu): no more memory "
+			 "for the guest\n", kernel_blocks);
+	return 1;
+}
+
 #ifndef __SWITCH2__
 static int unmap_pages(size_t p, size_t n)
 {
@@ -919,14 +1247,8 @@ int host_commit(void *addr, size_t len, int prot)
 	size_t first = page_of(addr), n = len / GX_PAGE, done = 0;
 	int ret = 0;
 
-	if (kernel_blocks > KERNEL_BLOCKS_MAX) {
-		static int said;
-
-		if (!said++)
-			host_log("gx: the kernel is short of memory records (%lu): no more memory "
-				 "for the guest\n", kernel_blocks);
+	if (records_short())
 		return -1;
-	}
 	mutexLock(&mem_lock);
 	if (n > pool_free) {
 		ran_out = 1;
@@ -1034,15 +1356,15 @@ int host_decommit(void *addr, size_t len)
  *   unmapped and mapped as code from the same pages of the pool, which keep
  *   what was written.
  * Code anywhere else, and memory that is writable and executable by turns,
- * cannot be: V8 runs without its compilers (--jitless, JS_FLAGS).
+ * cannot be: programs run without their compilers (DEFAULT_COMMAND).
  */
+#define DATA_WINDOW (32UL << 30)      /* of the alias region, at most: every page of it is looked at */
 #define IMAGE_WINDOW (1280UL << 20)   /* of the stack region, at most */
 #define STACKS_LEFT (640UL << 20)     /* of it, for the threads' stacks */
-#define IMAGE_POOL (1024UL << 20)     /* of the heap, behind the images */
+#define IMAGE_POOL (768UL << 20)      /* of the heap, behind the images */
 #define PHYSICAL_LOW (768UL << 20)    /* memory left that is short */
 
 static u64 alias_lo, alias_hi, image_lo, image_hi;
-static int physical_dirty;   /* fresh memory came with something in it */
 
 static int in_alias(u64 addr, u64 len)
 {
@@ -1246,12 +1568,10 @@ static int data_commit(void *addr, size_t len, int prot)
 			 (unsigned long)(len >> 10), (unsigned long)((total - used) >> 20));
 		return -1;
 	}
-	/* Fresh memory is cleared by the kernel; if ever not, here. */
-	if (physical_dirty || *(volatile u64 *)addr || ((volatile u64 *)((uint8_t *)addr + len))[-1]) {
-		if (!physical_dirty++)
-			host_log("gx: fresh memory is not cleared: cleared here\n");
-		memset(addr, 0, len);
-	}
+	/* The kernel does not clear it: pages let go of come back with what was in
+	 * them, and programs count on zeroes. Looking at the ends of the block
+	 * only, some went by unseen and the program crashed, now and then. */
+	memset(addr, 0, len);
 	if (kernel_perm(prot) != Perm_Rw &&
 	    R_FAILED(rc = svcSetMemoryPermission(addr, len, kernel_perm(prot)))) {
 		host_log("gx: protection %d of %p+%#lx failed (%#x)\n", prot, addr, (unsigned long)len, rc);
@@ -1269,11 +1589,12 @@ void host_arena_window(int kind, uint64_t *start, uint64_t *end)
 }
 
 /* The largest free run of [start, start + size), 2 MB aligned, less margin at
- * each end; its length, 0 if none. */
-static u64 largest_free(u64 start, u64 size, u64 margin, u64 *out)
+ * each end; its length, 0 if none. All that is free, in any run, in total. */
+static u64 largest_free(u64 start, u64 size, u64 margin, u64 *out, u64 *total)
 {
 	u64 addr = start, end = start + size, best = 0;
 
+	*total = 0;
 	while (addr < end) {
 		MemoryInfo info;
 		u32 page_info;
@@ -1285,6 +1606,7 @@ static u64 largest_free(u64 start, u64 size, u64 margin, u64 *out)
 			u64 hi_end = info.addr + info.size < end ? info.addr + info.size : end;
 			u64 hi = hi_end > margin ? (hi_end - margin) & ~0x1fffffUL : 0;
 
+			*total += hi > lo ? hi - lo : 0;
 			if (hi > lo && hi - lo > best) {
 				best = hi - lo;
 				*out = lo;
@@ -1295,11 +1617,51 @@ static u64 largest_free(u64 start, u64 size, u64 margin, u64 *out)
 	return best;
 }
 
+/* Memory below 4 GB for the guest: heap pages that RO maps there too, as data
+ * of an image. What a process may map itself goes in the alias and stack
+ * regions, which are at random in 512 GB; RO maps anywhere that is free. */
+void *host_low_reserve(size_t *len)
+{
+	u64 aslr = 0, at = 0, free_run, total;
+	KaihenJitImageRange range = { .size = LOW_SIZE, .permission = Perm_Rw };
+	void *source;
+	Result rc;
+
+	svcGetInfo(&aslr, InfoType_AslrRegionAddress, CUR_PROCESS_HANDLE, 0);
+	virtmemLock();
+	free_run = aslr < (1UL << 32) ? largest_free(aslr, (1UL << 32) - aslr, 0x200000, &at, &total) : 0;
+	host_log("gx: addresses start at %#lx; largest free run below 4 GB: %lu MB at %#lx\n",
+		 (unsigned long)aslr, (unsigned long)(free_run >> 20), (unsigned long)at);
+	if (free_run < LOW_SIZE) {
+		virtmemUnlock();
+		host_log("gx: no room below 4 GB for the runtime's objects (%lu MB needed)\n", LOW_SIZE >> 20);
+		return NULL;
+	}
+	source = memalign(0x200000, LOW_SIZE);
+	if (!source) {
+		virtmemUnlock();
+		host_log("gx: no memory for the runtime's objects (%lu MB)\n", LOW_SIZE >> 20);
+		return NULL;
+	}
+	virtmemAddReservation((void *)at, LOW_SIZE);
+	virtmemUnlock();
+	rc = kaihenMapJitImage((void *)at, source, LOW_SIZE, &range, 1);
+	if (R_FAILED(rc)) {
+		host_log("gx: kaiHEN refused to map %lu MB at %#lx (%#x)\n", LOW_SIZE >> 20,
+			 (unsigned long)at, rc);
+		return NULL;
+	}
+	*len = LOW_SIZE;
+	return (void *)at;
+}
+
 /* The window of the images in the stack region, taken before any thread is
  * made (main()): libnx puts each thread's stack anywhere in that region, and
  * after dozens of them no run of a gigabyte was left (seen). libnx keeps
- * clear of it after. */
-static u64 images_run;   /* the largest free run there was, for the log */
+ * clear of it after. What there is before is anywhere too, so the largest run
+ * varies from one start to the next (926 MB seen): it is taken whole when the
+ * others are room enough for the stacks. */
+static u64 images_run, stacks_free;   /* the largest run, and all; for the log */
 
 static void images_reserve(void)
 {
@@ -1309,8 +1671,10 @@ static void images_reserve(void)
 		return;
 	svcGetInfo(&stack, InfoType_StackRegionAddress, CUR_PROCESS_HANDLE, 0);
 	svcGetInfo(&stack_size, InfoType_StackRegionSize, CUR_PROCESS_HANDLE, 0);
-	images_run = largest_free(stack, stack_size, 0, &image_lo);
-	size = images_run > STACKS_LEFT ? (images_run - STACKS_LEFT) & ~0x1fffffUL : 0;
+	images_run = largest_free(stack, stack_size, 0, &image_lo, &stacks_free);
+	size = stacks_free > STACKS_LEFT ? stacks_free - STACKS_LEFT : 0;
+	if (size > images_run)
+		size = images_run;
 	if (size > IMAGE_WINDOW)
 		size = IMAGE_WINDOW;
 	if (size < (256UL << 20))
@@ -1323,19 +1687,20 @@ static void images_reserve(void)
 
 void *host_reserve(size_t *len)
 {
-	u64 alias = 0, alias_size = 0, run, size;
+	u64 alias = 0, alias_size = 0, run, total, size;
 
 	if (ro_open())
 		return NULL;
 	svcGetInfo(&alias, InfoType_AliasRegionAddress, CUR_PROCESS_HANDLE, 0);
 	svcGetInfo(&alias_size, InfoType_AliasRegionSize, CUR_PROCESS_HANDLE, 0);
 	images_reserve();
-	run = largest_free(alias, alias_size, SPAN_MARGIN, &alias_lo);
-	alias_hi = alias_lo + run;
+	run = largest_free(alias, alias_size, SPAN_MARGIN, &alias_lo, &total);
+	alias_hi = alias_lo + (run < DATA_WINDOW ? run : DATA_WINDOW);
 	if (!image_hi || run < (4UL << 30)) {
-		host_log("gx: no room for the guest: %lu MB of the stack region free in one run (%lu MB "
-			 "kept for the threads' stacks), %lu MB of the alias region\n",
-			 (unsigned long)(images_run >> 20), (unsigned long)(STACKS_LEFT >> 20),
+		host_log("gx: no room for the guest: %lu MB of the stack region free, %lu MB of it in one run "
+			 "(%lu MB are kept for the threads' stacks), %lu MB of the alias region\n",
+			 (unsigned long)(stacks_free >> 20), (unsigned long)(images_run >> 20),
+			 (unsigned long)(STACKS_LEFT >> 20),
 			 (unsigned long)(run >> 20));
 		return NULL;
 	}
@@ -1378,11 +1743,11 @@ void *host_reserve(size_t *len)
 		svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
 		svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
 		host_log("gx: data at %#lx, %lu GB of addresses, %lu MB of memory; programs and libraries "
-			 "at %#lx, %lu MB of addresses, %lu MB of memory; heap %lu MB\n",
+			 "at %#lx, %lu MB of addresses of %lu MB free, %lu MB of memory; heap %lu MB\n",
 			 (unsigned long)alias_lo, (unsigned long)((alias_hi - alias_lo) >> 30),
 			 (unsigned long)((total - used) >> 20), (unsigned long)image_lo,
-			 (unsigned long)((image_hi - image_lo) >> 20), (unsigned long)(size >> 20),
-			 (unsigned long)((fake_heap_end - fake_heap_start) >> 20));
+			 (unsigned long)((image_hi - image_lo) >> 20), (unsigned long)(stacks_free >> 20),
+			 (unsigned long)(size >> 20), (unsigned long)((fake_heap_end - fake_heap_start) >> 20));
 	}
 	return arena;
 }
@@ -1391,14 +1756,8 @@ int host_commit(void *addr, size_t len, int prot)
 {
 	int ret;
 
-	if (kernel_blocks > KERNEL_BLOCKS_MAX) {
-		static int said;
-
-		if (!said++)
-			host_log("gx: the kernel is short of memory records (%lu): no more memory "
-				 "for the guest\n", kernel_blocks);
+	if (records_short())
 		return -1;
-	}
 	mutexLock(&mem_lock);
 	ret = in_alias((u64)addr, len) ? data_commit(addr, len, prot) : image_commit(addr, len, prot);
 	mutexUnlock(&mem_lock);
@@ -1526,28 +1885,22 @@ void host_shared_free(int handle)
 /* Replaces libnx's: the heap the Homebrew Menu hands over is all the memory
  * there is, and its top goes back to the system for shared memory. Leaving
  * through the Homebrew Menu is no longer possible after that (it believes the
- * heap is whole), which is why gx always ends the process. */
+ * heap is whole), which is why gx ends the process; on the Switch 2 it makes
+ * the heap whole again first (hand_back()). */
 #define SHARED_BUDGET (384UL << 20)
 #ifdef __SWITCH2__
+static u64 heap_whole;            /* what svcSetHeapSize() had been given; 0: not changed */
+static u64 threads_free_before;   /* how many more the process could have had */
 /* None on the Switch 2: the game's process homebrew runs in may not create
  * shared memory (no svcCreateSharedMemory in its policy, nor in RO's or
  * HEN's), so shared files get one copy each (gmem.c, alloc_shared()
- * failing). The heap is HOST_HEAP: the rest is the guest's. */
+ * failing). The heap is HOST_HEAP: the rest is the guest's. (A video of 4K
+ * that FFmpeg decodes takes up to 800 MB, 25 for each picture.) */
 #define HEAP_WORTH_SHARING (~0UL)
-#define HOST_HEAP (3072UL << 20)
+#define HOST_HEAP (LOW_SIZE + (3072UL << 20))
 #else
 #define HEAP_WORTH_SHARING (1UL << 30)
 #endif
-
-/* The program is the launcher too (gx/launcher/main.c), which loads it again
- * as the browser with --browser. The launcher hands the process back to the
- * Homebrew loader, so its heap is left as the loader gave it. */
-static int browser_mode;
-
-const char *gx_default_command(void)
-{
-	return DEFAULT_COMMAND;
-}
 
 void __libnx_initheap(void)
 {
@@ -1555,14 +1908,7 @@ void __libnx_initheap(void)
 	u64 region = 0, total;
 	void *addr = NULL;
 	size_t size;
-	const char *args = envGetArgv();
 
-	browser_mode = args && strstr(args, "--browser");
-	if (envHasHeapOverride() && !browser_mode) {
-		fake_heap_start = envGetHeapOverrideAddr();
-		fake_heap_end = (char *)envGetHeapOverrideAddr() + envGetHeapOverrideSize();
-		return;
-	}
 	if (envHasHeapOverride()) {
 		addr = envGetHeapOverrideAddr();
 		size = envGetHeapOverrideSize();
@@ -1577,9 +1923,12 @@ void __libnx_initheap(void)
 			u64 out = (size - HOST_HEAP) & ~0x1fffffUL;
 			void *base;
 
-			if (R_SUCCEEDED(svcSetHeapSize(&base, total - out)))
+			if (R_SUCCEEDED(svcSetHeapSize(&base, total - out))) {
 				size -= out;
+				heap_whole = total;
+			}
 		}
+		svcGetInfo(&threads_free_before, InfoType_FreeThreadCount, CUR_PROCESS_HANDLE, 0);
 #else
 		/* Only when the numbers are what a heap looks like. */
 		if (size >= HEAP_WORTH_SHARING && region && region <= (u64)addr &&
@@ -1664,15 +2013,16 @@ static struct {
 	Handle handle;
 	const char *what;
 } known[MAX_KNOWN];
-static int known_count;
 
 static void know_thread(Handle handle, const char *what)
 {
-	int slot = __atomic_fetch_add(&known_count, 1, __ATOMIC_SEQ_CST);
+	for (int i = 0; i < MAX_KNOWN; i++) {
+		Handle none = 0;
 
-	if (slot < MAX_KNOWN) {
-		known[slot].what = what;
-		known[slot].handle = handle;
+		if (__atomic_compare_exchange_n(&known[i].handle, &none, handle, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+			known[i].what = what;
+			break;
+		}
 	}
 }
 
@@ -1686,14 +2036,14 @@ static int count_threads(void)
 {
 	int count = 0;
 
-	for (int i = 0; i < known_count && i < MAX_KNOWN; i++)
+	for (int i = 0; i < MAX_KNOWN; i++)
 		count += known[i].handle != 0;
 	return count;
 }
 
 static void forget_thread(Handle handle)
 {
-	for (int i = 0; i < known_count && i < MAX_KNOWN; i++)
+	for (int i = 0; i < MAX_KNOWN; i++)
 		if (known[i].handle == handle)
 			known[i].handle = 0;
 }
@@ -1760,19 +2110,49 @@ int __real___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
 
 /* A library's thread (the GL driver's, the video decoder's) runs on any of
  * the cores, as ours do: libnx starts it on the program's first core alone,
- * where all of them then took turns. */
+ * where all of them then took turns. The GL driver gives the screen its
+ * pictures from a thread of its own, which goes before the guest's and the
+ * video decoder's, as wl_thread() does. */
 struct library_thread {
 	void *(*func)(void *);
 	void *arg;
+	int first;
 };
+
+static const char library[] = "library";
+static Handle opening_screen;          /* the thread in screen_open() */
+static u64 library_ns;                 /* processor time of those that ended */
 
 static void *library_thread_start(void *p)
 {
 	struct library_thread t = *(struct library_thread *)p;
+	Handle me = threadGetCurHandle();
+	void *ret;
 
 	free(p);
 	svcSetThreadCoreMask(CUR_THREAD_HANDLE, -3, cores);
-	return t.func(t.arg);
+	if (t.first)
+		svcSetThreadPriority(CUR_THREAD_HANDLE, GUEST_PRIO - 1);
+	know_thread(me, library);
+	ret = t.func(t.arg);
+	forget_thread(me);
+	__atomic_fetch_add(&library_ns, host_thread_cpu_ns(me), __ATOMIC_RELAXED);
+	return ret;
+}
+
+/* What the libraries' threads did since the last time: the video decoder's,
+ * when it is FFmpeg. */
+static void report_libraries(void)
+{
+	static u64 last;
+	u64 sum = __atomic_load_n(&library_ns, __ATOMIC_RELAXED);
+
+	for (int i = 0; i < MAX_KNOWN; i++)
+		if (known[i].handle && known[i].what == library)
+			sum += host_thread_cpu_ns(known[i].handle);
+	if (sum > last + 100000000)
+		host_log("gx: the libraries' threads: %lu ms of a processor\n", (unsigned long)((sum - last) / 1000000));
+	last = sum;
 }
 
 int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(void *), void *arg,
@@ -1787,12 +2167,14 @@ int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
 	 * base the fault reports give): the driver's threads are among them. */
 	extern char _start[];
 
-	host_log("gx: a library starts a thread at %p (gx at %p), %lu KB of stack\n", (void *)func,
+	if (profiling)
+		host_log("gx: a library starts a thread at %p (gx at %p), %lu KB of stack\n", (void *)func,
 		 (void *)_start, (unsigned long)(stack_size >> 10));
 	if (!t)
 		return __real___syscall_thread_create(thread, func, arg, stack_addr, stack_size);
 	t->func = func;
 	t->arg = arg;
+	t->first = threadGetCurHandle() == opening_screen;
 	ret = __real___syscall_thread_create(thread, library_thread_start, t, stack_addr, stack_size);
 	if (ret)
 		free(t);
@@ -1850,6 +2232,187 @@ void __wrap_diagAbortWithResult(Result res)
 	host_log("\ngx: diagAbortWithResult(%#x)\n", res);
 	say_who_ends("diagAbortWithResult()", __builtin_return_address(0));
 	__real_diagAbortWithResult(res);
+}
+
+/* The rest end the program without a word: libounce's locks break it off when
+ * the kernel refuses them. The log's own lock may be the one, or be held by a
+ * thread that will not run again. */
+static void say_last_words(const char *what, void *caller)
+{
+	static int saying;
+
+	if (__atomic_exchange_n(&saying, 1, __ATOMIC_SEQ_CST))
+		return;
+	if (!mutexTryLock(&print_lock))
+		mutexInit(&print_lock);
+	else
+		mutexUnlock(&print_lock);
+	say_who_ends(what, caller);
+}
+
+/*
+ * Horizon cannot end a thread from outside, and the Homebrew Menu, which runs
+ * in this process after us, wants none left (hand_back()). So each ends itself
+ * once `ending` is set, at its next wait for something: these are all the
+ * ways there are to wait in what is linked in. At 2 also after any call to a
+ * service, for a thread that does nothing else (the network's).
+ */
+static volatile int ending;
+static Handle guard_handle;    /* goes on, as the main thread does: guard() */
+
+/* Every thread but the main one, the libraries' and the kernel's too. A handle
+ * may be of one that is gone: its place is for a new one then. */
+#define MAX_THREADS 256
+static struct {
+	Handle handle;
+	u32 *volatile key;     /* what it waits for */
+} threads[MAX_THREADS + 1];    /* the last: for who is not among them */
+static __thread int thread_place;   /* its place there + 1 */
+
+Result __real_svcCreateThread(Handle *out, void *entry, void *arg, void *stack_top, int prio, int cpu);
+Result __wrap_svcCreateThread(Handle *out, void *entry, void *arg, void *stack_top, int prio, int cpu)
+{
+	Result rc = __real_svcCreateThread(out, entry, arg, stack_top, prio, cpu);
+	u64 id;
+
+	if (R_FAILED(rc))
+		return rc;
+	for (int gone = 0; gone < 2; gone++)
+		for (int i = 0; i < MAX_THREADS; i++) {
+			Handle was = threads[i].handle;
+
+			if ((!was || (gone && R_FAILED(svcGetThreadId(&id, was)))) &&
+			    __atomic_compare_exchange_n(&threads[i].handle, &was, *out, false, __ATOMIC_SEQ_CST,
+							__ATOMIC_SEQ_CST))
+				return rc;
+		}
+	return rc;   /* hand_back() finds it by the number of threads */
+}
+
+static void end_if_over(u32 *lock)
+{
+	Handle me;
+
+	if (!ending)
+		return;
+	me = threadGetCurHandle();
+	if (me == envGetMainThreadHandle() || me == guard_handle)
+		return;
+	/* The wait gave it the lock, which another thread may want. */
+	if (lock && (*lock & ~0x40000000U) == me)
+		mutexUnlock(lock);
+	svcExitThread();
+}
+
+static void waits_for(u32 *key)
+{
+	if (!thread_place) {
+		Handle me = threadGetCurHandle();
+
+		while (thread_place < MAX_THREADS && threads[thread_place].handle != me)
+			thread_place++;
+		thread_place++;
+	}
+	threads[thread_place - 1].key = key;
+}
+
+Result __real_svcWaitProcessWideKeyAtomic(u32 *lock, u32 *key, u32 self_tag, u64 timeout);
+Result __wrap_svcWaitProcessWideKeyAtomic(u32 *lock, u32 *key, u32 self_tag, u64 timeout)
+{
+	Result rc;
+
+	waits_for(key);
+	end_if_over(lock);
+	rc = __real_svcWaitProcessWideKeyAtomic(lock, key, self_tag, timeout);
+	waits_for(NULL);
+	end_if_over(lock);
+	return rc;
+}
+
+Result __real_svcWaitSynchronization(s32 *index, const Handle *handles, s32 count, u64 timeout);
+Result __wrap_svcWaitSynchronization(s32 *index, const Handle *handles, s32 count, u64 timeout)
+{
+	Result rc = __real_svcWaitSynchronization(index, handles, count, timeout);
+
+	end_if_over(NULL);
+	return rc;
+}
+
+void __real_svcSleepThread(s64 ns);
+void __wrap_svcSleepThread(s64 ns)
+{
+	/* In pieces: nothing wakes a thread from its sleep. */
+	for (; ns > 100000000; ns -= 100000000) {
+		__real_svcSleepThread(100000000);
+		end_if_over(NULL);
+	}
+	__real_svcSleepThread(ns);
+	end_if_over(NULL);
+}
+
+Result __real_svcSendSyncRequest(Handle session);
+Result __wrap_svcSendSyncRequest(Handle session)
+{
+	Result rc = __real_svcSendSyncRequest(session);
+
+	/* Not in the middle of the log's file, which hand_back() still needs. */
+	if (ending > 1 && !mutexIsLockedByCurrentThread(&log_file_lock))
+		end_if_over(NULL);
+	return rc;
+}
+
+static NX_NORETURN void stop_here(void);
+void __real_svcExitProcess(void) __attribute__((noreturn));
+void __real_svcBreak(u32 reason, uintptr_t address, uintptr_t size);
+void __wrap_svcBreak(u32 reason, uintptr_t address, uintptr_t size)
+{
+	char what[64];
+
+	snprintf(what, sizeof(what), "svcBreak(%#x, %#lx, %lu)", reason, (unsigned long)address, (unsigned long)size);
+	say_last_words(what, __builtin_return_address(0));
+	if (ending)
+		__real_svcExitProcess();   /* on the way out anyway: not as a crash */
+	if (reason & BreakReason_NotificationOnlyFlag)
+		__real_svcBreak(reason, address, size);
+	else
+		stop_here();   /* not as a crash either: the system would report it */
+}
+
+void __wrap_svcExitProcess(void)
+{
+	say_last_words("svcExitProcess()", __builtin_return_address(0));
+	__real_svcExitProcess();
+}
+
+Result __real_svcArbitrateLock(u32 owner, u32 *lock, u32 self_tag);
+Result __wrap_svcArbitrateLock(u32 owner, u32 *lock, u32 self_tag)
+{
+	Result rc = __real_svcArbitrateLock(owner, lock, self_tag);
+
+	end_if_over(lock);
+	if (R_FAILED(rc)) {
+		char what[128];
+
+		snprintf(what, sizeof(what), "the kernel refuses a lock (%#x): %p, held by %#x, wanted by %#x, now %#x;", rc,
+			 (void *)lock, owner, self_tag, *(volatile u32 *)lock);
+		say_last_words(what, __builtin_return_address(0));
+	}
+	return rc;
+}
+
+Result __real_svcArbitrateUnlock(u32 *lock);
+Result __wrap_svcArbitrateUnlock(u32 *lock)
+{
+	Result rc = __real_svcArbitrateUnlock(lock);
+
+	if (R_FAILED(rc)) {
+		char what[96];
+
+		snprintf(what, sizeof(what), "the kernel refuses to pass on a lock (%#x): %p, now %#x;", rc, (void *)lock,
+			 *(volatile u32 *)lock);
+		say_last_words(what, __builtin_return_address(0));
+	}
+	return rc;
 }
 
 void __real_exit(int code) __attribute__((noreturn));
@@ -1951,6 +2514,14 @@ void host_exit(int code)
 	host_log("\ngx: the program exited with code %d. Press + to quit.\n", code);
 	sync_log();
 	finished = 1;
+	/* With a window its last picture stays on the screen, as if it hung:
+	 * out, or the error dialog first. */
+	if (wayland) {
+		if (code)
+			crashed = 1;
+		else
+			__atomic_store_n(&quit_wanted, 1, __ATOMIC_SEQ_CST);
+	}
 	/* Other guest threads are left alone: Horizon cannot stop them, and
 	 * quitting ends the whole process. */
 	for (;;)
@@ -1998,8 +2569,11 @@ uint64_t host_now_ns(void) { return armTicksToNs(armGetSystemTick()); }
 
 uint64_t host_hwcap(int which)
 {
-	/* The Cortex-A57 of the Switch: fp, asimd, aes, pmull, sha1, sha2, crc32. */
-	return which ? 0 : 0xfb;
+#ifdef __SWITCH2__
+	return which ? 0 : GX_HWCAP_A78C;
+#else
+	return which ? 0 : GX_HWCAP_A57;
+#endif
 }
 
 /* ---------- host functions for the guest: EGL and GLES ---------- */
@@ -2165,8 +2739,6 @@ static void *gl_screen(void *dpy, void *config)
  * and the longest, since the watchdog last said. */
 static volatile unsigned gl_gaps50, gl_gaps100;
 static volatile uint64_t gl_gap_max, gl_last_ns;
-
-static int profiling;   /* -p: see profiler() */
 
 static void gl_presented(void *dpy, void *screen)
 {
@@ -2468,15 +3040,19 @@ static void gl_tex_image_2d(GLenum target, GLint level, GLint internal, GLsizei 
 /* ---------- the processor's speed ---------- */
 
 /*
- * The console's processor goes about twice as fast in its boost mode (the
- * system's "fast load"), which throttles the GPU meanwhile: while the browser
- * starts (STARTUP_BOOST_NS at most) and while a page loads (PAGE_BOOST_NS at
- * most a page), which is mostly work for the processor, and not otherwise.
+ * The console's processor goes faster in its boost mode (the system's "fast
+ * load"), which throttles the GPU meanwhile: while the browser starts
+ * (STARTUP_BOOST_NS at most), while a page loads (PAGE_BOOST_NS at most a
+ * page), while a button is held and for a while after it, and while it has a
+ * video of 4K to decode, which is mostly work for the processor, and not
+ * otherwise.
  */
 #define STARTUP_BOOST_NS 40000000000ULL
 #define PAGE_BOOST_NS 20000000000ULL
+#define BUTTON_BOOST_NS 10000000000ULL
+#define VIDEO_BOOST_NS 2000000000ULL
 
-static volatile u64 startup_until, page_until;   /* host_now_ns() */
+static volatile u64 startup_until, page_until, button_until;   /* host_now_ns() */
 
 /* A page loaded ends the start's boost too: the browser has started. */
 void host_busy(int on)
@@ -2492,7 +3068,8 @@ static void boost_tick(void)
 {
 	static int boosted, broken;
 	u64 now = host_now_ns();
-	int want = now < startup_until || now < page_until;
+	int want = now < startup_until || now < page_until || now < button_until ||
+		   now < video_large_at() + VIDEO_BOOST_NS;
 
 	if (broken || want == boosted)
 		return;
@@ -2504,13 +3081,91 @@ static void boost_tick(void)
 		return;
 	}
 	boosted = want;
-	host_log("gx: processor %s\n", want ? "boosted" : "at its usual speed");
+	host_log("gx: processor %s (it took %lu us)\n", want ? "boosted" : "at its usual speed",
+		 (unsigned long)((host_now_ns() - now) / 1000));
 }
 
+/* How fast the processor goes, which the system does not say: additions that
+ * each need the one before take a cycle each. The best of a few, for a thread
+ * may be made to wait. */
+static unsigned processor_mhz(void)
+{
+	u64 best = ~0ULL;
+
+	for (int i = 0; i < 8; i++) {
+		u64 start = armGetSystemTick(), rounds = 2000, sum = 0;
+
+		asm volatile("1:\n.rept 32\nadd %0, %0, #1\n.endr\nsubs %1, %1, #1\nb.ne 1b"
+			     : "+r"(sum), "+r"(rounds) : : "cc");
+		start = armGetSystemTick() - start;
+		if (start < best)
+			best = start;
+	}
+	return 2000 * 32 * 1000 / armTicksToNs(best);
+}
+
+/* The speed, and how busy each core was since the last time, with the
+ * system's own work. A core tells its idle time only to a thread on it, and
+ * the guest's threads would not make room there for one of their priority. */
+static void say_load(void)
+{
+	extern char *fake_heap_start, *fake_heap_end;
+	static u64 idle_before[64], asked[64];
+	char busy[200] = "";
+	s32 preferred;
+	u64 allowed;
+
+	svcGetThreadCoreMask(&preferred, &allowed, CUR_THREAD_HANDLE);
+	svcSetThreadPriority(CUR_THREAD_HANDLE, GUEST_PRIO - 1);
+	for (int i = 0; i < core_count; i++) {
+		int core = core_list[i];
+		u64 idle, now;
+
+		svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1U << core);
+		if (R_FAILED(svcGetInfo(&idle, InfoType_IdleTickCount, INVALID_HANDLE, TickCountInfo_Total)))
+			continue;
+		now = armGetSystemTick();
+		if (asked[core])
+			snprintf(busy + strlen(busy), sizeof(busy) - strlen(busy), " %d%%", 100 - (int)((idle - idle_before[core]) * 100 / (now - asked[core])));
+		idle_before[core] = idle;
+		asked[core] = now;
+	}
+	svcSetThreadCoreMask(CUR_THREAD_HANDLE, preferred, allowed);
+	svcSetThreadPriority(CUR_THREAD_HANDLE, GUEST_PRIO);
+	host_log("gx: processor: %u MHz, cores busy:%s; free: %lu MB for the app, %lu MB for the rest\n", processor_mhz(), busy,
+		 (unsigned long)(pool_free * GX_PAGE >> 20), (unsigned long)((fake_heap_end - fake_heap_start - mallinfo().uordblks) >> 20));
+}
+
+/*
+ * While sound is heard or a video moves, the system is told media is playing:
+ * it then neither dims the screen nor goes to sleep for want of buttons
+ * pressed, as it did in the middle of a video. A quiet scene has no sound to
+ * speak of, a page with music no video. Ten seconds of neither and it may.
+ */
+#define MEDIA_QUIET_NS 10000000000ULL
+static u64 last_heard;
+
+static void media_tick(void)
+{
+	static int said = 1;   /* booster_start() */
+	u64 heard = __atomic_load_n(&last_heard, __ATOMIC_RELAXED), seen = picture_time();
+	u64 last = heard > seen ? heard : seen;
+	int playing = last && host_now_ns() < last + MEDIA_QUIET_NS;
+
+	if (playing != said) {
+		said = playing;
+		appletSetMediaPlaybackState(playing);
+		host_log("gx: %s\n", playing ? "media playing, no sleep" : "no media playing, sleep allowed");
+	}
+}
+
+/* No sleep either until the program has a window and host_tick() decides: the
+ * first start downloads and compiles for minutes without a button pressed. */
 static void booster_start(void)
 {
 	startup_until = host_now_ns() + STARTUP_BOOST_NS;
 	boost_tick();
+	appletSetMediaPlaybackState(true);
 }
 
 /* What runs now and then without a thread of its own: from host_input(),
@@ -2527,6 +3182,7 @@ static void host_tick(void)
 	if (now - last_boost > 200000000ULL) {
 		last_boost = now;
 		boost_tick();
+		media_tick();
 	}
 }
 
@@ -2535,9 +3191,9 @@ static void host_tick(void)
 /*
  * What the guest's libasound (guest/asound.c) plays goes to the console's
  * audio output: 48000 frames a second of two samples of 16 bits, which is
- * also what a browser asks for. The guest's thread leaves the frames in a
- * ring; a thread of ours hands them to the system a chunk at a time, keeping
- * a couple of chunks ahead of what is being played.
+ * also what a browser asks for, or of six (a film's 5.1). The guest's thread
+ * leaves the frames in a ring; a thread of ours hands them to the system a
+ * chunk at a time, keeping a couple of chunks ahead of what is being played.
  */
 #define AUDIO_RING 16384                /* frames: a third of a second, each stream */
 #define AUDIO_CHUNK 1024                /* frames: a page of memory, as the system wants */
@@ -2552,61 +3208,177 @@ static void host_tick(void)
 #define AUDIO_STREAMS 8
 
 static Mutex audio_lock;
+static CondVar audio_more;              /* there is something to play */
 static struct audio_stream {
 	int used;
+	int paused;                     /* what it has waits */
+	int channels;                   /* 2 or 6 */
 	u64 written, taken;             /* frames into the ring, and out of it */
-	s16 ring[AUDIO_RING * 2];
+	s16 ring[AUDIO_RING * SOUND_CHANNELS];
 } audio_streams[AUDIO_STREAMS];
 static volatile int audio_pending;      /* chunks the system has and has not played */
 static int audio_started;
 
-/*
- * While sound is heard (a video, music), the system is told media is
- * playing: it then neither dims the screen nor goes to sleep for want of
- * buttons pressed, as it did in the middle of a video. Ten seconds of
- * silence and it may again.
- */
-#define MEDIA_QUIET_NS 10000000000ULL
-
-static void media_playing(int heard)
+/* How much was played and how loud, for videos said to have no sound. */
+static void say_loudness(u64 frames, int peak)
 {
-	static u64 last_heard;
-	static int said;
-	u64 now = armTicksToNs(armGetSystemTick());
+	static u64 played;
+	static int loudest;
 
-	if (heard)
-		last_heard = now;
-	int playing = last_heard && now - last_heard < MEDIA_QUIET_NS;
+	played += frames;
+	if (peak > loudest)
+		loudest = peak;
+	if (played < 10 * 48000)
+		return;
+	host_log("gx: sound: 10 s played, at most %d%% of full loudness\n", loudest * 100 / 32768);
+	played = loudest = 0;
+}
 
-	if (playing != said) {
-		said = playing;
-		appletSetMediaPlaybackState(playing);
-		host_log("gx: sound: %s\n", playing ? "media playing, no sleep" : "quiet, sleep allowed");
+/* The console's IAudioDevice. Not by auddevInitialize(), which opens audren:u
+ * itself: a program made for the Switch 2 may not. */
+static Result open_audio_device(Service *device)
+{
+	u64 user = appletGetAppletResourceUserId();
+	Service manager;
+	Result rc;
+
+#ifdef __SWITCH2__
+	rc = auduOpenAudioRendererManager(&manager);
+#else
+	rc = smGetService(&manager, "audren:u");
+#endif
+	if (R_FAILED(rc))
+		return rc;
+	/* GetAudioDeviceService */
+	rc = serviceDispatchIn(&manager, 2, user, .out_num_objects = 1, .out_objects = device);
+	serviceClose(&manager);
+	return rc;
+}
+
+static Service audio_device;
+
+/*
+ * How many channels the console plays: six if its sound goes to a surround
+ * system, else two. Asked for again as it plays, as docking changes it.
+ */
+static int console_channels(void)
+{
+	static int channels;
+	static u64 asked;
+	AudioDeviceName name = { 0 };
+	s32 active = 0;
+	int now;
+	Result rc = 0;
+
+	if (channels && host_now_ns() - asked < 1000000000ULL)
+		return channels;
+	asked = host_now_ns();
+	if (!serviceIsActive(&audio_device))
+		rc = open_audio_device(&audio_device);
+	if (R_SUCCEEDED(rc))            /* GetActiveChannelCount */
+		rc = serviceDispatchOut(&audio_device, 5, active);
+	now = R_SUCCEEDED(rc) && active >= SOUND_CHANNELS ? SOUND_CHANNELS : 2;
+	if (now != channels && R_FAILED(rc)) {
+		host_log("gx: sound: the console does not say how many channels it plays (%#x): stereo\n", rc);
+	} else if (now != channels) {
+		/* GetActiveAudioDeviceNameAuto */
+		serviceDispatch(&audio_device, 10, .buffer_attrs = { SfBufferAttr_HipcAutoSelect | SfBufferAttr_Out },
+				.buffers = { { &name, sizeof(name) } });
+		host_log("gx: sound: the console plays %d channels, on %.64s\n", active, name.name);
 	}
+	return channels = now;
+}
+
+/*
+ * The output with so many channels in place of the one there is: libounce
+ * opens the first with two, and has room for one only. Returns how many it
+ * has: two if it cannot have more, 0 if there is no output at all.
+ */
+static int audio_output(int channels)
+{
+	char any[0x100] = "", name[0x100];
+	u32 rate = 0, opened = 0;
+	PcmFormat format = 0;
+	AudioOutState state = 0;
+	Result rc;
+
+	audoutStopAudioOut();
+	audoutExit();
+	audio_pending = 0;
+	rc = audoutInitialize();
+	if (R_SUCCEEDED(rc) && channels != 2) {
+		serviceClose(audoutGetServiceSession_AudioOut());
+		rc = audoutOpenAudioOut(any, name, 48000, channels, &rate, &opened, &format, &state);
+		if (R_FAILED(rc) || opened != (u32)channels) {
+			host_log("gx: sound: no output of %d channels (%#x, %u): stereo\n", channels, rc, opened);
+			audoutExit();
+			rc = audoutInitialize();
+			channels = 2;
+		}
+	}
+	if (R_SUCCEEDED(rc))
+		rc = audoutStartAudioOut();
+	if (R_FAILED(rc)) {
+		host_log("gx: sound: the output does not open again (%#x)\n", rc);
+		audoutExit();
+		return 0;
+	}
+	host_log("gx: sound: playing on %d channels\n", channels);
+	return channels;
+}
+
+/* What the system is done with is ours again. By asking, not by waiting for
+ * its event: that one is of libounce's own output, see audio_output(). */
+static void audio_released(void)
+{
+	AudioOutBuffer *released;
+	u32 count = 0;
+
+	if (audio_pending && R_SUCCEEDED(audoutGetReleasedAudioOutBuffer(&released, &count)))
+		audio_pending -= count;
+}
+
+/* Until no more than so many chunks are left to play, or for a while: an
+ * output that is gone (undocked) plays nothing any more. */
+static void audio_wait(int left)
+{
+	u64 since = host_now_ns();
+
+	for (audio_released(); audio_pending > left && host_now_ns() - since < 200000000ULL; audio_released())
+		svcSleepThread(2000000ULL);
 }
 
 static void audio_feed(void *arg)
 {
 	static AudioOutBuffer buffers[AUDIO_CHUNKS];
-	static s32 mix[AUDIO_CHUNK * 2];
-	AudioOutBuffer *released;
-	u32 count;
-	int next = 0;
+	static s32 mix[AUDIO_CHUNK * SOUND_CHANNELS];
+	int next = 0, open = 2, refused = 0;
 
 	for (int i = 0; i < AUDIO_CHUNKS; i++)
-		buffers[i].buffer = aligned_alloc(0x1000, AUDIO_CHUNK * 4);
+		buffers[i].buffer = aligned_alloc(0x1000, AUDIO_CHUNK * SOUND_CHANNELS * 2);
+	console_channels();             /* for the log, also without a film */
 	for (;;) {
 		u64 have = 0;
 		s16 *out = buffers[next].buffer;
+		int channels = 2, peak = 0;
 
-		count = 0;
-		media_playing(0);
-		if (audio_pending && R_SUCCEEDED(audoutGetReleasedAudioOutBuffer(&released, &count)))
-			audio_pending -= count;
+		audio_released();
 		mutexLock(&audio_lock);
-		for (int s = 0; s < AUDIO_STREAMS; s++)
-			if (audio_streams[s].used && audio_streams[s].written - audio_streams[s].taken > have)
-				have = audio_streams[s].written - audio_streams[s].taken;
+		for (int s = 0; s < AUDIO_STREAMS; s++) {
+			struct audio_stream *st = &audio_streams[s];
+
+			if (!st->used || st->paused || st->written == st->taken)
+				continue;
+			if (st->written - st->taken > have)
+				have = st->written - st->taken;
+			if (st->channels > channels)
+				channels = st->channels;
+		}
+		if (!have && !audio_pending) {
+			condvarWait(&audio_more, &audio_lock);
+			mutexUnlock(&audio_lock);
+			continue;
+		}
 		/* A whole chunk, or what there is when nothing else is left to
 		 * play (the end of a sound). */
 		if (!out || !(have >= AUDIO_CHUNK || (have && !audio_pending))) {
@@ -2614,66 +3386,70 @@ static void audio_feed(void *arg)
 			svcSleepThread(2000000ULL);
 			continue;
 		}
+		if (channels != 2 && (refused || console_channels() < channels))
+			channels = 2;
+		if (channels != open) {
+			mutexUnlock(&audio_lock);
+			audio_wait(0);
+			open = audio_output(channels);
+			if (!open)
+				svcSleepThread(1000000000ULL);
+			else if (open != channels)
+				refused = 1;
+			continue;
+		}
 		if (have > AUDIO_CHUNK)
 			have = AUDIO_CHUNK;
 		/* Every stream's frames added up; one with fewer than the others
 		 * gives what it has (it is late, or ending). */
-		memset(mix, 0, have * 8);
+		memset(mix, 0, have * open * 4);
 		for (int s = 0; s < AUDIO_STREAMS; s++) {
 			struct audio_stream *st = &audio_streams[s];
-			u64 n = st->used ? st->written - st->taken : 0;
+			u64 n = st->used && !st->paused ? st->written - st->taken : 0;
 
 			if (n > have)
 				n = have;
-			for (u64 i = 0; i < n; i++) {
-				const s16 *f = st->ring + (st->taken + i) % AUDIO_RING * 2;
-
-				mix[i * 2] += f[0];
-				mix[i * 2 + 1] += f[1];
-			}
+			for (u64 i = 0; i < n; i++)
+				sound_add(mix + i * open, open, st->ring + (st->taken + i) % AUDIO_RING * st->channels, st->channels);
 			st->taken += n;
 		}
+		/* Already: gx_audio_stream_queued() would take these frames for
+		 * played until the system has them, and a player its clock for
+		 * a fiftieth of a second ahead. */
+		audio_pending++;
 		mutexUnlock(&audio_lock);
-		for (u64 i = 0; i < have * 2; i++)
-			out[i] = mix[i] > 32767 ? 32767 : mix[i] < -32768 ? -32768 : (s16)mix[i];
-		memset(out + have * 2, 0, (AUDIO_CHUNK - have) * 4);
-		{
-			/* Heard: not all but silence (a stream kept open plays zeros). */
-			int heard = 0;
-
-			for (u64 i = 0; i < have * 2 && !heard; i += 16)
-				heard = out[i] > 64 || out[i] < -64;
-			if (heard)
-				media_playing(1);
+		for (u64 i = 0; i < have * open; i++) {
+			out[i] = sound_clip(mix[i]);
+			peak = out[i] > peak ? out[i] : -out[i] > peak ? -out[i] : peak;
 		}
+		memset(out + have * open, 0, (AUDIO_CHUNK - have) * open * 2);
+		/* Heard: not all but silence (a stream kept open plays zeros). */
+		if (peak > 64)
+			__atomic_store_n(&last_heard, host_now_ns(), __ATOMIC_RELAXED);
+		say_loudness(have, peak);
 
 		buffers[next].next = NULL;
-		buffers[next].buffer_size = AUDIO_CHUNK * 4;
-		buffers[next].data_size = AUDIO_CHUNK * 4;
+		buffers[next].buffer_size = AUDIO_CHUNK * open * 2;
+		buffers[next].data_size = AUDIO_CHUNK * open * 2;
 		buffers[next].data_offset = 0;
 		if (R_FAILED(audoutAppendAudioOutBuffer(&buffers[next]))) {
+			audio_pending--;
 			svcSleepThread(10000000ULL);
 			continue;
 		}
-		audio_pending++;
 		next = (next + 1) % AUDIO_CHUNKS;
-		while (audio_pending >= AUDIO_AHEAD) {
-			count = 0;
-			if (R_FAILED(audoutWaitPlayFinish(&released, &count, 100000000ULL)))
-				break;
-			audio_pending -= count;
-		}
+		audio_wait(AUDIO_AHEAD - 1);
 	}
 }
 
 /* A stream, by its number (gx_audio_stream_open()'s), or -1. */
-static long gx_audio_stream_open(long rate, long channels)
+long gx_audio_stream_open(long rate, long channels)
 {
 	static Thread thread;
 	Result rc = 0;
 	long id = -1;
 
-	if (rate != 48000 || channels != 2) {
+	if (rate != 48000 || (channels != 2 && channels != SOUND_CHANNELS)) {
 		host_log("gx: audio: %ld Hz on %ld channels is not what the console plays\n", rate, channels);
 		return -1;
 	}
@@ -2694,6 +3470,8 @@ static long gx_audio_stream_open(long rate, long channels)
 	for (int s = 0; s < AUDIO_STREAMS && audio_started && id < 0; s++)
 		if (!audio_streams[s].used) {
 			audio_streams[s].used = 1;
+			audio_streams[s].paused = 0;
+			audio_streams[s].channels = channels;
 			audio_streams[s].written = audio_streams[s].taken = 0;
 			id = s;
 		}
@@ -2703,12 +3481,13 @@ static long gx_audio_stream_open(long rate, long channels)
 	else if (id < 0)
 		host_log("gx: audio: no stream left (%d playing)\n", AUDIO_STREAMS);
 	else
-		host_log("gx: audio: stream %ld playing\n", id);
+		host_log("gx: audio: stream %ld playing, %ld channels\n", id, channels);
 	return id;
 }
 
-static long gx_audio_stream_write(long id, const s16 *frames, long count)
+long gx_audio_stream_write(long id, const void *frames, long count)
 {
+	const s16 *samples = frames;
 	struct audio_stream *st;
 	u64 room;
 
@@ -2720,13 +3499,14 @@ static long gx_audio_stream_write(long id, const s16 *frames, long count)
 	if ((u64)count > room)
 		count = room;
 	for (long i = 0; i < count; i++)
-		memcpy(st->ring + (st->written + i) % AUDIO_RING * 2, frames + i * 2, 4);
+		memcpy(st->ring + (st->written + i) % AUDIO_RING * st->channels, samples + i * st->channels, st->channels * 2);
 	st->written += count;
+	condvarWakeOne(&audio_more);
 	mutexUnlock(&audio_lock);
 	return count;
 }
 
-static long gx_audio_stream_queued(long id)
+long gx_audio_stream_queued(long id)
 {
 	long queued;
 
@@ -2740,7 +3520,7 @@ static long gx_audio_stream_queued(long id)
 
 /* What is not played yet is not to be: the ring is emptied, the chunks the
  * system has are short enough to let them go. */
-static void gx_audio_stream_drop(long id)
+void gx_audio_stream_drop(long id)
 {
 	if (id < 0 || id >= AUDIO_STREAMS)
 		return;
@@ -2749,7 +3529,17 @@ static void gx_audio_stream_drop(long id)
 	mutexUnlock(&audio_lock);
 }
 
-static void gx_audio_stream_close(long id)
+void gx_audio_stream_pause(long id, long paused)
+{
+	if (id < 0 || id >= AUDIO_STREAMS)
+		return;
+	mutexLock(&audio_lock);
+	audio_streams[id].paused = paused != 0;
+	condvarWakeOne(&audio_more);
+	mutexUnlock(&audio_lock);
+}
+
+void gx_audio_stream_close(long id)
 {
 	if (id < 0 || id >= AUDIO_STREAMS)
 		return;
@@ -2830,6 +3620,10 @@ static void *host_symbol_find(const char *name)
 #endif
 	};
 
+	if (!strcmp(name, "gx_start_say"))
+		return gx_start_say;
+	if (!strcmp(name, "gx_start_ask"))
+		return gx_start_ask;
 	if (!strcmp(name, "gx_audio_stream_open"))
 		return gx_audio_stream_open;
 	if (!strcmp(name, "gx_audio_stream_write"))
@@ -2838,6 +3632,8 @@ static void *host_symbol_find(const char *name)
 		return gx_audio_stream_queued;
 	if (!strcmp(name, "gx_audio_stream_drop"))
 		return gx_audio_stream_drop;
+	if (!strcmp(name, "gx_audio_stream_pause"))
+		return gx_audio_stream_pause;
 	if (!strcmp(name, "gx_audio_stream_close"))
 		return gx_audio_stream_close;
 	if (!strcmp(name, "gx_audio_open"))
@@ -2852,6 +3648,8 @@ static void *host_symbol_find(const char *name)
 		return gx_audio_close;
 	if (!strncmp(name, "gx_video_", 9))
 		return video_symbol(name);
+	if (!strncmp(name, "gx_picture_", 11))
+		return picture_symbol(name);
 	if (strncmp(name, "egl", 3) && strncmp(name, "gl", 2))
 		return NULL;
 	glwin_init(&gl_host);
@@ -2937,7 +3735,7 @@ static int net_add(void)
 	struct lkl_netdev_args args;
 	struct lkl_netdev *nd;
 	static uint8_t mac[6];
-	int id;
+	int id, resolvers;
 
 	{
 		/* More room than libnx asks for by default: the system gives
@@ -2952,7 +3750,7 @@ static int net_add(void)
 		config.tcp_tx_buf_size = 0x4000;
 		config.tcp_rx_buf_size = 0x8000;
 		config.tcp_tx_buf_max_size = 0x100000;
-		config.tcp_rx_buf_max_size = 0x100000;
+		config.tcp_rx_buf_max_size = 0x400000;   /* nat.c's TCP_LARGE fits in */
 		config.sb_efficiency = 8;
 		rc = socketInitialize(&config);
 		if (R_FAILED(rc)) {
@@ -2968,15 +3766,16 @@ static int net_add(void)
 		nifmGetCurrentIpConfigInfo(&addr, &mask, &gateway, &dns, &dns2);
 		nifmExit();
 	}
+	resolvers = !!dns + !!dns2;
 	if (!dns)
 		dns = inet_addr("1.1.1.1");
 	nd = nat_create(dns, dns2, mac);
 	memset(&args, 0, sizeof(args));
 	args.mac = mac;
 	id = nd ? lkl_netdev_add(nd, &args) : -1;
-	host_log("gx: network device %d, resolver %s", id, inet_ntoa((struct in_addr){ dns }));
-	host_log(" and %s\n", dns2 ? inet_ntoa((struct in_addr){ dns2 }) : "no other");
-	log_server_start();
+	host_log("gx: network device %d, %d resolvers from the console\n", id, resolvers);
+	if (profiling)
+		log_server_start();
 	return id;
 }
 
@@ -2995,8 +3794,6 @@ static void net_up(int id)
 }
 
 /* ---------- crash report ---------- */
-
-extern char _start[];   /* the first instruction of the NRO (libnx's crt0) */
 
 alignas(16) u8 __nx_exception_stack[0x8000];
 u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
@@ -3124,7 +3921,7 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
 				if (gx_tp_tab[i].guest_tp != ~0UL && gx_tp_tab[i].thread &&
 				    gx_tp_tab[i].thread->host_id == me)
 					name = gx_tp_tab[i].thread->name;
-			for (int i = 0; i < known_count && i < MAX_KNOWN; i++)
+			for (int i = 0; i < MAX_KNOWN; i++)
 				if (known[i].handle == me && name[0] == 't')
 					name = known[i].what;
 			if (self_thread)
@@ -3154,24 +3951,27 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
 
 /* ---------- the root filesystem ---------- */
 
-/* An ext4 image on the SD card as a disk of the kernel. The root is one, too
- * big to copy into memory and only read; the profile is another, which is the
- * guest's /root and is written: what a browser keeps from one run to the
- * next. */
-struct image {
-	FILE *file;
-	Mutex lock;
-	int written;       /* since it was last committed to the card */
-	/* The root, which is only read, is read with the file system's own
-	 * calls: no stdio buffer to copy through and to seek in, and no lock,
-	 * so that the kernel's requests do not wait on each other. */
-	FsFile direct;
-	int has_direct;
-};
-
-static struct image root_image, profile_image;
+/* Images on the SD card as disks of the kernel. The root is too big to copy into
+ * memory and only read; the profile is the guest's /root and is written: what
+ * the app keeps from one run to the next. They are used with the file system's
+ * own calls: no stdio buffer to copy through, to seek in and to lose with the
+ * program, and no lock, so that the kernel's requests do not wait on each
+ * other. */
+static FsFile root_image, profile_image;
 static struct lkl_disk root_disk = { .handle = &root_image };
 static struct lkl_disk profile_disk = { .handle = &profile_image };
+
+static int image_open(FsFile *image, const char *path, u32 mode)
+{
+	FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+
+	return sd && R_SUCCEEDED(fsFsOpenFile(sd, path + strlen("sdmc:"), mode, image));
+}
+
+/* As large as the profile's image has to be, for Stremio's app, its package
+ * while it is unpacked, and what the app keeps. The one in the download is
+ * smaller, and so are those of older versions, which have a sign-in to keep. */
+#define PROFILE_SIZE (400L << 20)
 static int profile_mounted;
 /* Once the kernel has started: nothing may ask it anything before (the
  * watchdog did, while a first profile was being unpacked, and crashed on the
@@ -3180,122 +3980,67 @@ static volatile int kernel_running;
 
 static int image_capacity(struct lkl_disk disk, unsigned long long *res)
 {
-	struct image *image = disk.handle;
+	s64 size = 0;
+	Result rc = fsFileGetSize(disk.handle, &size);
 
-	mutexLock(&image->lock);
-	fseeko(image->file, 0, SEEK_END);
-	*res = ftello(image->file);
-	mutexUnlock(&image->lock);
-	return 0;
+	*res = size;
+	return R_FAILED(rc) ? -1 : 0;
 }
 
 /* What the card costs: bytes read and the time spent reading them. */
-static uint64_t disk_read_ns, disk_read_bytes;
+static uint64_t disk_read_ns, disk_read_bytes, disk_reads;
 
+/* A read in one, however many pieces of memory it is for: each is a request to
+ * the system and to the card. A write is of one piece (lkl/virtio_blk.c). */
 static int image_request(struct lkl_disk disk, struct lkl_blk_req *req)
 {
-	struct image *image = disk.handle;
-	int status = LKL_DEV_BLK_STATUS_OK;
+	static __thread struct { void *data; size_t size; } whole;
+	uint64_t t0 = host_now_ns(), done = 0;
+	size_t len = 0;
+	char *all, *at;
+	Result rc;
 
-	if (req->type == LKL_DEV_BLK_TYPE_FLUSH || req->type == LKL_DEV_BLK_TYPE_FLUSH_OUT) {
-		/* The kernel wants what it wrote to be safe: on the card, not in
-		 * a buffer of ours. Its journal counts on it. */
-		mutexLock(&image->lock);
-		if (image->written) {
-			if (fflush(image->file) || fsync(fileno(image->file)))
-				status = LKL_DEV_BLK_STATUS_IOERR;
-			image->written = 0;
-		}
-		mutexUnlock(&image->lock);
-		return status;
+	if (req->type == LKL_DEV_BLK_TYPE_WRITE) {
+		rc = fsFileWrite(disk.handle, req->sector * 512, req->buf[0].iov_base, req->buf[0].iov_len, FsWriteOption_None);
+		return R_FAILED(rc) ? LKL_DEV_BLK_STATUS_IOERR : LKL_DEV_BLK_STATUS_OK;
 	}
-	if (req->type != LKL_DEV_BLK_TYPE_READ &&
-	    (req->type != LKL_DEV_BLK_TYPE_WRITE || image != &profile_image))
+	if (req->type != LKL_DEV_BLK_TYPE_READ)
 		return LKL_DEV_BLK_STATUS_UNSUP;
-	if (req->type == LKL_DEV_BLK_TYPE_READ && image->has_direct) {
-		uint64_t at = req->sector * 512, t0 = host_now_ns();
-
-		for (int i = 0; i < req->count && status == LKL_DEV_BLK_STATUS_OK; i++) {
-			u64 done = 0;
-			size_t len = req->buf[i].iov_len;
-
-			if (R_FAILED(fsFileRead(&image->direct, at, req->buf[i].iov_base, len,
-						FsReadOption_None, &done)) || done != len)
-				status = LKL_DEV_BLK_STATUS_IOERR;
-			at += len;
-			__atomic_add_fetch(&disk_read_bytes, done, __ATOMIC_RELAXED);
-		}
-		__atomic_add_fetch(&disk_read_ns, host_now_ns() - t0, __ATOMIC_RELAXED);
-		return status;
+	for (int i = 0; i < req->count; i++)
+		len += req->buf[i].iov_len;
+	if (req->count > 1 && whole.size < len) {
+		free(whole.data);
+		whole.data = memalign(0x1000, len);
+		whole.size = whole.data ? len : 0;
+		if (!whole.data)
+			return LKL_DEV_BLK_STATUS_IOERR;
 	}
-	mutexLock(&image->lock);
-	if (fseeko(image->file, req->sector * 512, SEEK_SET))
-		status = LKL_DEV_BLK_STATUS_IOERR;
-	for (int i = 0; i < req->count && status == LKL_DEV_BLK_STATUS_OK; i++) {
-		size_t len = req->buf[i].iov_len, done;
-
-		if (req->type == LKL_DEV_BLK_TYPE_READ) {
-			uint64_t t0 = host_now_ns();
-
-			done = fread(req->buf[i].iov_base, 1, len, image->file);
-			disk_read_ns += host_now_ns() - t0;
-			disk_read_bytes += done;
-		} else {
-			done = fwrite(req->buf[i].iov_base, 1, len, image->file);
-			image->written = 1;
-		}
-		if (done != len)
-			status = LKL_DEV_BLK_STATUS_IOERR;
-	}
-	mutexUnlock(&image->lock);
-	return status;
+	all = at = req->count > 1 ? whole.data : req->buf[0].iov_base;
+	rc = fsFileRead(disk.handle, req->sector * 512, all, len, FsReadOption_None, &done);
+	for (int i = 0; i < req->count && req->count > 1; at += req->buf[i++].iov_len)
+		memcpy(req->buf[i].iov_base, at, req->buf[i].iov_len);
+	__atomic_add_fetch(&disk_read_bytes, done, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&disk_reads, 1, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&disk_read_ns, host_now_ns() - t0, __ATOMIC_RELAXED);
+	return R_FAILED(rc) || done != len ? LKL_DEV_BLK_STATUS_IOERR : LKL_DEV_BLK_STATUS_OK;
 }
 
-/* The guest's home: /root is the profile's image, and in it the downloads are
- * a folder of the card (hostfs_nx.c), seen and copied from it as they are. */
-#define SD_DIR "/switch/chromium-nx"
-static char old_profile_path[512];
-
-/* The profile, the first time: an empty filesystem cannot be made here, so
- * one is in the program, packed (it packs to nothing: build-nx.sh), and is
- * unpacked next to it. */
-extern const unsigned char gx_profile_gz[];
-extern const unsigned int gx_profile_gz_len;
-
-static void unpack_profile(const char *path)
+/* The kernel notes in the image that it found errors in it (EXT4_ERROR_FS). */
+static int profile_damaged(void)
 {
-	static u8 buffer[1 << 20];
-	z_stream z = { 0 };
-	FILE *out;
-	int rc = Z_OK, ok = 1;
-	long total = 0;
+	uint8_t magic_state[4];   /* s_magic and s_state of the superblock */
+	u64 done = 0;
 
-	if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK)
-		return;
-	out = fopen(path, "wb");
-	host_log("gx: making %s, where the browser keeps what is to last (once, a moment)\n", path);
-	z.next_in = (Bytef *)gx_profile_gz;
-	z.avail_in = gx_profile_gz_len;
-	while (out && rc == Z_OK) {
-		z.next_out = buffer;
-		z.avail_out = sizeof(buffer);
-		rc = inflate(&z, Z_NO_FLUSH);
-		if (rc != Z_OK && rc != Z_STREAM_END)
-			break;
-		if (fwrite(buffer, 1, sizeof(buffer) - z.avail_out, out) != sizeof(buffer) - z.avail_out) {
-			ok = 0;
-			break;
-		}
-		total += sizeof(buffer) - z.avail_out;
-	}
-	inflateEnd(&z);
-	if (out && fclose(out))
-		ok = 0;
-	if (!out || !ok || rc != Z_STREAM_END || !total) {
-		host_log("gx: could not make it (is the card full?)\n");
-		remove(path);
-	}
+	return serviceIsActive(&profile_image.s) &&
+	       R_SUCCEEDED(fsFileRead(&profile_image, 1024 + 0x38, magic_state, 4, FsReadOption_None, &done)) &&
+	       done == 4 && magic_state[0] == 0x53 && magic_state[1] == 0xef && (magic_state[2] & 2);
 }
+
+/* The guest's home: /root is the profile's image, and in it a browser's
+ * downloads are a folder of the card (hostfs_nx.c), seen and copied from it as
+ * they are. */
+#define SD_DIR "/switch/nx2-stremio"
+static char old_profile_path[512];
 
 static void mount_home(int disk)
 {
@@ -3313,33 +4058,41 @@ static void mount_home(int disk)
 		args[3] = dev;
 		if (!err)
 			err = lkl_syscall(__lkl__NR_mknodat, args);
+		/* A new file's contents go out with the journal's next commit (5 s),
+		 * not up to half a minute later: closing the app ends this kernel
+		 * too, and left such files empty, the sign-in among them. */
 		if (!err)
-			err = lkl_sys_mount((char *)profile_node, "/gx-root/root", "ext4", 0, NULL);
+			err = lkl_sys_mount((char *)profile_node, "/gx-root/root", "ext4", 0, "nodelalloc");
 		if (err)
 			host_log("gx: cannot mount %s (%d): nothing will be kept\n", old_profile_path, err);
 		else
 			host_log("gx: what is to last is kept in %s\n", old_profile_path);
+		if (!err)
+			gx_fill_disk("/gx-root/root", &profile_disk);
 	}
 	profile_mounted = !err;
 	if (err && lkl_sys_mount("tmpfs", "/gx-root/root", "tmpfs", 0, "size=32m,mode=0755"))
 		host_log("gx: no /root in memory either\n");
 
 	/* The downloads: a folder of the card (hostfs_nx.c), over the image. */
-	hostfs_nx_mkdirs(SD_DIR "/Downloads");
-	lkl_sys_mkdir("/gx-root/root/Downloads", 0755);
-	err = lkl_sys_mount("none", "/gx-root/root/Downloads", "hostfs", 0,
-			    (void *)(SD_DIR "/Downloads" + 1));
-	if (err)
-		host_log("gx: cannot mount the downloads folder (%d)\n", err);
-	else
-		host_log("gx: downloads go to sdmc:" SD_DIR "/Downloads\n");
+	if (browser) {
+		hostfs_nx_mkdirs(SD_DIR "/Downloads");
+		lkl_sys_mkdir("/gx-root/root/Downloads", 0755);
+		err = lkl_sys_mount("none", "/gx-root/root/Downloads", "hostfs", 0,
+				    (void *)(SD_DIR "/Downloads" + 1));
+		if (err)
+			host_log("gx: cannot mount the downloads folder (%d)\n", err);
+		else
+			host_log("gx: downloads go to sdmc:" SD_DIR "/Downloads\n");
+	}
 
 	/* The whole card, read only: where the files a page asks for are taken
-	 * from (the file picker, overlay.c). Nothing is read of it until then. */
+	 * from (the file picker, overlay.c), and Stremio's package if it was
+	 * put there (stremio-start). Nothing is read of it until then. */
 	lkl_sys_mkdir("/gx-root/root/SD", 0755);
 	err = lkl_sys_mount("none", "/gx-root/root/SD", "hostfs", 1 /* MS_RDONLY */, (void *)"");
 	if (err)
-		host_log("gx: cannot show the SD card to pages (%d)\n", err);
+		host_log("gx: cannot show the SD card to the program (%d)\n", err);
 }
 
 /*
@@ -3451,6 +4204,7 @@ static void populate_root(void)
 	lkl_sys_mkdir("/dev/shm", 01777);
 	for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
 		lkl_sys_mknod(nodes[i].path, LKL_S_IFCHR | 0666, 1 << 8 | nodes[i].minor);
+	gx_seed_random();
 }
 
 /* ---------- files out of the guest ---------- */
@@ -3464,31 +4218,451 @@ static void populate_root(void)
  */
 static EGLDisplay screen_display;
 static EGLSurface screen_surface;
-static GLint screen_blue_first;
+static GLint screen_blue_first, screen_see_through, screen_enlarged;
+static GLuint screen_program;
+static GLuint screen_textures[3];   /* the window, and the video's Y and UV */
+static EGLint window_width = 1280, window_height = 720;
 static int screen_ready;
+
+static GLuint screen_link(const char *head, const char *vertex_source, const char *fragment_source)
+{
+	const char *sources[2][2] = { { head, vertex_source }, { head, fragment_source } };
+	GLuint program = glCreateProgram();
+	GLint linked = 0;
+
+	for (int i = 0; i < 2; i++) {
+		GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+
+		glShaderSource(shader, 2, sources[i], NULL);
+		glCompileShader(shader);
+		glAttachShader(program, shader);
+	}
+	glBindAttribLocation(program, 0, "p");
+	glLinkProgram(program);
+	glGetProgramiv(program, GL_LINK_STATUS, &linked);
+	if (!linked) {
+		char why[256] = "";
+
+		glGetProgramInfoLog(program, sizeof(why), NULL, why);
+		host_log("gx: a program for the screen does not link: %s\n", why);
+	}
+	return program;
+}
+
+/* A texture at t. Enlarged (z is its size then, else 0) it follows a curve
+ * through four of its dots each way (Catmull-Rom) and not a straight
+ * line through two, which makes text and films soft on a TV of 4K. The
+ * two in the middle are had with one look: nine looks, not sixteen. */
+#define ENLARGE \
+	"vec4 row(sampler2D s, vec3 x, float y, vec3 w) {\n" \
+	"	return texture2D(s, vec2(x.x, y)) * w.x + texture2D(s, vec2(x.y, y)) * w.y + texture2D(s, vec2(x.z, y)) * w.z;\n" \
+	"}\n" \
+	"vec4 look(sampler2D s, vec2 t, vec2 z) {\n" \
+	"	if (z.x == 0.0)\n" \
+	"		return texture2D(s, t);\n" \
+	"	vec2 f = fract(t * z - 0.5), a = t * z - f;\n" \
+	"	vec2 w0 = f * (f * (1.0 - 0.5 * f) - 0.5), w3 = f * f * (0.5 * f - 0.5), w = 1.0 - w0 - w3;\n" \
+	"	vec2 t0 = (a - 1.0) / z, t1 = (a + f * (0.5 + f * (2.0 - 1.5 * f)) / w) / z, t3 = (a + 2.0) / z;\n" \
+	"	vec3 x = vec3(t0.x, t1.x, t3.x), wx = vec3(w0.x, w.x, w3.x);\n" \
+	"	return clamp(row(s, x, t0.y, wx) * w0.y + row(s, x, t1.y, wx) * w.y + row(s, x, t3.y, wx) * w3.y, 0.0, 1.0);\n" \
+	"}\n"
+/* The video, at a place given by its left, bottom, right and top edge, turned
+ * back by w to where its picture is. With HDR the whole screen, and t is
+ * outside of 0 to 1 where the video is not. */
+static const char video_vertex_source[] =
+	"attribute vec2 p; uniform vec4 r; uniform mat2 w; varying highp vec2 t;\n"
+	"#ifdef HDR\n"
+	"varying highp vec2 ts;\n"
+	"void main() {\n"
+	"	vec2 v = (2.0 * p - r.xy - r.zw) / (r.zw - r.xy);\n"
+	"	t = w * vec2(v.x, -v.y) * 0.5 + 0.5;\n"
+	"	ts = vec2(p.x, -p.y) * 0.5 + 0.5;\n"
+	"	gl_Position = vec4(p, 0.0, 1.0);\n"
+	"}\n"
+	"#else\n"
+	"void main() { t = w * vec2(p.x, -p.y) * 0.5 + 0.5; gl_Position = vec4(mix(r.xy, r.zw, p * 0.5 + 0.5), 0.0, 1.0); }\n"
+	"#endif\n";
+/* k says how the colours are coded: 0 as the screen shows them, 1 as PQ
+ * (HDR10), 2 as HLG, 3 with a TV's gamma. All but 0 are made light first,
+ * of which 1 is the white of an ordinary picture (203 nits, ITU-R
+ * BT.2408), brought into the screen's colours with g, and what is
+ * brighter than the screen can be (peak) is pressed together: it stays as it
+ * is up to 0.6 of that, and 1000 nits (h, of 0.6 to 1) become the peak, if
+ * they are more than that.
+ * With DOVI, for Dolby Vision's profile 5, struct dovi says how Y, U and V are
+ * bent before m; its numbers count the ends of 10 bits, a picture's those of 8.
+ * With HDR the whole screen is made at once, the window s over the video: what
+ * it writes is not colours but the bits of RGB10A2, which the GPU cannot blend.
+ * They are blended as on a screen without HDR, with a gamma of 2.2, and then
+ * coded as PQ, where 1 becomes the screen's white. */
+static const char video_fragment_source[] =
+	"precision highp float; uniform sampler2D y, c; uniform mat3 m, g; uniform vec3 o; uniform float k, peak; uniform vec2 z; varying vec2 t;\n"
+	ENLARGE
+	"vec3 light(vec3 e) {\n"
+	"	if (k == 1.0) {\n"
+	"		vec3 p = pow(e, vec3(1.0 / 78.84375));\n"
+	"		return 10000.0 / 203.0 * pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125));\n"
+	"	}\n"
+	"	if (k == 2.0) {\n"
+	"		vec3 l = mix(e * e / 3.0, (exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0, step(0.5, e));\n"
+	"		return 1000.0 / 203.0 * pow(dot(l, vec3(0.2627, 0.678, 0.0593)), 0.2) * l;\n"
+	"	}\n"
+	"	return pow(e, vec3(2.2));\n"
+	"}\n"
+	"#ifdef DOVI\n"
+	"uniform vec4 bends[24], mixes[18]; uniform vec3 mixed;\n"
+	"#define MIX(i) (mixes[i].x + dot(mixes[i].yzw, v) + dot(mixes[i + 1], w) + dot(mixes[i + 2].yzw, v * v) + dot(mixes[i + 3], w * w)"
+	" + dot(mixes[i + 4].yzw, v * v * v) + dot(mixes[i + 5], w * w * w))\n"
+	"vec3 bend(vec3 v) {\n"
+	"	v = min(v * (1020.0 / 1023.0), 1.0);\n"
+	"	vec4 w = vec4(v.xxy * v.yzz, v.x * v.y * v.z), y = bends[0], u = bends[8], c = bends[16];\n"
+	"	for (int i = 1; i < 8; i++) {\n"
+	"		if (v.x >= bends[i].x) y = bends[i];\n"
+	"		if (v.y >= bends[8 + i].x) u = bends[8 + i];\n"
+	"		if (v.z >= bends[16 + i].x) c = bends[16 + i];\n"
+	"	}\n"
+	"	vec3 bent = vec3(y.y, u.y, c.y) + v * (vec3(y.z, u.z, c.z) + v * vec3(y.w, u.w, c.w));\n"
+	"	return clamp(mix(bent, vec3(MIX(0), MIX(6), MIX(12)), mixed), 0.0, 1.0);\n"
+	"}\n"
+	"#else\n"
+	"#define bend(v) v\n"
+	"#endif\n"
+	"vec3 film() {\n"
+	"	vec3 e = m * (bend(vec3(look(y, t, z).r, texture2D(c, t).ra)) - o);\n"
+	"	if (k == 0.0)\n"
+	"		return e;\n"
+	"	vec3 l = max(g * light(clamp(e, 0.0, 1.0)), 0.0);\n"
+	"	float x = max(max(l.r, l.g), l.b) / peak, s = (x - 0.6) / 0.4, h = max((1000.0 / 203.0 / peak - 0.6) / 0.4, 1.0);\n"
+	"	if (k != 3.0 && s > 0.0)\n"
+	"		l *= (0.6 + 0.4 * s * (1.0 + s / (h * h)) / (1.0 + s)) / x;\n"
+	"	return pow(min(l, peak), vec3(1.0 / 2.2));\n"
+	"}\n"
+	"#ifdef HDR\n"
+	"uniform sampler2D s; uniform vec2 zs; uniform float white; varying vec2 ts;\n"
+	"const mat3 to_bt2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);\n"
+	"void main() {\n"
+	"	vec4 over = look(s, ts, zs).bgra;\n"
+	"	vec2 away = abs(t - 0.5);\n"
+	"	vec3 e = max(away.x, away.y) > 0.5 ? vec3(0.0) : max(film(), 0.0);\n"
+	"	if (over.a > 0.0)\n"
+	"		e = mix(e, pow(to_bt2020 * pow(min(over.rgb / over.a, 1.0), vec3(2.2)), vec3(1.0 / 2.2)), over.a);\n"
+	"	vec3 p = pow(pow(e, vec3(2.2)) * white / 10000.0, vec3(0.1593017578125));\n"
+	"	vec3 n = floor(1023.0 * pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375)) + 0.5);\n"
+	"	gl_FragColor = vec4(mod(n.r, 256.0), floor(n.r / 256.0) + 4.0 * mod(n.g, 64.0),\n"
+	"			    floor(n.g / 64.0) + 16.0 * mod(n.b, 16.0), floor(n.b / 16.0) + 192.0) / 255.0;\n"
+	"}\n"
+	"#else\n"
+	"void main() { gl_FragColor = vec4(film(), 1.0); }\n"
+	"#endif\n";
+
+static struct video_shader {
+	GLuint program;
+	GLint place, turn, matrix, offset, kind, gamut, peak, enlarged, bends, mixes, mixed;
+	GLint window_enlarged, white;
+} video_shaders[2][2];   /* for Dolby Vision, for a screen with HDR: made when there is some */
+
+static const struct video_shader *video_shader(int dovi, int hdr)
+{
+	struct video_shader *s = &video_shaders[dovi][hdr];
+	char head[32];
+	GLuint p = s->program;
+
+	if (p)
+		return s;
+	snprintf(head, sizeof(head), "%s%s", dovi ? "#define DOVI\n" : "", hdr ? "#define HDR\n" : "");
+	s->program = p = screen_link(head, video_vertex_source, video_fragment_source);
+	s->place = glGetUniformLocation(p, "r");
+	s->turn = glGetUniformLocation(p, "w");
+	s->matrix = glGetUniformLocation(p, "m");
+	s->offset = glGetUniformLocation(p, "o");
+	s->kind = glGetUniformLocation(p, "k");
+	s->gamut = glGetUniformLocation(p, "g");
+	s->peak = glGetUniformLocation(p, "peak");
+	s->enlarged = glGetUniformLocation(p, "z");
+	s->bends = glGetUniformLocation(p, "bends");
+	s->mixes = glGetUniformLocation(p, "mixes");
+	s->mixed = glGetUniformLocation(p, "mixed");
+	s->window_enlarged = glGetUniformLocation(p, "zs");
+	s->white = glGetUniformLocation(p, "white");
+	glUseProgram(p);
+	glUniform1i(glGetUniformLocation(p, "y"), 0);
+	glUniform1i(glGetUniformLocation(p, "c"), 1);
+	glUniform1i(glGetUniformLocation(p, "s"), 2);
+	return s;
+}
+
+#ifdef __SWITCH2__
+/*
+ * The window has the screen's size, also when that changes (the dock). By
+ * itself it has 1280 x 720, which the console stretches. Nothing of ours has
+ * drawn pictures as large as a TV of 4K before: should they end the program or
+ * be refused, a TV gets 1920 x 1080.
+ */
+#define LARGE_SCREEN "large-screen"
+#define LARGE_PICTURES 30              /* when so many were shown, all is well */
+
+static enum { NO_LARGE_YET, LARGE_ON_TRIAL, LARGE_IS_FINE, NO_LARGE } large_screen;
+static Result present_refused;         /* __wrap_vi2PresentLayer() */
+
+static void size_window(void)
+{
+	NWindow *window = nwindowGetDefault();
+	Result rc;
+
+	if (large_screen != NO_LARGE) {
+		rc = nwindowSetModeDimensions(window, 1920, 1080, 0, 0);   /* 0: as the TV is given */
+		if (R_SUCCEEDED(rc))
+			return;
+		host_log("gx: screen: the size of a TV's is not known (%#x)\n", rc);
+		large_screen = NO_LARGE;
+	}
+	rc = nwindowSetDimensions(window, 1920, 1080);
+	if (R_FAILED(rc))
+		host_log("gx: screen: the window stays small (%#x)\n", rc);
+}
+
+static u32 shown_width, shown_height;  /* of the window, at the last picture */
+
+static int window_is_new(void)
+{
+	u32 width = 0, height = 0;
+
+	/* The trial needs its pictures even while the app draws none: closed
+	 * before its end, the program would leave a TV at 1080p from then on. */
+	if (large_screen == LARGE_ON_TRIAL)
+		return 1;
+	nwindowGetDimensions(nwindowGetDefault(), &width, &height);
+	return width != shown_width || height != shown_height;
+}
+
+/* Whether the window has another size from here. */
+static int window_changed(void)
+{
+	static int large_pictures;
+	Result refused = __atomic_load_n(&present_refused, __ATOMIC_RELAXED);
+	u32 width = 0, height = 0;
+
+	if (large_screen == LARGE_ON_TRIAL && R_FAILED(refused)) {
+		host_log("gx: screen: pictures of %ux%u are refused (%#x)\n", shown_width, shown_height, refused);
+		large_screen = NO_LARGE;   /* the trial's file stays, for the next start */
+		size_window();
+	}
+	nwindowGetDimensions(nwindowGetDefault(), &width, &height);
+	if (large_screen == LARGE_ON_TRIAL && (width <= 1920 || ++large_pictures == LARGE_PICTURES)) {
+		host_trial_end(LARGE_SCREEN);
+		large_screen = width > 1920 ? LARGE_IS_FINE : NO_LARGE_YET;
+	}
+	if (width == shown_width && height == shown_height)
+		return 0;
+	host_log("gx: screen: it has %ux%u\n", width, height);
+	if (width > 1920 && large_screen == NO_LARGE_YET) {
+		host_trial_begin(LARGE_SCREEN);
+		large_screen = LARGE_ON_TRIAL;
+		large_pictures = 0;
+		__atomic_store_n(&present_refused, 0, __ATOMIC_RELAXED);
+	}
+	shown_width = width;
+	shown_height = height;
+	return 1;
+}
+
+/*
+ * Before each picture, once fill_window() knows how large it is: whether it
+ * can be shown. The library takes a new size of the window only some pictures
+ * later (it notices in a thread of its own), and what is drawn into the first
+ * one of the new size is still as large as before: a corner of it all, or all
+ * of it in a corner.
+ */
+static int picture_fits(void)
+{
+	static int patience;
+
+	if (window_changed())
+		patience = 30;
+	if (!patience || (window_width == (EGLint)shown_width && window_height == (EGLint)shown_height))
+		return 1;
+	if (!--patience)
+		host_log("gx: screen: pictures stay at %dx%d\n", window_width, window_height);
+	return 0;
+}
+#else
+static int window_is_new(void) { return 0; }
+static int picture_fits(void) { return 1; }
+#endif
+
+/*
+ * HDR (HDR10's PQ in BT.2020) while a film has it and the screen too. The
+ * graphics library only makes RGBA8 images for the window. RGB10A2 has four
+ * bytes as well, so the images are made as those (__wrap_gsvCreateImage()) and
+ * the shader writes its bits. That takes new images, and nothing of ours has
+ * done it before: should it end the program, the next start does without.
+ */
+static int screen_hdr;                 /* the window's images are for HDR */
+static float hdr_peak, hdr_white;      /* the screen's, in nits; no HDR if hdr_peak is 0 */
+
+#ifdef __SWITCH2__
+#define HDR_SCREEN "hdr-screen"
+#define HDR_PICTURES 30                /* when so many were shown, all is well */
+
+static enum { NO_HDR_YET, HDR_ON_TRIAL, HDR_IS_FINE, NO_HDR } hdr_state;
+static int hdr_wanted;                 /* of the images made from now on */
+
+Result __real_gsvCreateImage(const GsvImageLayout *layout, u32 memory, u32 *image);
+Result __wrap_gsvCreateImage(const GsvImageLayout *layout, u32 memory, u32 *image)
+{
+	enum { RGB10A2_PQ = 4 };
+	int hdr = __atomic_load_n(&hdr_wanted, __ATOMIC_RELAXED);
+	GsvImageLayout mine = *layout;
+	Result rc = 0;
+
+	if (hdr) {
+		mine.pixel_format = RGB10A2_PQ;
+		rc = __real_gsvCreateImage(&mine, memory, image);
+		if (R_FAILED(rc))
+			host_log("gx: screen: no image for HDR (%#x)\n", rc);
+	}
+	/* Without an image the library would give up the window for good. */
+	if (!hdr || R_FAILED(rc)) {
+		hdr = 0;
+		rc = __real_gsvCreateImage(layout, memory, image);
+	}
+	__atomic_store_n(&screen_hdr, hdr, __ATOMIC_RELAXED);
+	return rc;
+}
+
+/* Which light the screen gives: that can change at any time (the dock). libounce
+ * has no calls for these two commands of the display service. */
+static void ask_light(void)
+{
+	enum { HDR_STATUS = 104, HDR_PAPER_WHITE = 105, IS_HDR = 2 };
+	struct { u64 format; u16 peak, unknown[3]; } status = { 0 };
+	static u64 asked;
+	u16 white = 0;
+	Vi2Display *display;
+	float peak = 0;
+
+	if (asked && host_now_ns() - asked < 1000000000ULL)
+		return;
+	asked = host_now_ns();
+	if (R_SUCCEEDED(nwindowGetVi2Display(nwindowGetDefault(), &display)) &&
+	    R_SUCCEEDED(tipcDispatchInOut(vi2GetServiceSession(), HDR_STATUS, display->name, status)) &&
+	    R_SUCCEEDED(tipcDispatchInOut(vi2GetServiceSession(), HDR_PAPER_WHITE, display->name, white)) &&
+	    status.format == IS_HDR && white && status.peak > white)
+		peak = status.peak;
+	if (peak != hdr_peak || (peak && white != hdr_white))
+		host_log("gx: screen: HDR %s (format %lu), %u nits at most, white %u\n", peak ? "yes" : "no", status.format, status.peak, white);
+	hdr_peak = peak;
+	hdr_white = white;
+}
+
+/* The library makes new images when the swap interval changes, and the old ones
+ * stay on the screen until the first of them is shown. A new EGL surface would
+ * get the old ones: they stay with the window while its context holds any. */
+static void new_images(int hdr)
+{
+	__atomic_store_n(&hdr_wanted, hdr, __ATOMIC_RELAXED);
+	glFinish();   /* images that the GPU still uses would never be freed */
+	eglSwapInterval(screen_display, 0);
+	eglSwapInterval(screen_display, 1);
+}
+
+/* Before each picture that is shown: the images that it needs. */
+static void choose_light(const struct picture *video)
+{
+	static int pictures;
+	int film = video && (video->has_dovi || video->colours.transfer == GX_PQ || video->colours.transfer == GX_HLG);
+	Result refused = __atomic_load_n(&present_refused, __ATOMIC_RELAXED);
+	int hdr;
+
+	if (!screen_hdr && (hdr_state == NO_HDR || !film))
+		return;
+	ask_light();
+	if (screen_hdr && R_FAILED(refused)) {
+		host_log("gx: screen: pictures with HDR are refused (%#x)\n", refused);
+		hdr_state = NO_HDR;   /* the trial's file stays, for the next start */
+	} else if (hdr_state == HDR_ON_TRIAL && ++pictures == HDR_PICTURES) {
+		host_trial_end(HDR_SCREEN);
+		hdr_state = HDR_IS_FINE;
+	}
+	hdr = hdr_state != NO_HDR && hdr_peak && film;
+	if (hdr == screen_hdr)
+		return;
+	if (hdr && hdr_state == NO_HDR_YET) {
+		if (!host_trial_begin(HDR_SCREEN)) {
+			hdr_state = NO_HDR;
+			return;
+		}
+		hdr_state = HDR_ON_TRIAL;
+		pictures = 0;
+	}
+	if (hdr)
+		__atomic_store_n(&present_refused, 0, __ATOMIC_RELAXED);
+	if (!hdr && hdr_state == HDR_ON_TRIAL) {   /* a film that ended at once */
+		host_trial_end(HDR_SCREEN);
+		hdr_state = NO_HDR_YET;
+	}
+	new_images(hdr);
+	if (hdr && !screen_hdr) {
+		hdr_state = NO_HDR;
+		new_images(0);
+	}
+	host_log("gx: screen: %s HDR\n", screen_hdr ? "with" : "without");
+}
+#else
+static void choose_light(const struct picture *video) { (void)video; }
+#endif
+
+/* The first picture after the start screen comes out of the dark that this
+ * one went into, while the GPU was opened. */
+#define APPEARS_NS 250000000ULL
+static int appears;
+static u64 dark_since;
+
+int host_screen_changed(void)
+{
+	return screen_ready && (appears || window_is_new());
+}
+
+/* How much of its light a picture gets now. */
+static float light_now(void)
+{
+	static u64 since;
+	u64 now = host_now_ns();
+
+	if (!appears)
+		return 1;
+	if (!since) {
+		since = now;
+		host_log("gx: screen: dark for %lu ms after the start screen\n", (unsigned long)((now - dark_since) / 1000000));
+	}
+	appears = now - since < APPEARS_NS;
+	return appears ? (float)(now - since) / APPEARS_NS : 1;
+}
 
 static int screen_open(void)
 {
 	static const char vertex_source[] =
-		"attribute vec2 p; varying vec2 t;\n"
+		"attribute vec2 p; varying highp vec2 t;\n"
 		"void main() { t = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); gl_Position = vec4(p, 0.0, 1.0); }\n";
-	/* b is 1 for pixels that come blue first (a Wayland client's). */
+	/* b is 1 for pixels that come blue first (a Wayland client's), o if what
+	 * is behind them is to be seen. */
 	static const char fragment_source[] =
-		"precision mediump float; uniform sampler2D s; uniform float b; varying vec2 t;\n"
-		"void main() { vec4 c = texture2D(s, t); gl_FragColor = vec4(mix(c.rgb, c.bgr, b), 1.0); }\n";
+		"precision highp float; uniform sampler2D s; uniform float b, o; uniform vec2 z; varying vec2 t;\n"
+		ENLARGE
+		"void main() { vec4 c = look(s, t, z); gl_FragColor = vec4(mix(c.rgb, c.bgr, b), mix(1.0, c.a, o)); }\n";
 	static const GLfloat corners[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
 	static const EGLint config_attribs[] = {
 		EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
 		EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE,
 	};
 	static const EGLint context_attribs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-	const char *sources[2] = { vertex_source, fragment_source };
 	EGLContext context;
 	EGLConfig config;
 	EGLint count = 0;
-	GLuint program, texture;
 
+	appears = console_on == SCREEN_START;
 	console_off();
+	dark_since = host_now_ns();
 
 	screen_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
 	if (!eglInitialize(screen_display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API) ||
@@ -3496,6 +4670,12 @@ static int screen_open(void)
 		host_log("gx: no EGL for the screen (%#x)\n", eglGetError());
 		return -1;
 	}
+#ifdef __SWITCH2__
+	if (trial_failed(LARGE_SCREEN))
+		large_screen = NO_LARGE;
+	size_window();
+	window_changed();
+#endif
 	screen_surface = eglCreateWindowSurface(screen_display, config, nwindowGetDefault(), NULL);
 	context = eglCreateContext(screen_display, config, EGL_NO_CONTEXT, context_attribs);
 	if (screen_surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT ||
@@ -3504,54 +4684,209 @@ static int screen_open(void)
 		return -1;
 	}
 
-	program = glCreateProgram();
-	for (int i = 0; i < 2; i++) {
-		GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-
-		glShaderSource(shader, 1, &sources[i], NULL);
-		glCompileShader(shader);
-		glAttachShader(program, shader);
+	video_shader(0, 0);
+	screen_program = screen_link("", vertex_source, fragment_source);
+	glUseProgram(screen_program);
+	screen_blue_first = glGetUniformLocation(screen_program, "b");
+	screen_see_through = glGetUniformLocation(screen_program, "o");
+	screen_enlarged = glGetUniformLocation(screen_program, "z");
+	glGenTextures(3, screen_textures);
+	for (int i = 0; i < 3; i++) {
+		glBindTexture(GL_TEXTURE_2D, screen_textures[i]);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	}
-	glBindAttribLocation(program, 0, "p");
-	glLinkProgram(program);
-	glUseProgram(program);
-	screen_blue_first = glGetUniformLocation(program, "b");
-	glGenTextures(1, &texture);
-	glBindTexture(GL_TEXTURE_2D, texture);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, corners);
 	glEnableVertexAttribArray(0);
-	{
-		/* All of the window, whatever its size: 1280 x 720 on the
-		 * Switch, 1920 x 1080 on the Switch 2. */
-		EGLint w = 1280, h = 720;
-
-		eglQuerySurface(screen_display, screen_surface, EGL_WIDTH, &w);
-		eglQuerySurface(screen_display, screen_surface, EGL_HEIGHT, &h);
-		glViewport(0, 0, w > 0 ? w : 1280, h > 0 ? h : 720);
-	}
 	return 0;
 }
 
-/* Shows pixels of four bytes, red first or blue first; twice when the picture
- * is to stay (there are two buffers, and the screen shows either). */
-static void screen_show(const u8 *pixels, int width, int height, int blue_first, int passes)
+/* All of the window, whatever its size: the library has the new one with the
+ * first command of a picture. */
+static void fill_window(void)
 {
-	if (!screen_ready && screen_open())
+	static EGLint was_width, was_height;
+
+	eglQuerySurface(screen_display, screen_surface, EGL_WIDTH, &window_width);
+	eglQuerySurface(screen_display, screen_surface, EGL_HEIGHT, &window_height);
+	if (window_width == was_width && window_height == was_height)
 		return;
-	screen_ready = 1;
-	glUniform1f(screen_blue_first, blue_first ? 1.0f : 0.0f);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-	for (int pass = 0; pass < passes; pass++) {
-		glClearColor(0, 0, 0, 1);
-		glClear(GL_COLOR_BUFFER_BIT);
-		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-		eglSwapBuffers(screen_display, screen_surface);
+	glViewport(0, 0, window_width, window_height);
+	host_log("gx: screen: pictures of %dx%d\n", window_width, window_height);
+	was_width = window_width;
+	was_height = window_height;
+}
+
+/* For a texture of this size on so many of the window's dots across. */
+static void set_enlarged(GLint uniform, int width, int height, float across)
+{
+	int enlarged = across > width;
+
+	glUniform2f(uniform, enlarged ? width : 0, enlarged ? height : 0);
+}
+
+/* Draws a picture of a video where it belongs; with HDR all of the screen, the
+ * window too, whose texture has this size. */
+static void draw_video(const struct picture *v, int window_texture_width, int window_texture_height)
+{
+	static unsigned drawn;
+	int fresh = v->serial != drawn;
+	const struct gx_colours *c = &v->colours;
+	const struct dovi *dovi = v->has_dovi ? &v->dovi : NULL;
+	const struct video_shader *to = video_shader(v->has_dovi, screen_hdr);
+	int bt2020 = c->space == GX_BT2020 || c->space == GX_BT2020_CL;
+	int wide = c->primaries == GX_BT2020;
+	float kr = bt2020 ? 0.2627f : c->space == GX_BT709 ? 0.2126f : 0.299f;
+	float kb = bt2020 ? 0.0593f : c->space == GX_BT709 ? 0.0722f : 0.114f;
+	float kg = 1 - kr - kb;
+	float ys = c->full_range ? 1 : 255 / 219.0f, cs = c->full_range ? 1 : 255 / 224.0f;
+	/* A column each for Y, U and V. */
+	const GLfloat matrix[9] = {
+		ys, ys, ys,
+		0, -2 * kb * (1 - kb) / kg * cs, 2 * (1 - kb) * cs,
+		2 * (1 - kr) * cs, -2 * kr * (1 - kr) / kg * cs, 0,
+	};
+	/* BT.2020's red, green and blue in BT.709's, and the other way. The
+	 * screen's are BT.2020's with HDR, else BT.709's. */
+	static const GLfloat same[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+	static const GLfloat to_bt709[9] = {
+		1.6605f, -0.1246f, -0.0182f, -0.5876f, 1.1329f, -0.1006f, -0.0728f, -0.0083f, 1.1187f,
+	};
+	static const GLfloat to_bt2020[9] = {
+		0.6274f, 0.0691f, 0.0164f, 0.3293f, 0.9195f, 0.0880f, 0.0433f, 0.0114f, 0.8956f,
+	};
+	const GLfloat *from_bt2020 = screen_hdr ? same : to_bt709, *from_bt709 = screen_hdr ? to_bt2020 : same;
+
+	/* Of the angle that it is turned by, and how much of the window its rows take. */
+	GLfloat cosine = (1 - v->turned) % 2, sine = (2 - v->turned) % 2;
+	float across = v->turned % 2 ? (float)(v->bottom - v->top) * window_height / WL_SCREEN_HEIGHT :
+				       (float)(v->right - v->left) * window_width / WL_SCREEN_WIDTH;
+
+	drawn = v->serial;
+	glUseProgram(to->program);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, screen_textures[2]);
+	if (fresh)
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, v->width / 2, v->height / 2, 0,
+			     GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, v->y + (size_t)v->width * v->height);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, screen_textures[1]);
+	if (fresh)
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, v->width, v->height, 0,
+			     GL_LUMINANCE, GL_UNSIGNED_BYTE, v->y);
+	glUniform4f(to->place, v->left * 2.0f / WL_SCREEN_WIDTH - 1, 1 - v->bottom * 2.0f / WL_SCREEN_HEIGHT,
+		    v->right * 2.0f / WL_SCREEN_WIDTH - 1, 1 - v->top * 2.0f / WL_SCREEN_HEIGHT);
+	glUniformMatrix2fv(to->turn, 1, GL_FALSE, (GLfloat[]){ cosine, -sine, sine, cosine });
+	if (dovi) {
+		GLfloat gamut[9] = { 0 };
+
+		for (int i = 0; i < 9; i++) {
+			for (int k = 0; k < 3; k++)
+				gamut[i] += from_bt2020[3 * k + i % 3] * dovi->to_bt2020[i / 3 * 3 + k];
+		}
+		glUniformMatrix3fv(to->matrix, 1, GL_FALSE, dovi->to_eye);
+		glUniform3fv(to->offset, 1, dovi->offset);
+		glUniform1f(to->kind, 1);
+		glUniformMatrix3fv(to->gamut, 1, GL_FALSE, gamut);
+		glUniform4fv(to->bends, 24, dovi->bends[0][0]);
+		glUniform4fv(to->mixes, 18, dovi->mixes[0][0]);
+		glUniform3fv(to->mixed, 1, dovi->mixed);
+	} else {
+		glUniformMatrix3fv(to->matrix, 1, GL_FALSE, matrix);
+		glUniform3f(to->offset, c->full_range ? 0 : 16 / 255.0f, 128 / 255.0f, 128 / 255.0f);
+		glUniform1f(to->kind, c->transfer == GX_PQ ? 1 : c->transfer == GX_HLG ? 2 : wide ? 3 : 0);
+		glUniformMatrix3fv(to->gamut, 1, GL_FALSE, wide ? from_bt2020 : from_bt709);
 	}
+	glUniform1f(to->peak, screen_hdr ? hdr_peak / hdr_white : 1);
+	set_enlarged(to->enlarged, v->width, v->height, across);
+	if (screen_hdr) {
+		glUniform1f(to->white, hdr_white);
+		set_enlarged(to->window_enlarged, window_texture_width, window_texture_height, window_width);
+		glActiveTexture(GL_TEXTURE2);
+		glBindTexture(GL_TEXTURE_2D, screen_textures[0]);
+		glActiveTexture(GL_TEXTURE0);
+	}
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	glUseProgram(screen_program);
+	glBindTexture(GL_TEXTURE_2D, screen_textures[0]);
+}
+
+/* Shows pixels of four bytes, red first or blue first (NULL: those of last
+ * time), over a video if there is one; twice when the picture is to stay
+ * (there are two buffers, and the screen shows either), and not yet if passes
+ * is 0. Of a picture as large
+ * as the last only the rows from top to before bottom are taken. The time that
+ * took, in nanoseconds. */
+static u64 screen_show(const u8 *pixels, int width, int height, int top, int bottom, int blue_first, int passes,
+		       const struct picture *video)
+{
+	static int texture_width, texture_height;
+	u64 copying = 0;
+
+	if (!screen_ready) {
+		int failed;
+
+		opening_screen = threadGetCurHandle();
+		failed = screen_open();
+		opening_screen = 0;
+		if (failed)
+			return 0;
+		screen_ready = 1;
+		update_watch();
+	}
+	if (passes > 0)   /* else the film comes with the next picture */
+		choose_light(video);
+	glUseProgram(screen_program);
+	glBindTexture(GL_TEXTURE_2D, screen_textures[0]);
+	glUniform1f(screen_blue_first, blue_first ? 1.0f : 0.0f);
+	glUniform1f(screen_see_through, video ? 1.0f : 0.0f);
+	if (pixels) {
+		u64 start = host_now_ns();
+
+		if (width != texture_width || height != texture_height || bottom - top == height)
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		else
+			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, top, width, bottom - top, GL_RGBA, GL_UNSIGNED_BYTE,
+					pixels + (size_t)top * width * 4);
+		texture_width = width;
+		texture_height = height;
+		copying = host_now_ns() - start;
+	}
+	while (passes > 0) {
+		float light;
+
+		glClearColor(0, 0, 0, screen_hdr ? 192 / 255.0f : 1);   /* with HDR blue has the other bits */
+		glClear(GL_COLOR_BUFFER_BIT);
+		fill_window();
+		if (!picture_fits()) {
+			eglSwapBuffers(screen_display, screen_surface);
+			continue;
+		}
+		if (video)
+			draw_video(video, texture_width, texture_height);
+		if (screen_hdr) {
+			eglSwapBuffers(screen_display, screen_surface);
+			passes--;
+			continue;
+		}
+		if (video) {
+			glEnable(GL_BLEND);
+			glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+		} else if ((light = light_now()) < 1) {
+			glEnable(GL_BLEND);
+			glBlendColor(0, 0, 0, light);
+			glBlendFunc(GL_CONSTANT_ALPHA, GL_ZERO);
+		}
+		set_enlarged(screen_enlarged, texture_width, texture_height, window_width);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		glDisable(GL_BLEND);
+		eglSwapBuffers(screen_display, screen_surface);
+		passes--;
+	}
+	return copying;
 }
 
 /* Puts a PNG on the screen in place of the console: the page a headless
@@ -3573,7 +4908,7 @@ static void show_picture(const char *path)
 	}
 	host_log("gx: showing %s (%ux%u); the rest is in the log\n", path, image.width, image.height);
 	sync_log();
-	screen_show(pixels, image.width, image.height, 0, 2);
+	screen_show(pixels, image.width, image.height, 0, image.height, 0, 2, NULL);
 	host_log("gx: shown (GL error %#x)\n", glGetError());
 	free(pixels);
 }
@@ -3635,19 +4970,32 @@ void host_frame(const uint8_t *jpeg, size_t len)
 	if (!frames++)
 		host_log("gx: first picture of the page (%dx%d); the rest is in the log\n", width, height);
 	draw_number(pixels, width, height, cdp_frames_per_second);
-	screen_show(pixels, width, height, 0, 1);
+	screen_show(pixels, width, height, 0, height, 0, 1, NULL);
+}
+
+/* Whether a picture has one colour only. */
+static int is_empty(const uint8_t *pixels, int width, int height, int stride)
+{
+	for (int y = 0; y < height; y++, pixels += stride)
+		if (memcmp(pixels, pixels + 4, (width - 1) * 4) || (y && memcmp(pixels, pixels - stride, 4)))
+			return 0;
+	return 1;
 }
 
 /* The window of a Chromium that has one (wl.c): its pixels as they are. */
-void host_present(const uint8_t *pixels, int width, int height, int stride)
+uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, int top, int bottom,
+		      const struct picture *video, int now)
 {
 	static u8 *packed;
 	static int room;
 
 	/* The screen is the guest's own once it draws with the GPU. */
 	if (window_surface != EGL_NO_SURFACE)
-		return;
-	if (stride != width * 4) {
+		return 0;
+	/* The start screen stays until there is something to see. */
+	if (console_on == SCREEN_START && (!pixels || is_empty(pixels, width, height, stride)))
+		return 0;
+	if (pixels && stride != width * 4) {
 		/* GLES 2 takes rows that follow each other. */
 		if (width * height * 4 > room) {
 			free(packed);
@@ -3655,13 +5003,169 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 			packed = malloc(room);
 		}
 		if (!packed)
-			return;
+			return 0;
 		for (int y = 0; y < height; y++)
 			memcpy(packed + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
 		pixels = packed;
 	}
-	screen_show(pixels, width, height, 1, 1);
+	return screen_show(pixels, width, height, top, bottom, 1, now ? 1 : 0, video);
 }
+
+#ifdef __SWITCH2__
+/*
+ * When the pictures of a video really come on the screen, for pace.c. The
+ * system says when the screen lets go of a picture, which is when the next one
+ * takes its place.
+ */
+static struct {
+	Mutex lock;
+	CondVar more;
+	struct {
+		Vi2Dependency before;   /* reached when this one is on the screen */
+		u64 given;
+	} pictures[8];
+	unsigned in, out;
+} watched;
+
+static u32 screen_hz;                   /* its pictures per second, at most */
+
+/* Which screen it is: that can change at any time (the dock). */
+static void ask_screen(void)
+{
+	static u32 was_hz;
+	static bool was_variable;
+	static Result was;
+	Vi2DisplayModeCapability can = { 0 };
+	Vi2Display *display;
+	bool variable = false;
+	u32 hz = 0;
+	Result rc = nwindowGetVi2Display(nwindowGetDefault(), &display);
+
+	if (R_SUCCEEDED(rc))
+		rc = vi2QueryDisplayRefreshRate(display, &hz, &variable);
+	if (R_FAILED(rc)) {
+		if (rc != was)
+			host_log("gx: screen: its pictures per second are not known (%#x)\n", rc);
+	} else if (hz != was_hz || variable != was_variable) {
+		u32 level = 0;
+
+		pace_screen(hz, variable);
+		__atomic_store_n(&screen_hz, hz, __ATOMIC_RELAXED);
+		vi2QueryDisplayModeCapability(display, &can);
+		vi2QueryDisplayBufferMaxResolution(display, &level);
+		host_log("gx: screen: it could do %#lx, %#lx (1: 60, 2: 120, the top bit: at any time), HDR %#lx, pictures of level %u\n",
+			 can.refresh_rates, can.refresh_rates_secondary, can.hdr_output_formats, level);
+		was_hz = hz;
+		was_variable = variable;
+	}
+	was = rc;
+}
+
+static void watch_screen(void *arg)
+{
+	GsvSync sync;
+	Result rc = gsvOpenSync(&sync);
+	u64 asked = 0;
+
+	(void)arg;
+	if (R_FAILED(rc))
+		host_log("gx: screen: when it shows a picture is not known (%#x)\n", rc);
+	for (;;) {
+		Vi2Dependency before;
+		bool shown = false;
+		u64 given, start;
+
+		mutexLock(&watched.lock);
+		while (watched.in == watched.out)
+			condvarWait(&watched.more, &watched.lock);
+		before = watched.pictures[watched.out % 8].before;
+		given = watched.pictures[watched.out % 8].given;
+		watched.out++;
+		mutexUnlock(&watched.lock);
+		start = host_now_ns();
+		if (!asked || start - asked > 1000000000ULL) {
+			ask_screen();
+			asked = start;
+		}
+		while (R_SUCCEEDED(rc) && !shown && host_now_ns() - start < 200000000ULL) {
+			rc = gsvSyncCheckNative(&sync, &before, &shown);
+			if (R_FAILED(rc))
+				host_log("gx: screen: when it shows a picture is not known any more (%#x)\n", rc);
+			else if (!shown)
+				svcSleepThread(250000);
+		}
+		pace_shown(given, shown ? host_now_ns() : 0);
+	}
+}
+
+/* Each picture goes to the screen through this (build-nx.sh: --wrap). */
+Result __real_vi2PresentLayer(Vi2Layer *layer, u8 slot, u32 image, const Vi2PresentOptions *options,
+			      const Vi2Dependency *producer, u64 *slots, Vi2Dependency *release);
+Result __wrap_vi2PresentLayer(Vi2Layer *layer, u8 slot, u32 image, const Vi2PresentOptions *options,
+			      const Vi2Dependency *producer, u64 *slots, Vi2Dependency *release)
+{
+	static enum { NOT_YET, ASKED, WATCHING, FAILED } state;
+	static Vi2Dependency before;
+	static Thread thread;
+	int film = picture_time() && host_now_ns() - picture_time() < 1000000000ULL;
+	u32 hz = __atomic_load_n(&screen_hz, __ATOMIC_RELAXED);
+	Vi2PresentOptions soon = *options;
+	Vi2Dependency mine;
+	Vi2Display *display;
+	Result rc;
+
+	/* The window keeps every picture on the screen for a sixtieth of a
+	 * second. One of a film that came sooner after one of the menus had to
+	 * wait for that, and the film stuttered whenever they were there. */
+	if (film && hz > 60) {
+		soon.interval_numerator = 1;
+		soon.interval_denominator = hz;
+	}
+	rc = __real_vi2PresentLayer(layer, slot, image, &soon, producer, slots, &mine);
+	if (release)
+		*release = mine;
+	if (R_FAILED(rc)) {
+		__atomic_store_n(&present_refused, rc, __ATOMIC_RELAXED);
+		return rc;
+	}
+	if (state == NOT_YET) {
+		/* The Switch 2's own screen can show 120 pictures a second, and
+		 * then each when it is there. The window's still come 60 times a
+		 * second: libounce asks for no more. */
+		Result asked = nwindowGetVi2Display(nwindowGetDefault(), &display);
+
+		if (R_SUCCEEDED(asked))
+			asked = vi2SetDisplay120HzCapability(display, true);
+		if (R_FAILED(asked))
+			host_log("gx: screen: 120 pictures a second cannot be asked for (%#x)\n", asked);
+		state = ASKED;
+	}
+	if (state != FAILED && film) {
+		if (state == ASKED) {
+			Result made = threadCreate(&thread, watch_screen, NULL, NULL, 0x8000, 0x2B, -2);
+
+			if (R_SUCCEEDED(made)) {
+				svcSetThreadCoreMask(thread.handle, -3, cores);
+				know_thread(thread.handle, "screen");
+				made = threadStart(&thread);
+			}
+			if (R_FAILED(made))
+				host_log("gx: screen: no thread to watch it (%#x)\n", made);
+			state = R_SUCCEEDED(made) ? WATCHING : FAILED;
+		}
+		mutexLock(&watched.lock);
+		if (state == WATCHING && watched.in - watched.out < 8) {
+			watched.pictures[watched.in % 8].before = before;
+			watched.pictures[watched.in++ % 8].given = host_now_ns();
+			pace_given();
+			condvarWakeOne(&watched.more);
+		}
+		mutexUnlock(&watched.lock);
+	}
+	before = mine;
+	return rc;
+}
+#endif
 
 /*
  * The user: a finger on the screen is a finger on the page; the sticks
@@ -3688,10 +5192,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
 	return R_SUCCEEDED(rc) && out[0];
 }
 
-static int wayland;   /* -w: the program wants a Wayland display (wl.c) */
 /* -T: YouTube's TV page. It sends other browsers to the desktop site, so the
- * browser says it is the Switch's own; it fills the screen, and B is its Back
- * key (Escape) rather than the page history. */
+ * browser says it is the Switch's own; it fills the screen, and the pad is a
+ * remote control (tv_buttons()). */
 static int tv_mode;
 static int start_full_screen;   /* -F */
 static int stay_720p;           /* -l */
@@ -3739,7 +5242,6 @@ int host_ask_text(char *text, size_t room)
 #define QUEUED 64
 static struct cdp_input queued[QUEUED];
 static int queue_head, queue_count;
-static int quit_wanted;   /* Quit, chosen in the overlay */
 static int to_launcher;   /* and the launcher after (the overlay's Launcher) */
 
 static void push(int type, int x, int y)
@@ -4426,11 +5928,82 @@ static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
 	return overlay_cursor(width, height);
 }
 
+/* The arrow key the left stick is pushed to, as Android makes one of a game
+ * controller's stick; the one it is at stays until the stick is well back. */
+static int stick_arrow(PadState *pad)
+{
+	static int at;
+	HidAnalogStickState s = padGetStickPos(pad, 0);
+	int along = at == 103 ? s.y : at == 108 ? -s.y : at == 105 ? -s.x : at == 106 ? s.x : 0;
+
+	if (along > 10000)
+		return at;
+	if (abs(s.x) < 16384 && abs(s.y) < 16384)
+		at = 0;
+	else if (abs(s.x) > abs(s.y))
+		at = s.x > 0 ? 106 : 105;
+	else
+		at = s.y > 0 ? 103 : 108;
+	return at;
+}
+
+/* The pad as a TV's remote control (-T), for apps that know no pointer: the
+ * arrows, OK and Back, and the keys of a player. The last key pressed counts,
+ * for as long as it is held (wl.c repeats it). */
+static void tv_buttons(PadState *pad, u64 down, u64 now, struct cdp_input *in)
+{
+	static const struct { u64 buttons; int key; } keys[] = {
+		{ HidNpadButton_Up, 103 },
+		{ HidNpadButton_Down, 108 },
+		{ HidNpadButton_Left, 105 },
+		{ HidNpadButton_Right, 106 },
+		{ HidNpadButton_L | HidNpadButton_ZL, 168 },   /* rewind */
+		{ HidNpadButton_R | HidNpadButton_ZR, 208 },   /* fast forward */
+		{ HidNpadButton_A, 28 },   /* OK: held, it opens a menu */
+	};
+	static unsigned were;
+	static int held;
+	u64 buttons = padGetButtons(pad);
+	int stick = stick_arrow(pad), pressed = 0, released = 0;
+
+	for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+		int on = (buttons & keys[i].buttons) || stick == keys[i].key;
+
+		if (on && !(were & 1U << i))
+			pressed = keys[i].key;
+		if (!on && held == keys[i].key)
+			released = 1;
+		were = on ? were | 1U << i : were & ~(1U << i);
+	}
+	if (held && (pressed || released)) {
+		push(CDP_KEY_UP, held, 0);
+		held = 0;
+	}
+	if (pressed) {
+		cursor_hide(now);
+		push(CDP_KEY_DOWN, pressed, 0);
+		held = pressed;
+	}
+	if (held)   /* it goes on repeating, and the stick is no button */
+		button_until = host_now_ns() + BUTTON_BOOST_NS;
+	if (down & HidNpadButton_B) {
+		in->type = CDP_KEY;
+		in->x = 1;   /* Escape */
+	} else if ((down & HidNpadButton_Plus) && !picture_placed()) {
+		/* It quits, as in other homebrew; with a player open it is one of its keys. */
+		__atomic_store_n(&quit_wanted, 1, __ATOMIC_SEQ_CST);
+	} else if (down & (HidNpadButton_X | HidNpadButton_Plus)) {
+		in->type = CDP_KEY;
+		in->x = 164;   /* play or pause */
+	}
+}
+
 static int poll_input(struct cdp_input *in)
 {
 	static PadState pad;
-	static int ready, overlay_finger;
-	static u64 last_scroll;
+	static int ready, touch_scaled, overlay_finger;
+	static u64 last_scroll, arrow_button;
+	static int arrow;   /* the arrow key held, and the button that holds it */
 	HidTouchScreenState touch = { 0 };
 	HidAnalogStickState left, right;
 	u64 down, now = armGetSystemTick();
@@ -4438,11 +6011,19 @@ static int poll_input(struct cdp_input *in)
 
 	if (!ready) {
 		padInitializeAny(&pad);
+#ifdef __SWITCH2__
+		/* its touches in the window's pixels */
+		Result rc = hidSetTouchScreenOutputRanges(WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT);
+
+		touch_scaled = R_SUCCEEDED(rc);
+		if (!touch_scaled)
+			host_log("gx: the touch screen keeps its own pixels (0x%x)\n", rc);
+#endif
 		hidInitializeTouchScreen();
 		ready = 1;
 	}
 	memset(in, 0, sizeof(*in));
-	if (wayland) {
+	if (wayland && !tv_mode) {
 		/* A page wants a file: the picker (overlay.c), over anything. */
 		if (cdp_file_wanted()) {
 			overlay_close();
@@ -4470,22 +6051,19 @@ static int poll_input(struct cdp_input *in)
 			xs[i] = touch.touches[i].x;
 			ys[i] = touch.touches[i].y;
 #ifdef __SWITCH2__
-			/* The Switch 2's screen is 1920 x 1080. Whether its touch
-			 * screen comes in those pixels or in the Switch's 1280 x 720
-			 * is not known for every program: a touch past 1280 or 720
-			 * says, and from then on it is brought to the window's
-			 * 1280 x 720 units. */
-			{
-				static int touch_1080p;
+			/* In its own pixels, it is not known for every program
+			 * whether those are 1280 x 720, as on the Switch, or
+			 * 1920 x 1080: a touch past 1280 or 720 says. */
+			if (!touch_scaled) {
+				static int touch_width = 1280, touch_height = 720;
 
-				if (!touch_1080p && (xs[i] >= WL_SCREEN_WIDTH || ys[i] >= WL_SCREEN_HEIGHT)) {
-					touch_1080p = 1;
+				if (xs[i] >= touch_width || ys[i] >= touch_height) {
+					touch_width = 1920;
+					touch_height = 1080;
 					host_log("gx: the touch screen is in 1920 x 1080 pixels\n");
 				}
-				if (touch_1080p) {
-					xs[i] = xs[i] * WL_SCREEN_WIDTH / 1920;
-					ys[i] = ys[i] * WL_SCREEN_HEIGHT / 1080;
-				}
+				xs[i] = xs[i] * WL_SCREEN_WIDTH / touch_width;
+				ys[i] = ys[i] * WL_SCREEN_HEIGHT / touch_height;
 			}
 #endif
 			/* Portrait: the picture's top is on the screen's left (gl_screen()). */
@@ -4555,9 +6133,11 @@ static int poll_input(struct cdp_input *in)
 		keyboard_poll();
 	padUpdate(&pad);
 	down = padGetButtonsDown(&pad);
+	if (down)
+		button_until = host_now_ns() + BUTTON_BOOST_NS;
 	/* + opens the overlay (overlay.c), which has the pad until it closes;
 	 * held, in controller mode, where a short press is Start. */
-	if (wayland && !overlay_is_open() &&
+	if (wayland && !tv_mode && !overlay_is_open() &&
 	    (overlay_mode() == OVERLAY_CONTROLLER ? gamepad_plus(&pad, down) :!!(down & HidNpadButton_Plus))) {
 		game_release();
 		gamepad_input(&pad, 1);
@@ -4573,6 +6153,10 @@ static int poll_input(struct cdp_input *in)
 	if (wayland && overlay_mode() != OVERLAY_CONTROLLER && joycon_mouse(&pad, now))
 		down &= ~(HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR);
 #endif
+	if (tv_mode) {
+		tv_buttons(&pad, down, now, in);
+		return in->type != CDP_NONE;
+	}
 	if (wayland && overlay_mode() == OVERLAY_KEYBOARD_MOUSE) {
 		game_input(&pad);
 		return 0;
@@ -4605,6 +6189,10 @@ static int poll_input(struct cdp_input *in)
 			zr_is_click = 1;
 			cursor_moved = now;
 		}
+		if (arrow && !(padGetButtons(&pad) & arrow_button)) {
+			push(CDP_KEY_UP, arrow, 0);
+			arrow = 0;
+		}
 		if (zr_is_click && (up & HidNpadButton_ZR)) {
 			push(CDP_BUTTON, 0x111, 0);
 			zr_is_click = 0;
@@ -4612,10 +6200,7 @@ static int poll_input(struct cdp_input *in)
 		if (down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right))
 			cursor_hide(now);
 	}
-	if ((down & HidNpadButton_B) && tv_mode) {
-		in->type = CDP_KEY;
-		in->x = 1;   /* Escape */
-	} else if (down & HidNpadButton_B) {
+	if (down & HidNpadButton_B) {
 		in->type = CDP_BACK;
 	} else if (down & HidNpadButton_X) {
 		in->type = CDP_RELOAD;
@@ -4628,20 +6213,24 @@ static int poll_input(struct cdp_input *in)
 		 * pressed, and text gets the keyboard. */
 		in->type = CDP_ACTIVATE;
 	} else if (wayland && (down & HidNpadButton_Y)) {
-		/* The keyboard, on the address of the window (none in TV mode). */
-		if (!tv_mode)
-			in->type = CDP_KEYBOARD;
+		/* The keyboard, on the address of the window. */
+		in->type = CDP_KEYBOARD;
 	} else if (wayland && (down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left |
 				       HidNpadButton_Right))) {
 		/* The arrow keys, which move the focus from one thing of the
 		 * page to the next in that direction (Chromium is started with
-		 * --enable-spatial-navigation). */
-		in->type = CDP_KEY;
-		in->x = (down & HidNpadButton_Up) ? 103 : (down & HidNpadButton_Down) ? 108 :
+		 * --enable-spatial-navigation); held for as long as the button
+		 * is (wl.c repeats them). */
+		if (arrow)
+			push(CDP_KEY_UP, arrow, 0);
+		arrow_button = down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left |
+				       HidNpadButton_Right);
+		arrow = (down & HidNpadButton_Up) ? 103 : (down & HidNpadButton_Down) ? 108 :
 			(down & HidNpadButton_Left) ? 105 : 106;
 		/* Portrait, the console turned: its up is the picture's right. */
 		if (wl_portrait())
-			in->x = in->x == 103 ? 106 : in->x == 106 ? 108 : in->x == 108 ? 105 : 103;
+			arrow = arrow == 103 ? 106 : arrow == 106 ? 108 : arrow == 108 ? 105 : 103;
+		push(CDP_KEY_DOWN, arrow, 0);
 	} else if (wayland && (down & (HidNpadButton_B | HidNpadButton_X))) {
 		/* Nothing: the window has buttons of its own for those. */
 	} else if (down & HidNpadButton_Y) {
@@ -4719,7 +6308,7 @@ extern char _start[];
 static void report_kernel_use(void);
 
 /* Only the thread that aborted stops: the others may still say something. */
-static void stop_here(void)
+static NX_NORETURN void stop_here(void)
 {
 	report_kernel_use();
 	host_log("This thread stops here. Press + to quit.\n");
@@ -4734,7 +6323,7 @@ void diagAbortWithResult(Result res)
 	/* Not on the screen if it is the console that fails: this very thread
 	 * is the one that would have shown it. */
 	if (res == MAKERESULT(Module_Libnx, LibnxError_BadGfxDequeueBuffer))
-		console_on = 0;
+		console_on = SCREEN_GIVEN;
 	host_log("\ngx: the host aborted with result %#x (module %u, description %u), called from %p"
 		 " (gx is at %p)\n",
 		 res, R_MODULE(res), R_DESCRIPTION(res), __builtin_return_address(0), _start);
@@ -4803,9 +6392,7 @@ static int import_tree(const char *host, const char *guest)
 static char commands[MAX_COMMANDS][4096];
 static const char *root_image_name;   /* @<image>: an ext4 image next to the program as the root */
 static const char *profile_name;      /* =<image>: one that is the guest's /root, and written */
-static int browser;                   /* -b: the program is a Chromium to drive (cdp.c) */
 static int cpu_count;                 /* -c<n>: processors the guest is told about */
-static int profiling;                 /* -p: see profiler() */
 static const char *experiment = "";   /* -x<letters>: b no kernel priority, h the kernel tickless */
 static int command_count;
 static char *guest_argv[MAX_ARGS + 1];
@@ -4849,13 +6436,15 @@ static void read_commands(void)
 static void say_crashed(void)
 {
 	ErrorApplicationConfig c;
+	int damaged = profile_damaged();
 
 	if (R_FAILED(errorApplicationCreate(&c,
-			ran_out ? "Chromium NX ran out of memory and has to close."
-				: "Chromium NX stopped working and has to close.",
-			ran_out ? "The page needed more memory than Chromium NX has.\n\n"
-				  "The log is sdmc:/switch/chromium-nx/chromium-nx.log."
-				: "The log is sdmc:/switch/chromium-nx/chromium-nx.log.")))
+			damaged ? "Stremio's saved data is damaged."
+			: ran_out ? "Stremio ran out of memory and has to close."
+				: "Stremio stopped working and has to close.",
+			damaged ? "Delete /switch/nx2-stremio/stremio-data.ext4 from the SD card, start Stremio again "
+				  "and sign in.\n\nThe log is sdmc:/switch/nx2-stremio/log.txt."
+				: "The log is sdmc:/switch/nx2-stremio/log.txt.")))
 		return;
 	errorApplicationShow(&c);
 }
@@ -4870,7 +6459,7 @@ static int menu(PadState *pad)
 
 		if (drawn != choice) {
 			consoleClear();
-			printf("Chromium NX\n\n");
+			printf("Stremio\n\n");
 			for (int i = 0; i < command_count; i++) {
 				/* "[label] command" shows as its label. */
 				char *end = commands[i][0] == '[' ? strchr(commands[i], ']') : NULL;
@@ -4984,18 +6573,9 @@ static void bench_pingpong(void)
 		 (unsigned long)((host_now_ns() - t0) / n / 2));
 }
 
-/* How fast the processor goes: a chain of dependent additions is one a
- * cycle on a Cortex-A57. */
 static void bench_clock(const char *where)
 {
-	uint64_t t0 = host_now_ns(), x = 0;
-
-	for (int i = 0; i < 10000000; i++)
-		__asm__ volatile("add %0, %0, #1\n\tadd %0, %0, #1\n\tadd %0, %0, #1\n\tadd %0, %0, #1\n\t"
-				 "add %0, %0, #1\n\tadd %0, %0, #1\n\tadd %0, %0, #1\n\tadd %0, %0, #1"
-				 : "+r"(x));
-	host_log("gx: %s: the processor runs at about %lu MHz\n", where,
-		 (unsigned long)(80000000ULL * 1000 / (host_now_ns() - t0)));
+	host_log("gx: %s: the processor runs at about %u MHz\n", where, processor_mhz());
 }
 
 static void bench_syscalls(void)
@@ -5043,20 +6623,62 @@ static void bench_syscalls(void)
 	host_in_kernel(0);
 }
 
+/* The console's language, as a desktop has its own: "LANG=pt_BR". */
+static void set_language(char *out, size_t size)
+{
+	/* What the console calls by its script, and Android by a country. */
+	static const char *const others[][2] = { { "zh-Hans", "zh-CN" }, { "zh-Hant", "zh-TW" } };
+	union {
+		u64 code;
+		char text[sizeof(u64) + 1];
+	} tag = {};
+	const char *name = tag.text;
+	Result rc = setInitialize();
+
+	if (R_SUCCEEDED(rc)) {
+		rc = setGetSystemLanguage(&tag.code);
+		setExit();
+	}
+	if (R_FAILED(rc)) {   /* English then */
+		host_log("gx: the console does not say its language (0x%x)\n", rc);
+		name = "en-US";
+	}
+	for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++)
+		if (!strcmp(name, others[i][0]))
+			name = others[i][1];
+	host_log("gx: language: %s\n", name);
+	snprintf(out, size, "LANG=%s", name);
+	for (char *c = out; (c = strchr(c, '-'));)
+		*c = '_';
+}
+
 static void run(void *arg)
 {
+	static char zone[4 + sizeof(((TimeLocationName *)0)->name)] = "TZ=";
+	static char language[16];
 	static char *guest_env[] = {
-		"PATH=/bin:/usr/bin", "HOME=/root", "LD_LIBRARY_PATH=/lib", "TMPDIR=/tmp",
-		/* A browser's H.264 goes to the console's decoder (guest/video.c);
-		 * a root without the library says so and goes on. */
-		"LD_PRELOAD=/lib/libgxvideo.so",
-		/* Where wl.c is, for the programs that look for a display. */
-		"XDG_RUNTIME_DIR=/run", "WAYLAND_DISPLAY=wayland-0", NULL,
+		zone, language, "PATH=/bin:/usr/bin", "HOME=/root", "TMPDIR=/tmp",
+		"LD_LIBRARY_PATH=/usr/lib/java/dex/android_translation_layer/natives:/usr/lib/art:/usr/lib",
+		"ANDROID_APP_DATA_DIR=/root/d", "ATL_SKIP_NATIVES_EXTRACTION=1",
+		"ATL_DISABLE_WINDOW_DECORATIONS=1", "ATL_IS_TELEVISION=1", "XDG_RUNTIME_DIR=/run", "WAYLAND_DISPLAY=wayland-0",
+		"GDK_BACKEND=wayland", "GSK_RENDERER=cairo", "GTK_A11Y=none", "GSETTINGS_BACKEND=memory",
+		"NODE_OPTIONS=--jitless", "GIO_USE_NETWORK_MONITOR=base",
+		/* Java's core library, compiled ahead of time (artcore.cc). */
+		"ART_CORE_OAT=/usr/lib/java/dex/art/oat/arm64/core.odex",
+		"GX_VERSION=" GX_VERSION,   /* stremio-start compares the image's */
+		NULL,
 	};
 	struct __lkl__kernel_timespec now = { .tv_sec = time(NULL) };
 	long params[6] = { LKL_CLOCK_REALTIME, (long)&now };
 	int ret, net_id = -1, disk_id = -1, profile_id = -1;
+	TimeLocationName place;
+	Result rc = timeGetDeviceLocationName(&place);
 
+	if (R_SUCCEEDED(rc))
+		snprintf(zone, sizeof(zone), "TZ=%.*s", (int)sizeof(place.name), place.name);
+	else   /* clocks show UTC then */
+		host_log("gx: the console does not say its time zone (0x%x)\n", rc);
+	set_language(language, sizeof(language));
 	host_log("gx: starting the kernel (%s)\n", strchr(experiment, 'h') ? KERNEL_ARGS_NOHZ : KERNEL_ARGS);
 	/* Where LKL's virtio devices tell the kernel they exist. */
 	lkl_host_ops.virtio_devices = lkl_virtio_devs;
@@ -5074,35 +6696,29 @@ static void run(void *arg)
 		char path[512];
 
 		snprintf(path, sizeof(path), GX_DIR "/%s", root_image_name);
-		root_image.file = fopen(path, "rb");
-		if (root_image.file) {
-			FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
-
-			if (sd && R_SUCCEEDED(fsFsOpenFile(sd, path + strlen("sdmc:"), FsOpenMode_Read,
-							   &root_image.direct)))
-				root_image.has_direct = 1;
-			/* The SD card is slow by small pieces. */
-			setvbuf(root_image.file, NULL, _IOFBF, 1 << 20);
+		if (image_open(&root_image, path, FsOpenMode_Read))
 			disk_id = lkl_disk_add(&root_disk);
-		}
 		if (disk_id < 0) {
 			host_log("gx: cannot use %s as a disk (%d)\n", path, disk_id);
 			host_exit(1);
 		}
 	}
-	/* The profile is an image, made the first time from the one in the
-	 * program; the downloads are a folder of the card (hostfs_nx.c). */
+	/* The profile is an image; the downloads are a folder of the card (hostfs_nx.c). */
 	if (hostfs_nx_init())
 		host_log("gx: the SD card cannot be shared with the kernel: no downloads folder\n");
 	if (!ret && profile_name && disk_id >= 0) {
 		snprintf(old_profile_path, sizeof(old_profile_path), GX_DIR "/%s", profile_name);
-		profile_image.file = fopen(old_profile_path, "r+b");
-		if (!profile_image.file) {
-			unpack_profile(old_profile_path);
-			profile_image.file = fopen(old_profile_path, "r+b");
-		}
-		if (profile_image.file) {
-			setvbuf(profile_image.file, NULL, _IOFBF, 1 << 16);
+		if (image_open(&profile_image, old_profile_path, FsOpenMode_Read | FsOpenMode_Write | FsOpenMode_Append)) {
+			s64 size = 0;
+			Result rc;
+
+			if (profile_damaged())
+				host_log("gx: %s is damaged: replace it\n", old_profile_path);
+			rc = fsFileGetSize(&profile_image, &size);
+			if (R_SUCCEEDED(rc) && size < PROFILE_SIZE)
+				rc = fsFileSetSize(&profile_image, PROFILE_SIZE);
+			if (R_FAILED(rc))
+				host_log("gx: %s cannot be made larger (%#x)\n", old_profile_path, rc);
 			profile_id = lkl_disk_add(&profile_disk);
 		}
 		if (profile_id < 0)
@@ -5135,7 +6751,7 @@ static void run(void *arg)
 		if (!ret)
 			ret = lkl_sys_mkdir(mnt, 0755);
 		if (!ret)
-			ret = lkl_sys_mount((char *)node, (char *)mnt, "ext4", LKL_MS_RDONLY, NULL);
+			ret = lkl_sys_mount((char *)node, (char *)mnt, "squashfs", LKL_MS_RDONLY, NULL);
 		/* Before the root is the root: its /root is where the profile
 		 * goes, and nothing can be made on a root that is read-only. */
 		if (!ret)
@@ -5155,25 +6771,26 @@ static void run(void *arg)
 			host_exit(1);
 	}
 	populate_root();
-	if (wayland) {
+	if (wayland && !tv_mode) {
 		/* Before the browser looks for controllers, which it does once. */
 		gamepad_create();
 		overlay_bindings(game_bindings);
 	}
-	if (disk_id >= 0) {
-		/* The card reads large pieces far faster than small ones, and what
-		 * is read of the root is mostly whole programs and libraries. */
-		int fd = lkl_sys_open("/sys/block/vda/queue/read_ahead_kb", LKL_O_WRONLY, 0);
+	/* The card reads large pieces far faster than small ones, and what is
+	 * read is mostly whole programs and libraries. */
+	for (int i = 0; i < 2; i++) {
+		int fd = lkl_sys_open(i ? "/sys/block/vdb/queue/read_ahead_kb" : "/sys/block/vda/queue/read_ahead_kb",
+				      LKL_O_WRONLY, 0);
 
 		if (fd >= 0) {
 			lkl_sys_write(fd, "2048\n", 5);
 			lkl_sys_close(fd);
 		}
 	}
-	if (profile_mounted)
+	if (browser) {
 		unlock_profile();
-	if (wayland)
 		system_title_bar();
+	}
 	if (cpu_count)
 		gx_set_cpus(cpu_count);
 	if (profiling)
@@ -5183,7 +6800,7 @@ static void run(void *arg)
 	for (int i = 0; i < 3; i++)
 		lkl_sys_open("/tmp/.stdio", LKL_O_RDWR | LKL_O_CREAT, 0644);
 
-	if (gmem_init()) {
+	if (gmem_init() || gmem_low_init()) {
 		host_log("gx: cannot set up the guest address space\n");
 		host_exit(1);
 	}
@@ -5192,9 +6809,6 @@ static void run(void *arg)
 		host_log("gx: cannot set up the pipe to Chromium\n");
 	if (wayland && wl_start())
 		host_log("gx: cannot open the Wayland display\n");
-#ifdef __SWITCH2__
-	host_log("gx: no faults on the Switch 2: V8 without compiled code (--jitless)\n");
-#endif
 	host_log("gx: running %s\n\n", guest_argv[0]);
 	gx_exec(guest_argv[0], guest_argc, guest_argv, guest_env);
 	host_exit(1);
@@ -5205,44 +6819,18 @@ static void run(void *arg)
  * and things start failing (IPC first) when the store runs dry. */
 static void report_kernel_use(void)
 {
-	u64 addr = 0, end = 0, size = 0, blocks = 0, code = 0, shared = 0, heap = 0;
-	/* The guest's, by size (up to 16 KB, 256 KB, 2 MB, and above) and by
-	 * what may be done with them (nothing, read, write, run). */
-	unsigned long sizes[4] = { 0 }, perms[4] = { 0 };
+	struct kernel_use use = count_kernel_use();
 	int handles = 0;
 
-	svcGetInfo(&addr, InfoType_AslrRegionAddress, CUR_PROCESS_HANDLE, 0);
-	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
-	end = addr + size;
-	while (addr < end) {
-		MemoryInfo info;
-		u32 page_info;
-
-		if (R_FAILED(svcQueryMemory(&info, &page_info, addr)) || !info.size)
-			break;
-		addr = info.addr + info.size;
-		if (info.type == MemType_Unmapped || info.type == MemType_Reserved)
-			continue;
-		blocks++;
-		if (info.type == MemType_ModuleCodeStatic || info.type == MemType_ModuleCodeMutable) {
-			code++;
-			sizes[info.size <= 0x4000 ? 0 : info.size <= 0x40000 ? 1 : info.size <= 0x200000 ? 2 : 3]++;
-			perms[(info.perm & Perm_X) ? 3 : (info.perm & Perm_W) ? 2 : (info.perm & Perm_R) ? 1 : 0]++;
-		} else if (info.type == MemType_SharedMem)
-			shared++;
-		else if (info.type == MemType_Heap)
-			heap++;
-	}
 	for (int i = 0; i < MAX_SHARED_HANDLES; i++)
 		handles += shared_handles[i] != 0;
-	kernel_blocks = blocks;
 	host_log("gx: kernel memory blocks: %lu (%lu guest, %lu shared, %lu heap); "
 		 "%d shared objects; %lu MB of the pool free\n",
-		 (unsigned long)blocks, (unsigned long)code, (unsigned long)shared,
-		 (unsigned long)heap, handles, (unsigned long)(pool_free >> 8));
+		 use.blocks, use.code, use.shared, use.heap, handles, (unsigned long)(pool_free >> 8));
 	host_log("gx: guest blocks by size: %lu up to 16 KB, %lu to 256 KB, %lu to 2 MB, %lu larger; "
 		 "by use: %lu nothing, %lu read, %lu write, %lu run\n",
-		 sizes[0], sizes[1], sizes[2], sizes[3], perms[0], perms[1], perms[2], perms[3]);
+		 use.sizes[0], use.sizes[1], use.sizes[2], use.sizes[3],
+		 use.perms[0], use.perms[1], use.perms[2], use.perms[3]);
 	{
 		/* What the host itself uses of the heap it kept (HEAP_KEPT):
 		 * all in use but the pool and the kernel's memory. */
@@ -5306,7 +6894,7 @@ static void report_stuck(void)
 	Handle self = threadGetCurHandle();
 
 	host_log("gx: where the threads are (gx is loaded at %p):\n", _start);
-	for (int i = 0; i < known_count && i < MAX_KNOWN; i++)
+	for (int i = 0; i < MAX_KNOWN; i++)
 		if (known[i].handle && known[i].handle != self)
 			report_where(known[i].handle, known[i].what);
 	host_log("gx: that was all of them\n");
@@ -5323,7 +6911,7 @@ static void kernel_probe(void *arg)
 	for (;;) {
 		if (kernel_asked) {
 			if (kernel_running)
-				gx_report_kernel_memory();
+				gx_check_kernel_memory(profiling);
 			kernel_asked = 0;
 		}
 		if (leaving && !left) {
@@ -5465,17 +7053,29 @@ static void watchdog(void *arg)
 			int stage = print_stage;
 
 			mutexInit(&print_lock);
-			console_on = 0;
+			console_on = SCREEN_GIVEN;
 			host_log("\ngx: a thread kept the log to itself for 3 s, at stage %d\n", stage);
 			if (!told++)
 				report_stuck();
 		}
-		host_log("gx: after %d s\n", seconds);
+		if (profiling)
+			host_log("gx: after %d s\n", seconds);
 		bury_threads();
 		video_report();
-		gmem_report();
-		host_log("gx: disk: %lu MB read in %lu ms\n", (unsigned long)(disk_read_bytes >> 20),
-			 (unsigned long)(disk_read_ns / 1000000));
+		if (profiling) {
+#ifdef __SWITCH2__
+			report_libraries();
+#endif
+			gmem_report();
+			host_log("gx: disk: %lu MB in %lu reads, %lu ms\n", (unsigned long)(disk_read_bytes >> 20), (unsigned long)disk_reads,
+				 (unsigned long)(disk_read_ns / 1000000));
+			report_kernel_use();
+			host_log("gx: host threads: %d\n", count_threads() + 1);   /* and this one */
+			gx_report_threads();
+			gx_report_syscall_cost();
+			hostfs_nx_report();
+		}
+		say_load();
 		if (gl_swaps != swaps) {
 			host_log("gx: gl: %u pictures in 10 s; %u gaps over 50 ms, %u over 100, "
 				 "the longest %lu ms\n", gl_swaps - swaps, gl_gaps50, gl_gaps100,
@@ -5484,11 +7084,6 @@ static void watchdog(void *arg)
 			gl_gaps50 = gl_gaps100 = 0;
 			gl_gap_max = 0;
 		}
-		report_kernel_use();
-		host_log("gx: host threads: %d\n", count_threads() + 1);   /* and this one */
-		gx_report_threads();
-		gx_report_syscall_cost();
-		hostfs_nx_report();
 		hostfs_nx_flush();   /* what the profile gathered: on the card within 10 s */
 		if (kernel_asked) {
 			host_log("gx: the kernel has not answered for 10 s\n");
@@ -5526,11 +7121,21 @@ static void beacon(void *arg)
 static void display(void *arg)
 {
 	for (;;) {
+		int drawn;
+
 		mutexLock(&screen_lock);
-		if (console_on)
+		drawn = console_on == SCREEN_START && start_ends < 2;
+		if (drawn)
+			start_screen_draw();
+		else if (console_on == SCREEN_LOG)
 			consoleUpdate(NULL);
 		mutexUnlock(&screen_lock);
-		svcSleepThread(16666666ULL);
+#ifdef __SWITCH2__
+		if (console_on == SCREEN_GIVEN)
+			return;   /* for good: only the Switch gets it back (console_back()) */
+#endif
+		if (!drawn)
+			svcSleepThread(16666666ULL);
 	}
 }
 
@@ -5553,10 +7158,329 @@ static void NX_NORETURN leave(void)
 	__builtin_unreachable();
 }
 
-/* Chromium reserves more addresses than a program started the usual way has:
- * the Homebrew Loader gives its programs 36 bits of them (64 GB), and a
- * program installed as a title of its own can be given 39 (512 GB). Says so
- * and waits for + if this is the small kind; returns whether it is large. */
+#ifdef __SWITCH2__
+/* libounce's own way out (its runtime/init.c, __libnx_exit()), in pieces, to
+ * look in between whether it went well. */
+void __appInit(void);
+void __nx_gpu_exit(void);
+void __nx_win_exit(void);
+void _serviceGuardCloseAll(void);
+void _gsvSyncExit(void);
+void _threadReleaseExited(void);
+void NX_NORETURN __nx_exit(Result rc, LoaderReturnFn retaddr);
+
+static volatile int handed_back;
+static s32 main_priority, main_core;   /* the main thread's, as the loader had them */
+static u64 main_cores;
+
+/* A lock that a thread ended with, or a service that does not answer: the
+ * process ends then, as it always did. The log is told where, unless its own
+ * locks are what the main thread hangs on. */
+static void guard(void *arg)
+{
+	for (int i = 0; i < 750 && !handed_back; i++)
+		svcSleepThread(20000000ULL);
+	if (handed_back)
+		return;
+	if (mutexTryLock(&log_file_lock)) {
+		mutexUnlock(&log_file_lock);
+		if (mutexTryLock(&print_lock)) {
+			mutexUnlock(&print_lock);
+			host_log("gx: not back to the homebrew menu: no end of it, at\n");
+			report_where(envGetMainThreadHandle(), "main");
+			sync_log();
+		}
+	}
+	__real_svcExitProcess();
+}
+
+/* Ends every thread but this one and guard(). How many would not. */
+static int end_threads(void)
+{
+	int left = 0;
+
+	ending = 1;
+	for (int tries = 0; tries < 500; tries++) {
+		left = 0;
+		for (int i = 0; i < MAX_THREADS; i++) {
+			Handle handle = threads[i].handle;
+			u32 *key = threads[i].key;
+			u64 id;
+
+			if (!handle || handle == guard_handle || R_FAILED(svcGetThreadId(&id, handle)) ||
+			    R_SUCCEEDED(svcWaitSynchronizationSingle(handle, 0)))
+				continue;
+			left++;
+			if (key)
+				svcSignalProcessWideKey(key, -1);
+			svcCancelSynchronization(handle);
+		}
+		if (!left)
+			break;
+		if (tries == 20)
+			ending = 2;
+		/* Those that wait for a lock one of the ended ones has are told
+		 * so once its handle is closed. */
+		if (tries >= 20)
+			_threadReleaseExited();
+		svcSleepThread(10000000ULL);
+	}
+	return left;
+}
+
+/* The guest's memory, and the heap as it was. */
+static Result give_back_memory(void)
+{
+	const u64 pid_placeholder = 0;
+	MemoryInfo info;
+	u32 page_info;
+	u64 released;
+	void *heap;
+	Result rc = 0;
+
+	if (leaves && image_unmap(page_of((void *)image_lo), (image_hi - image_lo) / GX_PAGE))
+		return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+	for (u64 addr = alias_lo; addr < alias_hi; addr = info.addr + info.size) {
+		if (R_FAILED(rc = svcQueryMemory(&info, &page_info, addr)) ||
+		    (info.type == MemType_Heap && R_FAILED(rc = svcUnmapPhysicalMemory((void *)info.addr, info.size))))
+			return rc;
+	}
+	/* host_low_reserve()'s. */
+	if (serviceIsActive(&ro) &&
+	    R_FAILED(rc = serviceDispatchInOut(&ro, RO_RELEASE_JIT_CODE, pid_placeholder, released, .in_send_pid = true)))
+		return rc;
+	return svcSetHeapSize(&heap, heap_whole);
+}
+
+/* The first piece of the heap that something still holds on to: a service that
+ * has not let go yet, or a stack. 0 if there is none. */
+static u64 heap_in_use(MemoryInfo *info)
+{
+	u64 addr = (u64)envGetHeapOverrideAddr(), end = addr + envGetHeapOverrideSize();
+	u32 page_info;
+
+	for (; addr < end; addr = info->addr + info->size)
+		if (R_FAILED(svcQueryMemory(info, &page_info, addr)) || info->type != MemType_Heap ||
+		    info->perm != Perm_Rw || info->attr || info->ipc_refcount || info->device_refcount)
+			return addr;
+	return 0;
+}
+
+/*
+ * Back to the Homebrew Menu. It runs in this process, in the memory that was
+ * ours, and what we leave behind is in its way: its loader ends the process
+ * over a thread it does not know, and the menu needs the whole heap. So all of
+ * that goes, and is looked at before we return to the loader. Returns if it
+ * cannot be: the process has to end then (leave()).
+ */
+static void hand_back(void)
+{
+	static Thread guard_thread;
+	u64 begun = host_now_ns(), threads_free = 0, in_use;
+	MemoryInfo info;
+	int left;
+	Result rc = 0;
+
+	if (!heap_whole || R_FAILED(rc = threadCreate(&guard_thread, guard, NULL, NULL, 0x8000, 0x2B, -2))) {
+		host_log("gx: not back to the homebrew menu: %s (%#x)\n",
+			 heap_whole ? "no thread to watch over it" : "the heap was not made smaller", rc);
+		sync_log();
+		return;
+	}
+	guard_handle = guard_thread.handle;
+	threadStart(&guard_thread);
+
+	left = end_threads();
+	/* Whoever had these is gone. */
+	mutexInit(&print_lock);
+	mutexInit(&log_file_lock);
+	if (left) {
+		host_log("gx: not back to the homebrew menu: %d threads do not end\n", left);
+		report_stuck();
+		return;
+	}
+	_threadReleaseExited();
+	for (int i = 0; i < 100; i++) {
+		svcGetInfo(&threads_free, InfoType_FreeThreadCount, CUR_PROCESS_HANDLE, 0);
+		if (threads_free + 1 >= threads_free_before)   /* guard() */
+			break;
+		svcSleepThread(10000000ULL);
+	}
+	host_log("gx: the threads ended within %lu ms; the process may have %lu more, %lu when it began\n",
+		 (host_now_ns() - begun) / 1000000, threads_free, threads_free_before);
+	if (threads_free + 1 < threads_free_before)
+		host_log("gx: not back to the homebrew menu: a thread is left\n");
+	sync_log();   /* its own thread is gone: from here on nobody else does */
+	if (threads_free + 1 < threads_free_before)
+		return;
+
+	if (serviceIsActive(&root_image.s))
+		fsFileClose(&root_image);
+	appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
+	appletSetMediaPlaybackState(false);
+	serviceClose(&audio_device);
+	__nx_gpu_exit();
+	__nx_win_exit();
+	rc = give_back_memory();
+	if (R_FAILED(rc)) {
+		host_log("gx: not back to the homebrew menu: the memory cannot be given back (%#x)\n", rc);
+		sync_log();
+		return;
+	}
+	host_log("gx: back to the homebrew menu, after %lu ms\n", (host_now_ns() - begun) / 1000000);
+	sync_log();
+	if (log_file)
+		fclose(log_file);
+	log_file = NULL;
+	fsdevUnmountAll();
+	_serviceGuardCloseAll();
+	_gsvSyncExit();
+	handed_back = 1;
+	threadWaitForExit(&guard_thread);
+	threadClose(&guard_thread);
+
+	/* The services let go when they come to it. */
+	for (int i = 0; (in_use = heap_in_use(&info)) && i < 200; i++)
+		svcSleepThread(10000000ULL);
+	if (in_use) {
+		__appInit();
+		log_file = fopen(GX_DIR "/log.txt", "a");
+		host_log("gx: not back to the homebrew menu: %#lx+%#lx of the heap is in use (type %#x, attributes %#x, "
+			 "permission %#x, %u and %u references)\n", info.addr, info.size, info.type, info.attr, info.perm,
+			 info.ipc_refcount, info.device_refcount);
+		sync_log();
+		return;
+	}
+	svcSetThreadPriority(CUR_THREAD_HANDLE, main_priority);
+	svcSetThreadCoreMask(CUR_THREAD_HANDLE, main_core, main_cores);
+	__nx_exit(0, envGetExitFuncPtr());
+}
+#endif
+
+/* The start screen until Linux starts: the button pressed. */
+static char start_screen_ask(PadState *pad, const char *text, long done, const char *buttons)
+{
+	char pressed;
+
+	start_screen_set(text, done, buttons);
+	while (appletMainLoop()) {
+		padUpdate(pad);
+		if ((pressed = start_screen_pressed(pad)))
+			return pressed;
+		svcSleepThread(16666666ULL);
+	}
+	leave();   /* the HOME menu closes us, and waits for the process to end */
+}
+
+static void say_and_wait(PadState *pad, const char *text)
+{
+	start_screen_ask(pad, text, OVERLAY_START_WAITS, "+ Close");
+}
+
+static NX_NORETURN void close_program(void)
+{
+	console_off();
+#ifdef __SWITCH2__
+	hand_back();
+#endif
+	leave();   /* not a return: see __libnx_initheap() */
+}
+
+/* Another version of the program is on the card now: the homebrew menu's
+ * loader starts it once this one has ended. */
+static NX_NORETURN void start_again(PadState *pad, const char *done)
+{
+	static const char program[] = GX_DIR "/" UPDATE_PROGRAM;
+	char text[128];
+	Result rc = envSetNextLoad(program, program);
+
+	if (R_FAILED(rc)) {
+		host_log("gx: update: the loader cannot start %s (%#x)\n", program, rc);
+		snprintf(text, sizeof(text), "%s\n\nClose Stremio and start it again.", done);
+		say_and_wait(pad, text);
+	}
+	close_program();
+}
+
+/* Shows how far the update is. Returns whether it is installed; if not and
+ * why is not NULL afterwards, it failed, or else B was pressed. */
+static int install_update(PadState *pad, const char **why)
+{
+	struct update_status s;
+	char text[64];
+
+	update_install();
+	start_screen_set("Connecting", OVERLAY_START_WORKS, "B Stop");
+	for (;;) {
+		update_status(&s);
+		if (s.state >= UPDATE_INSTALLED)
+			break;
+		if (s.state == UPDATE_DOWNLOADING && s.total) {
+			snprintf(text, sizeof(text), "Downloading the update\n\n%lu of %lu MB", (unsigned long)(s.done >> 20),
+				 (unsigned long)(s.total >> 20));
+			mutexLock(&start_lock);
+			strcpy(start_text, text);
+			start_done = s.done * 100 / s.total;
+			mutexUnlock(&start_lock);
+		}
+		padUpdate(pad);
+		if (!appletMainLoop()) {   /* as in start_screen_ask() */
+			update_cancel();
+			leave();
+		}
+		if (start_screen_pressed(pad)) {
+			update_cancel();
+			update_status(&s);
+			*why = NULL;
+			return s.state == UPDATE_INSTALLED;
+		}
+		svcSleepThread(16666666ULL);
+	}
+	update_cancel();   /* its thread has ended */
+	*why = s.error;
+	return s.state == UPDATE_INSTALLED;
+}
+
+/* What there is to say about updates before Linux starts, whose image one
+ * replaces. */
+static void ask_about_updates(PadState *pad)
+{
+	char version[16], text[400];
+	const char *why;
+	int installed;
+
+	switch (update_begin(version)) {
+	case UPDATE_DID_NOT_START:
+		if (start_screen_ask(pad, "Stremio closed soon after the update\n\nTry version " GX_VERSION
+				     " again, or go back to the version you had before.",
+				     OVERLAY_START_WAITS, "A Try again\nB Go back") != 'B')
+			break;
+		if (update_go_back())
+			start_again(pad, "The version before is back");
+		say_and_wait(pad, "The version before cannot be put back\n\nThe file log.txt in /switch/nx2-stremio says why.");
+		close_program();
+	case UPDATE_OFFERED:
+		snprintf(text, sizeof(text), "Version %s is available\n\nYou have " GX_VERSION
+			 ". The update takes a minute or two, and you stay signed in.", version);
+		if (start_screen_ask(pad, text, OVERLAY_START_WAITS, "A Update\nB Not now") != 'A') {
+			update_later();
+			break;
+		}
+		while (!(installed = install_update(pad, &why)) && why &&
+		       start_screen_ask(pad, why, OVERLAY_START_WAITS, "A Try again\nB Not now") == 'A')
+			;
+		if (!installed)
+			break;
+		start_again(pad, "The update is installed");
+	}
+	start_screen_set("Starting", OVERLAY_START_WORKS, NULL);
+}
+
+/* Linux and the programs on it are spread over more addresses than a process
+ * of 36 bits (64 GB) has. The homebrew menu, and what is started from it, has
+ * as many as the game it was opened with: 39 bits (512 GB) from a Switch 2
+ * game. Says so and waits for + if these are too few; returns whether they
+ * are enough. */
 static int enough_addresses(PadState *pad)
 {
 	u64 size = 0;
@@ -5564,63 +7488,130 @@ static int enough_addresses(PadState *pad)
 	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
 	if (size >= (256ULL << 30))
 		return 1;
-	printf("Chromium NX\n\n"
-	       "Chromium needs a 39-bit address space, and this one is smaller\n"
-	       "(%lu GB of addresses, 512 GB are needed).\n\n"
-	       "Install Chromium NX as a forwarder with Sphaira, choosing a\n"
-	       "39-bit address space for it, then start it from the HOME menu.\n\n"
-	       "+: quit\n", (unsigned long)(size >> 30));
-	while (appletMainLoop()) {
-		consoleUpdate(NULL);
-		padUpdate(pad);
-		if (padGetButtonsDown(pad) & HidNpadButton_Plus)
-			break;
-		svcSleepThread(16666666ULL);
+	say_and_wait(pad, "Stremio cannot run from here\n\nHold R while you open a Switch 2 game, then start Stremio from the "
+		     "homebrew menu.");
+	return 0;
+}
+
+/* A file that Stremio needs next to the program. */
+static int is_there(const char *name, PadState *pad)
+{
+	char path[512], text[400];
+	struct stat st;
+
+	snprintf(path, sizeof(path), GX_DIR "/%s", name);
+	if (!stat(path, &st))
+		return 1;
+	host_log("gx: %s: %s\n", path, strerror(errno));
+	snprintf(text, sizeof(text), "A file is missing on the SD card\n\n"
+		 "Copy it from the download to\n/switch/nx2-stremio/%s", name);
+	say_and_wait(pad, text);
+	return 0;
+}
+
+extern const unsigned char empty_disk[], empty_disk_end[];   /* data.S */
+
+/* The app's data, NAME next to the program: an empty disk at the first start,
+ * which is in place only once it is whole. It is not in the download, where a
+ * copy of the folder for an update would take the place of the one in use. */
+static int have_data(const char *name, PadState *pad)
+{
+	char path[512], new[520];
+	struct stat st;
+	z_stream z = { .next_in = (Bytef *)empty_disk, .avail_in = empty_disk_end - empty_disk };
+	size_t size = 1 << 20;
+	unsigned char *piece;
+	int state, written = 1;
+	FILE *f;
+
+	snprintf(path, sizeof(path), GX_DIR "/%s", name);
+	if (!stat(path, &st))
+		return 1;
+	host_log("gx: %s is made\n", path);
+	snprintf(new, sizeof(new), "%s.new", path);
+	piece = malloc(size);
+	f = fopen(new, "wb");
+	state = piece && f ? inflateInit2(&z, MAX_WBITS + 16) : Z_MEM_ERROR;   /* a gzip file */
+	while (state == Z_OK && written) {
+		z.next_out = piece;
+		z.avail_out = size;
+		state = inflate(&z, Z_NO_FLUSH);
+		written = fwrite(piece, 1, size - z.avail_out, f) == size - z.avail_out;
 	}
+	inflateEnd(&z);
+	free(piece);
+	if (f && fclose(f))
+		written = 0;
+	if (state == Z_STREAM_END && written && !rename(new, path))
+		return 1;
+	host_log("gx: %s: %d, %s\n", new, state, strerror(errno));
+	remove(new);
+	say_and_wait(pad, "The SD card cannot be written to\n\nStremio keeps its data there. It needs 400 MB of free space.");
 	return 0;
 }
 
 int main(int argc, char **argv)
 {
 	static Thread display_thread, watchdog_thread, probe_thread;
+	u64 begun = host_now_ns(), opened;
 	PadState pad;
-	int choice;
+	int choice = 0;
+	Result r = 0;
+#ifdef __SWITCH2__
+	int to_menu;
+#endif
 
 	cores_init();
-	if (!browser_mode) {
-		extern int launcher_main(int argc, char **argv);
-
-		return launcher_main(argc, argv);
-	}
 #ifdef __SWITCH2__
 	/* Before any thread: their stacks go anywhere in the stack region. */
 	images_reserve();
+	svcGetThreadPriority(&main_priority, CUR_THREAD_HANDLE);
+	svcGetThreadCoreMask(&main_core, &main_cores, CUR_THREAD_HANDLE);
 #endif
-	consoleInit(NULL);
 	/* Any number of players, so that Joy-Con taken off, put back or paired
 	 * while we run are let in (with one, only the HOME menu takes them);
 	 * all of them read as one pad. */
 	padConfigureInput(8, HidNpadStyleSet_NpadStandard);
 	padInitializeAny(&pad);
-	if (!enough_addresses(&pad)) {
-		consoleExit(NULL);
-		leave();   /* not a return: see __libnx_initheap() */
-	}
 	mkdir(GX_DIR, 0777);
 	read_commands();
 	/* A menu only when there is something to choose, or when L is held. */
 	padUpdate(&pad);
-	choice = command_count > 1 || (padGetButtons(&pad) & HidNpadButton_L) ? menu(&pad) : 0;
-	if (choice < 0) {
-		consoleExit(NULL);
-		leave();   /* not a return: see __libnx_initheap() */
+	if (command_count > 1 || (padGetButtons(&pad) & HidNpadButton_L)) {
+		console_back();
+		choice = menu(&pad);
+		if (choice < 0)
+			close_program();
+		consoleClear();
 	}
-	consoleClear();
-	log_file = fopen(GX_DIR "/chromium-nx.log", "w");
-	/* Written in large pieces once things run: see host_console_write(). */
-	if (log_file)
+	/* Before all that takes time: the screen is black until then. */
+	if (strstr(commands[choice], "-w "))
+		r = start_screen_open();
+	else
+		console_back();
+	opened = host_now_ns();
+	if (R_SUCCEEDED(threadCreate(&display_thread, display, NULL, NULL, 0x8000, 0x2C, -2))) {
+		free_cores(display_thread.handle);
+		know_thread(display_thread.handle, "display");
+		threadStart(&display_thread);
+	}
+	if (!enough_addresses(&pad))
+		close_program();
+	log_file = fopen(GX_DIR "/log.txt", "w");
+	if (log_file) {
+		static Thread writer;
+
 		setvbuf(log_file, NULL, _IOFBF, 64 << 10);
+		if (R_SUCCEEDED(threadCreate(&writer, log_writer, NULL, NULL, 0x8000, 0x2C, -2))) {
+			free_cores(writer.handle);
+			know_thread(writer.handle, "log");
+			threadStart(&writer);
+		} else {
+			host_log("gx: no thread for the log: it is written once it is full or synced\n");
+		}
+	}
 	booster_start();   /* its thread logs: once there is a log */
+	host_log("gx: the screen was open %lu ms after the program began (%#x)\n", (opened - begun) / 1000000, r);
 	host_log("gx: %d cores (mask %#lx)\n", core_count, (unsigned long)cores);
 #ifdef __SWITCH2__
 	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
@@ -5706,12 +7697,16 @@ int main(int argc, char **argv)
 		else
 			guest_argv[guest_argc++] = word;
 	}
+	if (wayland)
+		ask_about_updates(&pad);
+	if ((root_image_name && !is_there(root_image_name, &pad)) || (profile_name && !have_data(profile_name, &pad)))
+		close_program();
 	if (!guest_argc)
 		guest_argv[guest_argc++] = "/bin/hello";
 	/* The console's theme, which Chromium has no way to ask about here (it
 	 * asks GTK or the desktop over D-Bus): dark, its windows and the pages'
 	 * prefers-color-scheme are dark too, as its "Device" setting means. */
-	if (wayland && guest_argc < MAX_ARGS) {
+	if (browser && guest_argc < MAX_ARGS) {
 		ColorSetId theme = ColorSetId_Light;
 
 		if (R_SUCCEEDED(setsysInitialize())) {
@@ -5730,7 +7725,7 @@ int main(int argc, char **argv)
 		tv_screen();
 	if (start_full_screen && !tv_mode && guest_argc < MAX_ARGS)
 		guest_argv[guest_argc++] = "--start-fullscreen";
-	if (tv_mode && guest_argc + 2 <= MAX_ARGS) {
+	if (tv_mode && browser && guest_argc + 2 <= MAX_ARGS) {
 		static char features[1024];
 
 		/* Nor does it say what Chromium it is in other headers (client
@@ -5753,11 +7748,6 @@ int main(int argc, char **argv)
 	 * threadGetSelf() is not what LKL needs it to be (see nro/source/main.c). */
 	free_cores(CUR_THREAD_HANDLE);
 	know_thread(envGetMainThreadHandle(), "main");
-	if (R_SUCCEEDED(threadCreate(&display_thread, display, NULL, NULL, 0x8000, 0x2C, -2))) {
-		free_cores(display_thread.handle);
-		know_thread(display_thread.handle, "display");
-		threadStart(&display_thread);
-	}
 	/* These two at the guest's priority, the lowest: what they do every ten
 	 * seconds (asking the kernel about every block of memory, writing the
 	 * log to the card) took the processor from the guest's threads for as
@@ -5796,13 +7786,16 @@ int main(int argc, char **argv)
 			threadStart(&profiler_thread);
 		}
 	}
-	if (start_thread(run, NULL, MAIN_STACK))
-		printf("gx: cannot start\n");
+	if (start_thread(run, NULL, MAIN_STACK)) {
+		host_log("gx: cannot start\n");
+		crashed = 1;
+	}
 
 	while (appletMainLoop()) {
 		padUpdate(&pad);
 		if (wayland && !stay_720p)
 			tv_screen();
+		start_screen_pressed(&pad);   /* gx_start_ask() waits for it */
 		/* With a window, + opens the overlay and Quit is in it. */
 		if (!wayland && (padGetButtonsDown(&pad) & HidNpadButton_Plus))
 			break;
@@ -5818,8 +7811,10 @@ int main(int argc, char **argv)
 		}
 		svcSleepThread(16666666ULL);
 	}
-	/* Kernel and guest threads cannot be stopped one by one; ending the
-	 * process is the only clean way out (back to the HOME menu). */
+#ifdef __SWITCH2__
+	/* Not when the HOME menu closes us: it waits for the process to end. */
+	to_menu = __atomic_load_n(&quit_wanted, __ATOMIC_SEQ_CST);
+#endif
 	/* A browser first: asked to close, it writes what it was keeping in
 	 * memory (cookies among it) and ends by itself. */
 	if (wayland) {
@@ -5831,18 +7826,26 @@ int main(int argc, char **argv)
 	leaving = 1;
 	for (int i = 0; i < 500 && profile_mounted && !left; i++)
 		svcSleepThread(10000000ULL);   /* five seconds at most: the kernel may be stuck */
-	for (int i = 0; i < 100 && !mutexTryLock(&print_lock); i++)
-		svcSleepThread(10000000ULL);   /* not for ever: its holder may be stuck */
-	if (log_file)
-		fclose(log_file);
-	if (profile_image.file && mutexTryLock(&profile_image.lock))
-		fclose(profile_image.file);
+	if (serviceIsActive(&profile_image.s)) {
+		fsFileFlush(&profile_image);
+		fsFileClose(&profile_image);
+	}
+	int locked = 0;
+	for (int i = 0; i < 100 && !(locked = mutexTryLock(&print_lock)); i++)
+		svcSleepThread(10000000ULL);
+	if (locked)
+		mutexUnlock(&print_lock);
+	else
+		mutexInit(&print_lock);   /* its holder is stuck */
+	sync_log();
 	/* Back to the launcher: the program started again, as its title does
 	 * it (no --browser, no launch.txt: the launcher). Only a title can; from
 	 * the album, Quit. Not on the Switch 2, where the title is the game the
 	 * Homebrew loader was started from (kaiHEN): the game would start. */
 #ifdef __SWITCH2__
 	to_launcher = 0;
+	if (to_menu)
+		hand_back();
 #endif
 	if (to_launcher && (appletGetAppletType() == AppletType_Application ||
 			    appletGetAppletType() == AppletType_SystemApplication) &&

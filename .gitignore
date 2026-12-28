@@ -1,6 +1,8 @@
 # what the build makes
 /out/
-/projects/
+/projects/android_translation_layer/
+/projects/art_standalone/
+/projects/ffmpeg/
 /nx2-stremio.nro
 /nx2-stremio.img
 __pycache__/

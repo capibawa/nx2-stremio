@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * gx - guest executor: runs dynamically linked, multi-threaded aarch64 Linux
  * programs on top of LKL, in one address space and without a host MMU API
@@ -24,6 +25,7 @@
 #define GX_MAP_SHARED 0x01
 #define GX_MAP_FIXED 0x10
 #define GX_MAP_ANONYMOUS 0x20
+#define GX_MAP_NORESERVE 0x4000
 #define GX_MAP_FIXED_NOREPLACE 0x100000
 
 #define GX_ENOENT 2
@@ -62,12 +64,19 @@ struct gx_thread {
 	 * first arguments, for gx_report_threads(). */
 	volatile long nr;
 	volatile uint64_t args[4];
+	struct gx_frame *frame;
 	/* For the same report: what the host knows the thread as, the name the
 	 * guest gave it, and what it had used when last reported. */
 	uint64_t host_id;
+	int kernel_tid;          /* the kernel's id of this thread */
 	char name[16];
 	uint64_t syscalls, reported_syscalls, reported_cpu_ns;
+	uint64_t alt_stack[3];   /* sigaltstack()'s stack_t */
+	uint64_t blocked;        /* rt_sigprocmask()'s set */
+	uint64_t own_stack[2];   /* address and length it unmapped, to do as it ends */
 };
+
+#define GX_SS_DISABLE 2   /* in alt_stack[1]: no signal stack */
 
 #define GX_MAX_THREADS 256
 struct gx_tp_slot {
@@ -76,11 +85,13 @@ struct gx_tp_slot {
 };
 extern struct gx_tp_slot gx_tp_tab[GX_MAX_THREADS];
 extern struct gx_thread *gx_main_thread;
+extern uint64_t gx_main_stack;   /* where the main thread's stack starts (its lowest address) */
 
 /* Syscalls of gx itself, for guest libraries that forward to the host
  * (guest/hostlib.c). */
 #define GX_SYS_HOST_SYMBOL 0x47580001 /* (name): address of a host function, or 0 */
 #define GX_SYS_HOSTCALL 0x47580002    /* (0): gx_hostcall; (1): what to call for a missing function */
+#define GX_SYS_ASK_TEXT 0x47580003    /* (text, room): edit it with the on-screen keyboard; 1 if it was */
 
 /* tramp.S */
 void gx_svc_trampoline(void);
@@ -92,6 +103,18 @@ int gmem_init(void);
 long gmem_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, uint64_t off);
 long gmem_munmap(uint64_t addr, uint64_t len);
 long gmem_mprotect(uint64_t addr, uint64_t len, int prot);
+/* The program is gone: all of its memory is free again. */
+void gmem_forget(void);
+/* gmem_low.c: the block below 4 GB, if the host has one. */
+int gmem_low_init(void);
+void gmem_low_forget(void);
+int gmem_low_has(uint64_t addr, uint64_t len);
+long gmem_low_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, uint64_t off);
+long gmem_low_munmap(uint64_t addr, uint64_t len);
+long gmem_low_mprotect(uint64_t addr, uint64_t len, int prot);
+long gmem_low_madvise(uint64_t addr, uint64_t len, int advice);
+long gmem_low_msync(uint64_t addr, uint64_t len);
+long gmem_mincore(uint64_t addr, uint64_t len, uint8_t *vec);
 long gmem_brk(uint64_t addr);
 long gmem_madvise(uint64_t addr, uint64_t len, int advice);
 /* Whether the guest may read (or write) all of [addr, addr+len). */
@@ -122,15 +145,19 @@ int gx_exec(const char *path, int argc, char **argv, char **envp);
 extern char gx_exe_path[256];   /* what /proc/self/exe points to */
 
 /* gsys.c */
+struct lkl_disk;
+void gx_fill_disk(const char *path, struct lkl_disk *disk);
 long gx_do_syscall(struct gx_frame *frame);
+void gx_seed_random(void);   /* once /dev/random is there */
 /* Says where every guest thread is: what a host shows when the guest seems
  * stuck. */
 void gx_report_threads(void);
 void gx_report_syscall_cost(void);
-/* Says how the kernel's own memory is doing (its /proc/meminfo, in short):
+/* Looks how the kernel's own memory is doing (its /proc/meminfo, in short), and
+ * has it let go of what it cached when little is left. "say": into the log too.
  * files of its memory filesystems and its network buffers all come out of
  * what it was started with, and it panics when that is gone. */
-void gx_report_kernel_memory(void);
+void gx_check_kernel_memory(int say);
 extern int gx_trace;
 /* How many processors the guest is told about; to be called once the kernel
  * runs and its /sys is mounted, before the guest starts. One by default. */
@@ -151,6 +178,15 @@ int host_reserved_hole(int index, void **addr, size_t *len);
  * range of the arena; a host without such limits gives all of it for both. */
 enum { GX_ARENA_DATA, GX_ARENA_IMAGES };
 void host_arena_window(int kind, uint64_t *start, uint64_t *end);
+/* Memory below 4 GB, readable and writable for good; NULL if none. LOW_SIZE of
+ * it: what Android's runtime reserves for a heap of JAVA_HEAP_MB (as much again
+ * for large objects, and 64 MB to spare; a third, to move objects to when the
+ * heap is in pieces, is turned off in DEFAULT_COMMAND). 512 MB is what an Android TV gives an app
+ * that asks for a large heap, as Stremio does: its player alone keeps up to
+ * 144 MB of a film, and 256 MB in all left little for the rest. */
+#define JAVA_HEAP_MB 512
+#define LOW_SIZE ((2UL * JAVA_HEAP_MB + 64) << 20)
+void *host_low_reserve(size_t *len);
 int host_commit(void *addr, size_t len, int prot);   /* zero-filled */
 int host_protect(void *addr, size_t len, int prot);
 int host_decommit(void *addr, size_t len);
@@ -193,12 +229,23 @@ uint64_t host_thread_self(void);
 uint64_t host_thread_cpu_ns(uint64_t thread);
 void host_exit(int code) __attribute__((noreturn));
 void host_console_write(int fd, const void *buf, size_t len);
+/* print.c: what the guest writes to its output goes to the console through this. */
+struct gx_iovec { void *base; uint64_t len; };
+long gx_print(int fd, const struct gx_iovec *iov, int count);
 uint64_t host_hwcap(int which);
+/* The Cortex-A57 of the Switch: fp, asimd, aes, pmull, sha1, sha2, crc32. The
+ * A78C of the Switch 2 also: atomics, fphp, asimdhp, asimdrdm, lrcpc, asimddp. */
+#define GX_HWCAP_A57 0xfb
+#define GX_HWCAP_A78C (GX_HWCAP_A57 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12 | 1 << 15 | 1 << 20)
 uint64_t host_now_ns(void);   /* a clock that only goes forward */
 void host_random(void *buf, size_t len);
 /* A host function the guest may call through gx_hostcall (EGL, GLES), or NULL. */
 void *host_symbol(const char *name);
 void host_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* Around something that may end the program: 0 if this build began it before
+ * and never got to the end. That stays so until the file is deleted. */
+int host_trial_begin(const char *name);
+void host_trial_end(const char *name);
 /* A page is loading (1) or done (0): a host that can make the processor go
  * faster for a while does, then. */
 void host_busy(int on);
@@ -208,6 +255,17 @@ struct host_cond;
 struct host_lock *host_lock_new(void);
 void host_lock_acquire(struct host_lock *l);
 void host_lock_release(struct host_lock *l);
+/* The lock at `at`, made by whoever needs it first. */
+static inline struct host_lock *host_lock_once(struct host_lock **at)
+{
+	struct host_lock *made, *none = NULL;
+
+	if (!__atomic_load_n(at, __ATOMIC_ACQUIRE)) {
+		made = host_lock_new();
+		__atomic_compare_exchange_n(at, &none, made, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	}
+	return *at;
+}
 struct host_cond *host_cond_new(void);
 /* Waits at most ns nanoseconds (forever if ns < 0). Returns 0, or 1 on timeout. */
 int host_cond_wait(struct host_cond *c, struct host_lock *l, int64_t ns);
