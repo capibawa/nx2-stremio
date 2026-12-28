@@ -3121,10 +3121,10 @@ index 915bb93..2fc8d75 100644
  	return _INTPTR(stub_node);
 diff --git a/src/api-impl-jni/graphics/painting.c b/src/api-impl-jni/graphics/painting.c
 new file mode 100644
-index 0000000..2fa6561
+index 0000000..8453fce
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.c
-@@ -0,0 +1,1333 @@
+@@ -0,0 +1,1407 @@
 +/*
 + * GTK's cairo renderer copies every picture out of its texture each time it is
 + * drawn. Here a texture keeps a cairo surface over its own pixels. GTK has no
@@ -3572,7 +3572,27 @@ index 0000000..2fa6561
 +	cairo_close_path(cr);
 +}
 +
++/* to whole pixels, as Android does it */
++static gboolean clip_as_node(GskRenderNode *node, cairo_t *cr)
++{
++	const graphene_rect_t *clip = gsk_clip_node_get_clip(node);
++	double x1 = clip->origin.x, y1 = clip->origin.y, x2 = x1 + clip->size.width, y2 = y1 + clip->size.height;
++	cairo_matrix_t matrix;
++
++	cairo_get_matrix(cr, &matrix);
++	if (gsk_clip_node_get_snap(node) != GSK_RECT_SNAP_NONE || matrix.xy != 0 || matrix.yx != 0)
++		return FALSE;
++	cairo_matrix_transform_point(&matrix, &x1, &y1);
++	cairo_matrix_transform_point(&matrix, &x2, &y2);
++	cairo_identity_matrix(cr);
++	cairo_rectangle(cr, round(x1), round(y1), round(x2) - round(x1), round(y2) - round(y1));
++	cairo_clip(cr);
++	cairo_set_matrix(cr, &matrix);
++	return TRUE;
++}
++
 +static void draw_clipped(GskRenderNode *node, const GskRoundedRect *clip, cairo_t *cr, struct cairo_data *data);
++static gboolean draw_shadow(GskRenderNode *node, const GskRoundedRect *clip, cairo_t *cr, struct cairo_data *data);
 +
 +/* without those outside of what is being drawn; clip can be NULL */
 +static void draw_children(GskRenderNode *container, const GskRoundedRect *clip, cairo_t *cr, struct cairo_data *data)
@@ -3633,6 +3653,17 @@ index 0000000..2fa6561
 +		draw_children(node, clip, cr, data);
 +		return;
 +	}
++	if (type == GSK_CLIP_NODE) {
++		cairo_save(cr);
++		gboolean clipped = clip_as_node(node, cr);
++		if (clipped)
++			draw_clipped(gsk_clip_node_get_child(node), clip, cr, data);
++		cairo_restore(cr);
++		if (clipped)
++			return;
++	}
++	if (type == GSK_OUTSET_SHADOW_NODE && draw_shadow(node, clip, cr, data))
++		return;
 +	if (type == GSK_ROUNDED_CLIP_NODE && smaller_clip(gsk_rounded_clip_node_get_clip(node), clip, &both)) {
 +		draw_clipped(gsk_rounded_clip_node_get_child(node), &both, cr, data);
 +		return;
@@ -3651,25 +3682,6 @@ index 0000000..2fa6561
 +		draw_node(node, cr, data);
 +	}
 +	cairo_restore(cr);
-+}
-+
-+/* to whole pixels, as Android does it */
-+static gboolean clip_as_node(GskRenderNode *node, cairo_t *cr)
-+{
-+	const graphene_rect_t *clip = gsk_clip_node_get_clip(node);
-+	double x1 = clip->origin.x, y1 = clip->origin.y, x2 = x1 + clip->size.width, y2 = y1 + clip->size.height;
-+	cairo_matrix_t matrix;
-+
-+	cairo_get_matrix(cr, &matrix);
-+	if (gsk_clip_node_get_snap(node) != GSK_RECT_SNAP_NONE || matrix.xy != 0 || matrix.yx != 0)
-+		return FALSE;
-+	cairo_matrix_transform_point(&matrix, &x1, &y1);
-+	cairo_matrix_transform_point(&matrix, &x2, &y2);
-+	cairo_identity_matrix(cr);
-+	cairo_rectangle(cr, round(x1), round(y1), round(x2) - round(x1), round(y2) - round(y1));
-+	cairo_clip(cr);
-+	cairo_set_matrix(cr, &matrix);
-+	return TRUE;
 +}
 +
 +static void draw_clip(GskRenderNode *node, cairo_t *cr, struct cairo_data *data)
@@ -4309,11 +4321,20 @@ index 0000000..2fa6561
 +	}
 +}
 +
++/* what is left of a blurred edge's shadow so many sigmas beyond it, or (negative) within: erfc(sigmas / sqrt(2)) / 2, which takes longer than all else here */
++static double beyond[2 * 4 * 32 + 2];
++static double share_beyond(double sigmas)
++{
++	double place = (CLAMP(sigmas, -4, 4) + 4) * 32;
++	int i = place;
++	return beyond[i] + (place - i) * (beyond[i + 1] - beyond[i]);
++}
++
 +/* how much of each pixel in a row or a column lies between two edges, blurred or (sigma 0) sharp */
 +static void cover(double *share, int n, double from, double to, double sigma)
 +{
 +	for (int i = 0; i < n; i++)
-+		share[i] = sigma ? (erf((i + 0.5 - from) / (sigma * M_SQRT2)) - erf((i + 0.5 - to) / (sigma * M_SQRT2))) / 2
++		share[i] = sigma ? share_beyond((i + 0.5 - to) / sigma) - share_beyond((i + 0.5 - from) / sigma)
 +		                 : MAX(0, MIN(i + 1, to) - MAX(i, from));
 +}
 +
@@ -4332,13 +4353,35 @@ index 0000000..2fa6561
 +	return box->radius > 0 && dx > 0 && dy > 0;
 +}
 +
++/* what is outside of the box goes away */
++static void cut_to(const struct box *box, guint8 *pixels, int stride, int width, int height)
++{
++	cover(box->column, width, box->x1, box->x2, 0);
++	cover(box->row, height, box->y1, box->y2, 0);
++	for (int y = 0; y < height; y++, pixels += stride) {
++		double inset = y > box->y1 + box->radius && y + 1 < box->y2 - box->radius ? 0 : box->radius;
++		int whole_x1 = box->row[y] < 1 ? width : CLAMP(ceil(box->x1 + inset), 0, width), whole_x2 = CLAMP(floor(box->x2 - inset), whole_x1, width);
++		for (int x = 0; x < width; x++) {
++			if (x == whole_x1)
++				x = whole_x2;
++			if (x == width)
++				break;
++			double distance, covered = box->column[x] * box->row[y];
++			if (at_corner(box, x, y, &distance))
++				covered = CLAMP(0.5 - distance, 0, 1);
++			pixels[x] = pixels[x] * covered + 0.5;
++		}
++	}
++}
++
 +/*
 + * The shadow of a box: a pixel's share is that of its row times that of its
 + * column, at a round corner it depends on the distance. GTK blurs masks for nine
 + * parts, whose edges lie between pixels if the box is enlarged: that took 32 ms
-+ * for the card of a chosen source.
++ * for the card of a chosen source. FALSE if this one is of a kind that is not
++ * worked out here. clip: a round one around it, or NULL.
 + */
-+static void draw_outset_shadow(GskRenderNode *node, cairo_t *cr, struct cairo_data *data)
++static gboolean draw_shadow(GskRenderNode *node, const GskRoundedRect *clip, cairo_t *cr, struct cairo_data *data)
 +{
 +	const GskRoundedRect *outline = gsk_outset_shadow_node_get_outline(node);
 +	const GdkRGBA *color = gsk_outset_shadow_node_get_color(node);
@@ -4350,28 +4393,37 @@ index 0000000..2fa6561
 +	cairo_matrix_t to_pixels;
 +	double x1, y1, x2, y2;
 +
-+	for (int i = 0; i < 4; i++)
++	for (int i = 0; i < 4; i++) {
 +		known = known && outline->corner[i].width == radius && outline->corner[i].height == radius;
-+	gsk_render_node_get_bounds(node, &bounds);
-+	if (!known || data->color_state != gdk_color_state_get_srgb() || !find_place(cr, &bounds, &place, &to_pixels) || fabs(to_pixels.xx - to_pixels.yy) > 0.001) {
-+		gtk_draw_outset_shadow(node, cr, data);
-+		return;
++		known = known && (!clip || (clip->corner[i].width == clip->corner[0].width && clip->corner[i].height == clip->corner[0].width));
 +	}
++	gsk_render_node_get_bounds(node, &bounds);
++	if (!known || data->color_state != gdk_color_state_get_srgb() || !find_place(cr, &bounds, &place, &to_pixels) || fabs(to_pixels.xx - to_pixels.yy) > 0.001)
++		return FALSE;
 +	cairo_save(cr);
 +	cairo_rectangle(cr, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
 +	cairo_clip(cr);
 +	cairo_get_matrix(cr, &to_pixels);
 +	cairo_identity_matrix(cr);
++	double scale = to_pixels.xx;
++	struct box edge = {}; /* the round clip */
++	if (clip) {
++		edge.x1 = scale * clip->bounds.origin.x + to_pixels.x0, edge.x2 = edge.x1 + scale * clip->bounds.size.width;
++		edge.y1 = scale * clip->bounds.origin.y + to_pixels.y0, edge.y2 = edge.y1 + scale * clip->bounds.size.height;
++		edge.radius = scale * clip->corner[0].width;
++		cairo_rectangle(cr, floor(edge.x1), floor(edge.y1), ceil(edge.x2) - floor(edge.x1), ceil(edge.y2) - floor(edge.y1));
++		cairo_clip(cr);
++	}
 +	cairo_clip_extents(cr, &x1, &y1, &x2, &y2);
 +	int left = floor(x1), top = floor(y1), width = ceil(x2) - left, height = ceil(y2) - top;
 +	if (width <= 0 || height <= 0 || outline->bounds.size.width + 2 * spread <= 0 || outline->bounds.size.height + 2 * spread <= 0) {
 +		cairo_restore(cr);
-+		return;
++		return TRUE;
 +	}
 +	cairo_translate(cr, left, top);
 +
-+	double scale = to_pixels.xx, x = scale * outline->bounds.origin.x + to_pixels.x0 - left, y = scale * outline->bounds.origin.y + to_pixels.y0 - top;
-+	double *shares = g_new(double, 2 * (width + height));
++	double x = scale * outline->bounds.origin.x + to_pixels.x0 - left, y = scale * outline->bounds.origin.y + to_pixels.y0 - top;
++	double *shares = g_new(double, 3 * (width + height));
 +	struct box box = { x, y, x + scale * outline->bounds.size.width, y + scale * outline->bounds.size.height, scale * radius, shares, shares + width };
 +	double dx = scale * gsk_outset_shadow_node_get_dx(node), dy = scale * gsk_outset_shadow_node_get_dy(node);
 +	shares += width + height;
@@ -4383,13 +4435,19 @@ index 0000000..2fa6561
 +	cover(box.row, height, box.y1, box.y2, 0);
 +	cover(shadow.column, width, shadow.x1, shadow.x2, sigma);
 +	cover(shadow.row, height, shadow.y1, shadow.y2, sigma);
++	shares += width + height;
++	edge = (struct box){ edge.x1 - left, edge.y1 - top, edge.x2 - left, edge.y2 - top, edge.radius, shares, shares + width };
 +
-+	/* no shadow in the box: its whole pixels are left out, those on its edges have a part of it */
++	/* no shadow in the box: its whole pixels are left out, but for the round corners, those on its edges have a part of it */
 +	int hole_x1 = CLAMP(ceil(box.x1), 0, width), hole_x2 = CLAMP(floor(box.x2), hole_x1, width);
 +	int hole_y1 = CLAMP(ceil(box.y1 + box.radius), 0, height), hole_y2 = CLAMP(floor(box.y2 - box.radius), hole_y1, height);
++	int middle_x1 = CLAMP(ceil(box.x1 + box.radius), 0, width), middle_x2 = CLAMP(floor(box.x2 - box.radius), middle_x1, width);
++	int middle_y1 = CLAMP(ceil(box.y1), 0, hole_y1), middle_y2 = CLAMP(floor(box.y2), hole_y2, height);
 +	cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
 +	cairo_rectangle(cr, 0, 0, width, height);
 +	cairo_rectangle(cr, hole_x1, hole_y1, hole_x2 - hole_x1, hole_y2 - hole_y1);
++	cairo_rectangle(cr, middle_x1, middle_y1, middle_x2 - middle_x1, hole_y1 - middle_y1);
++	cairo_rectangle(cr, middle_x1, hole_y2, middle_x2 - middle_x1, middle_y2 - hole_y2);
 +	cairo_clip(cr);
 +
 +	cairo_surface_t *mask = cairo_image_surface_create(CAIRO_FORMAT_A8, width, height);
@@ -4405,24 +4463,31 @@ index 0000000..2fa6561
 +	int from_y = MAX(box.y1 + box.radius, shadow.y1 + shadow.radius), to_y = MIN(box.y2 - box.radius, shadow.y2 - shadow.radius);
 +	for (int y = 0; y < height; y++, pixels += stride) {
 +		guint32 outside = shadow.row[y] * (1 - box.row[y]) * 0xFFFF, inside = shadow.row[y] * box.row[y] * 0xFFFF;
-+		gboolean in_hole = y >= hole_y1 && y < hole_y2;
-+		for (int x = 0; x < (in_hole ? hole_x1 : width); x++)
++		gboolean in_hole = y >= hole_y1 && y < hole_y2, in_middle = !in_hole && y >= middle_y1 && y < middle_y2;
++		int gap_x1 = in_hole ? hole_x1 : in_middle ? middle_x1 : width, gap_x2 = in_hole ? hole_x2 : in_middle ? middle_x2 : width;
++		for (int x = 0; x < gap_x1; x++)
 +			pixels[x] = (above[x] * outside + beside[x] * inside + (1 << 23)) >> 24;
-+		for (int x = in_hole ? hole_x2 : width; x < width; x++)
-+			pixels[x] = (beside[x] * inside + (1 << 23)) >> 24;
++		for (int x = gap_x2; x < width; x++)
++			pixels[x] = (above[x] * outside + beside[x] * inside + (1 << 23)) >> 24;
 +		if (!radius || (y > from_y && y < to_y))
 +			continue;
 +		for (int x = 0; x < width; x++) {
++			if (x >= gap_x1 && x < gap_x2)
++				x = gap_x2;
 +			if (x > from_x && x < to_x)
 +				x = to_x;
++			if (x >= width)
++				break;
 +			double distance, share = shadow.column[x] * shadow.row[y], covered = box.column[x] * box.row[y];
-+			if (at_corner(&shadow, x, y, &distance))
-+				share = distance < 3 * sigma ? erfc(distance / (sigma * M_SQRT2)) / 2 : 0;
 +			if (at_corner(&box, x, y, &distance))
 +				covered = CLAMP(0.5 - distance, 0, 1);
++			if (covered < 1 && at_corner(&shadow, x, y, &distance))
++				share = share_beyond(distance / sigma);
 +			pixels[x] = share * (1 - covered) * 255 + 0.5;
 +		}
 +	}
++	if (clip)
++		cut_to(&edge, cairo_image_surface_get_data(mask), stride, width, height);
 +	cairo_surface_mark_dirty(mask);
 +	cairo_set_source_rgba(cr, color->red, color->green, color->blue, color->alpha);
 +	cairo_mask_surface(cr, mask, 0, 0);
@@ -4430,6 +4495,13 @@ index 0000000..2fa6561
 +	g_free(above);
 +	g_free(box.column);
 +	cairo_restore(cr);
++	return TRUE;
++}
++
++static void draw_outset_shadow(GskRenderNode *node, cairo_t *cr, struct cairo_data *data)
++{
++	if (!draw_shadow(node, NULL, cr, data))
++		gtk_draw_outset_shadow(node, cr, data);
 +}
 +
 +static draw_fn replace_draw(GType type, draw_fn draw)
@@ -4447,6 +4519,8 @@ index 0000000..2fa6561
 +		return;
 +	}
 +	surface_quark = g_quark_from_static_string("painting-surface");
++	for (int i = 0; i < G_N_ELEMENTS(beyond); i++)
++		beyond[i] = erfc((i / 32. - 4) / M_SQRT2) / 2;
 +	gtk_draw_texture = replace_draw(GSK_TYPE_TEXTURE_NODE, draw_texture);
 +	gtk_draw_text = replace_draw(GSK_TYPE_TEXT_NODE, draw_text);
 +	replace_draw(GSK_TYPE_CONTAINER_NODE, draw_container);
