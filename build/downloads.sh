@@ -8,7 +8,7 @@ get() { # ADDRESS FILE SHA-256: only a whole file gets its name
 }
 M=https://maven-central.storage-download.googleapis.com/maven2   # Google's copy of Maven Central, which itself refuses one request after another from some networks
 G=https://dl.google.com/android/repository
-read -r url size sum < ../../image/app; get $url stremio.apk $sum
+read -r url size sum < ../../image/usr/share/stremio/app; get $url stremio.apk $sum
 get $M/org/ow2/asm/asm/9.7/asm-9.7.jar asm.jar adf46d5e34940bdf148ecdd26a9ee8eea94496a72034ff7141066b3eea5c4e9d
 get $M/org/ow2/asm/asm-tree/9.7/asm-tree-9.7.jar asm-tree.jar 62f4b3bc436045c1acb5c3ba2d8ec556ec3369093d7f5d06c747eb04b56d52b1
 get $M/gnu/getopt/java-getopt/1.0.13/java-getopt-1.0.13.jar getopt.jar f09dc6369ffc4fe4362cbd49b6ac6c4a7471375ac5d884c71b0a625a889c38c4

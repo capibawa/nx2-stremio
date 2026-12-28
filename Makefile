@@ -35,8 +35,8 @@ release: all; bash build/in.sh tools 'bash build/release.sh'
 $L/container-%: build/containers/%/image; @docker image inspect $$(cat $<) > /dev/null 2>&1 || docker pull $$(cat $<) && touch $@
 
 # downloads, libraries and compilers
-$L/downloads: $L/container-tools build/downloads.sh build/console/font.py image/app; $(call in,tools,bash build/downloads.sh)
-$L/fonts: $L/container-tools build/fonts.sh build/image/unhint.py; $(call in,tools,bash build/fonts.sh)
+$L/downloads: $L/container-tools build/downloads.sh build/console/font.py image/usr/share/stremio/app; $(call in,tools,bash build/downloads.sh)
+$L/fonts: $L/downloads build/fonts.sh image/usr/share/atl/system/etc/fonts.xml $(call files,build/fonts); $(call in,tools,bash build/fonts.sh)
 $L/icu: $L/art build/icu.sh build/image/icudata.py; $(call in,tools,bash build/icu.sh)
 $L/libc: $L/container-tools build/libc.sh $(call files,src/libc); $(call in,tools,bash build/libc.sh)
 $L/wolfssl: $L/downloads build/wolfssl.sh $(call files,$(ART)/external/wolfssljni); $(call in,tools,bash build/wolfssl.sh)
@@ -60,6 +60,6 @@ $L/image: $L/fonts $L/icu $L/libc $L/start $L/layer-c $L/compile-layer $(GX)/ver
 $L/test-java: $L/image $(call files,test/java); $(call in,tools,bash test/java/run.sh)
 $L/test-libc: $L/libc $(call files,test/libc); $(call in,tools,bash test/libc/run.sh)
 $L/test-gx: $L/ffmpeg-pc $L/downloads build/pc.sh $(call files,$(GX)); $(call in,tests,bash build/pc.sh)
-$L/compile-app: $L/compile-layer image/compiler; $(call in,tools,bash build/compile.sh app)
+$L/compile-app: $L/compile-layer image/usr/share/stremio/compiler; $(call in,tools,bash build/compile.sh app)
 $L/test-server: $L/container-tests $L/downloads build/pretend.sh test/testca.py test/chain.py; $(call in,tests,bash build/pretend.sh)
 $L/test-image: $L/image $L/compile-app $L/test-server build/image-test.sh; $(call in,tools,bash build/image-test.sh)

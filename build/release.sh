@@ -5,7 +5,7 @@ set -eE -o pipefail; O=$PWD/out/release P=$PWD/out/release-parts; V=$(sed -n 's/
 packages=(/arm64/dev/lib/apk/db/installed out/image)   # Alpine's, and where to see which of them have something left in the image
 strings nx2-stremio.nro | grep -Fx "GX_VERSION=$V" > /dev/null || { echo "nx2-stremio.nro is not version $V: it was made with GX_VERSION. Delete out/log/console"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { git status --short; echo "A release is made of what is committed: commit these changes first"; exit 1; }
-read -r url _ < image/app; grep -qF "($url)" README.md || { echo "README.md has another address of Stremio's app than image/app"; exit 1; }
+read -r url _ < image/usr/share/stremio/app; grep -qF "($url)" README.md || { echo "README.md has another address of Stremio's app than image/usr/share/stremio/app"; exit 1; }
 rm -rf $P $O; mkdir -p $D/switch/nx2-stremio $R $O; cp nx2-stremio.{nro,img} $D/switch/nx2-stremio/
 
 python3 -I build/release/licences.py build/release/licences.md ${packages[@]} > $P/licences.md

@@ -7,7 +7,7 @@ R=out/test/$1 S=$2; shift 2; mkdir -p $R; rm -rf $R/frames; mkdir $R/frames; cp 
 P=${HTTPS_PROXY##*:}; P=${P%/}   # a proxy of this machine, or none
 port=$(python3 -Ic 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 timeout $((S+12)) python3 -I test/stremio.py $port ${P:-0} ${LOGIN:-20} $ANNOUNCE > $R/server.log 2>&1 & server=$!; sleep 1
-E=; while read l; do E="$E -e $l"; done < image/env.txt
+E=; while read l; do E="$E -e $l"; done < test/env.txt
 P=http://10.0.2.2:$port; E="$E -e HTTPS_PROXY=$P -e https_proxy=$P -e NO_PROXY=localhost,127.0.0.1"   # the only way out
 export GX_NO_SHARED=1 GX_KERNEL_ARGS="mem=192M loglevel=4 nohz=off" GX_FRAMES=$PWD/$R/frames GX=${GX:-/work/gx-out/gx}
 { timeout -s KILL $S qemu-aarch64 $GX -n -w -c 6 -p $R/home.ext4 $E -e NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt -e TZ=${ZONE:-America/New_York} -e LANG=${TALK:-en_US} ${XENV:+-e $XENV} "$@" \

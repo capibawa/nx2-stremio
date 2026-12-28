@@ -1,0 +1,42 @@
+# libraries.py IMAGE APP: into IMAGE/usr/lib, the libraries that the programs in IMAGE need, and those which Android's names stand for in the app's own ones
+# (APP/lib). They are Alpine's, but for those that are in IMAGE already. Each is there once, under the name that others ask for
+import glob,os,re,shutil,subprocess,sys
+image,app=sys.argv[1:]; ALPINE='/arm64/image/usr/lib/'; HERE=image+'/usr/lib/'
+# Nothing calls these: the console draws without EGL and GL, and only a desktop has printing, X11, passwords, GStreamer, pictures decoded by helper programs, settings,
+# ALSA, mounted disks, compressed fonts and symbol tables... So they are empty: they have just the names that others want of them, to be loaded.
+# A function that is called all the same says so in the log and returns 0
+EMPTY='''libEGL.so.1 libGL.so.1 libGLESv2.so.2 libcups.so.2 libsecret-1.so.0 libglycin-2.so.0 libharfbuzz-subset.so.0 libcairo-script-interpreter.so.2 libvulkan.so.1
+libtiff.so.6 libgstplay-1.0.so.0 libgstvideo-1.0.so.0 libgstreamer-1.0.so.0 libgstgl-1.0.so.0 libgstallocators-1.0.so.0
+libX11.so.6 libXext.so.6 libXrender.so.1 libXi.so.6 libXcursor.so.1 libXdamage.so.1 libXfixes.so.3 libXrandr.so.2 libXinerama.so.1 libxcb.so.1 libxcb-render.so.0 libxcb-shm.so.0
+libportal.so.1 libgudev-1.0.so.0 libasound.so.2 libcrypto.so.3 libelf.so.1 liblzma.so.5 libbz2.so.1 libbrotlidec.so.1 libgraphite2.so.3'''.split()
+GONE='''static long gone(const char *name)
+{
+	register long x8 __asm__("x8") = 64 /* write */, x0 __asm__("x0") = 2, x1 __asm__("x1") = (long)name, x2 __asm__("x2") = 0;
+	while (name[x2]) x2++;
+	__asm__ volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+	return 0;
+}
+'''
+def readelf(option,files): return subprocess.run(['llvm-readelf','-W',option,*files],stdout=subprocess.PIPE,text=True,check=True).stdout
+def symbols(files):   # (name, kind, whether it is in the file, size)
+    return [(p[7].split('@')[0],p[3],p[6]!='UND',int(p[2],0)) for p in map(str.split,readelf('--dyn-syms',files).splitlines()) if len(p)>=8 and p[0][:-1].isdigit()]
+def needs(files): return re.findall(r'NEEDED.*\[(.*)\]',readelf('-d',files))
+
+todo=glob.glob(image+'/usr/bin/*')+glob.glob(image+'/usr/lib/**/*.so*',recursive=True); here={os.path.basename(f) for f in todo}; ours=list(todo); empty=set(); at={}
+names=needs(todo)+[l.split()[1] for l in open(glob.glob(image+'/usr/share/bionic_translation/cfg.d/*')[0]) if l[0]!='#']+['libGL.so.1']   # libepoxy asks for the last while it runs
+while names:
+    n=names.pop()
+    if n in here or n.startswith('libc.musl'): continue   # the loader is the C library, too
+    here.add(n)
+    if n in EMPTY: empty.add(n); continue
+    real=os.path.realpath(ALPINE+n)
+    if real in at: os.symlink(at[real],HERE+n); continue   # one library with two names is loaded once
+    at[real]=n; shutil.copy2(real,HERE+n); ours.append(HERE+n); names+=needs([real])
+assert empty==set(EMPTY),set(EMPTY)-empty
+wanted={n for n,_,has,_ in symbols(ours+glob.glob(app+'/lib/*.so')) if not has}-{n for n,_,has,_ in symbols(ours) if has}|{'eglGetProcAddress'}
+for lib in sorted(empty):
+    has=sorted({n:(kind,size) for n,kind,has,size in symbols([ALPINE+lib]) if has and n in wanted}.items())
+    code=GONE+''.join(f'char {n}[{size}] __attribute__((aligned(16)));\n' if kind=='OBJECT' else f'long {n}(void) {{ return gone("empty library called: {lib} {n}\\n"); }}\n' for n,(kind,size) in has)
+    subprocess.run(['clang','--target=aarch64-alpine-linux-musl','-O1','-w','-shared','-fPIC','-nostdlib','-fno-builtin','-fuse-ld=lld','-Wl,-soname,'+lib,'-x','c','-','-o',HERE+lib],input=code,text=True,check=True)
+    print('empty:',lib,len(has))
+print('Alpine:',*sorted(at.values()))

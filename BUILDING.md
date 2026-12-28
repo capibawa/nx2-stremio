@@ -14,7 +14,7 @@ The build runs in containers with fixed versions of all tools and packages, so t
 | --- | --- |
 | `projects/` | chromium-nx (the Linux layer), the Android Translation Layer, art_standalone (Android's runtime) and FFmpeg, with our changes |
 | `src/` | The port's own programs, such as `start.c`, which downloads and launches Stremio |
-| `image/` | Configuration files for the image |
+| `image/` | The files of the image that are written by hand, in the folders they have there |
 | `build/` | Build scripts and containers |
 | `test/`, `tools/` | Tests and debugging tools |
 | `licences/` | Licences of every component in a build |
@@ -44,7 +44,7 @@ On the console, hold L while Stremio starts to open the debug menu.
 
 ### Stremio
 
-Put the new version's URL, size and SHA-256 in `image/app` and its URL in `README.md`, then run `make`.
+Put the new version's URL, size and SHA-256 in `image/usr/share/stremio/app` and its URL in `README.md`, then run `make`.
 
 ### Tools and packages
 
@@ -69,7 +69,7 @@ In a pull request, describe the problem, the change and how you tested it. Read 
 GPL-2.0-or-later (`LICENSE`), except for:
 
 - `projects/`: see `projects/README.md`
-- `build/containers/console/install.sh` and `image/keymap.xkb`: MIT
+- `build/containers/console/install.sh` and `image/usr/share/gx/keymap.xkb`: MIT
 - `src/hevc10/`: LGPL-2.1-or-later
 - `test/drawing/recorder.patch`: GPL-3.0
 
