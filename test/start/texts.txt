@@ -1,5 +1,5 @@
 45||Downloading Stremio\n\n34 of 74 MB
--1||Preparing Stremio for this console\n\nThis takes about a minute and is only done once.
+-1||Preparing Stremio for this console\n\nThis takes a few seconds and is done once for each version.
 -2|A Update\nB Not now|Version 1.0.1 is available\n\nYou have 1.0.0. The update takes a minute or two, and you stay signed in.
 38|B Stop|Downloading the update\n\n34 of 89 MB
 -2|+ Close|The update is installed\n\nClose Stremio and start it again.

@@ -500,7 +500,7 @@ static int compile(char **argv)
 	for (int i = 0; argv[i] && n < 255; i++)
 		args[n++] = argv[i];
 	args[n] = NULL;
-	gx_start_say("Preparing Stremio for this console\n\nThis takes about a minute and is only done once.", -1);
+	gx_start_say("Preparing Stremio for this console\n\nThis takes a few seconds and is done once for each version.", -1);
 	execv(args[0], args);
 	return bad(&OURS, "%s: %s", args[0], strerror(errno));
 }
