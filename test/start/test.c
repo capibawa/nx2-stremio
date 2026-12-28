@@ -1,7 +1,7 @@
 #include <switch.h>
 #include <math.h>
 #include <string.h>
-#include "overlay.h"
+#include "splash.h"
 int wl_width = 1280, wl_height = 720; float wl_scale = 1.5f; int wl_portrait(void) { return 0; }
 static u64 now = 1;
 u64 host_now_ns(void) { return now; }
@@ -9,7 +9,7 @@ void host_log(const char *f, ...) { (void)f; }
 #define __SWITCH2__
 #include "host.inc"   /* what start.c draws and shows the start screen with */
 
-enum { WIDTH = OVERLAY_START_WIDTH, HEIGHT = OVERLAY_START_HEIGHT, IMAGE = WIDTH * 1152 * 4 };
+enum { WIDTH = SPLASH_WIDTH, HEIGHT = SPLASH_HEIGHT, IMAGE = WIDTH * 1152 * 4 };
 static u8 images[2][IMAGE], seen[2][IMAGE];
 static u32 picture[WIDTH * HEIGHT];
 static NWindow window;
@@ -42,7 +42,7 @@ int main(void)
 	char l[600];
 
 	start_screen = (Framebuffer){ &window, images, IMAGE };
-	if (overlay_start_open())
+	if (splash_open())
 		return 1;
 	for (int i = 0; fgets(l, sizeof(l), stdin); i++) {
 		char n[20], *o = text, *b, *w; FILE *f;
@@ -62,6 +62,6 @@ int main(void)
 		start_screen_draw();
 	for (int k = 0; k < WIDTH * HEIGHT; k++)
 		if (picture[k] != 0xFF000000u) { printf("not black at the end\n"); return 1; }
-	overlay_start_close();
+	splash_close();
 	return start_ends != 2;
 }

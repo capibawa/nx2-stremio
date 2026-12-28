@@ -1,4 +1,4 @@
-/* A projector's beam of light, for the start screen (overlay.c) and the
+/* A projector's beam of light, for the start screen (splash.c) and the
  * program's icon (build/console/icon.c). See beam.c. */
 #ifndef GX_BEAM_H
 #define GX_BEAM_H

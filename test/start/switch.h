@@ -1,4 +1,4 @@
-/* just enough of libnx to draw overlay.c's pictures on the PC */
+/* just enough of libnx to draw splash.c's pictures on the PC */
 #pragma once
 #include <stdint.h>
 #include <stdio.h>

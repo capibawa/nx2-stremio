@@ -8,7 +8,7 @@
 #include <string.h>
 #include "nx.h"
 #include "gxhost.h"
-#include "overlay.h"
+#include "splash.h"
 
 /* What of ours is on the screen; changed under nx_screen_lock. The start screen
  * is for a program with a window (-w), which takes its place; the log is then
@@ -22,7 +22,7 @@ Mutex nx_screen_lock;
 #define START_FADES_NS 150000000ULL
 static Mutex start_lock;
 static char start_text[400] = "Starting";
-static long start_done = OVERLAY_START_WORKS;
+static long start_done = SPLASH_WORKS;
 static const char *start_buttons;   /* a line "A Try again" each; NULL: nothing is asked */
 static volatile char start_answer;   /* the button pressed, or 0 */
 static Framebuffer start_screen;
@@ -40,7 +40,7 @@ Result cpuwinPresentImage(CpuWindow *window, u32 image);
  * blocks of 16 x 128 dots are 8 KB, one after another from the left. */
 static void start_screen_show(const u32 *picture, u32 stride, int whole)
 {
-	enum { WIDTH = OVERLAY_START_WIDTH, HEIGHT = OVERLAY_START_HEIGHT, BLOCK = 128 };
+	enum { WIDTH = SPLASH_WIDTH, HEIGHT = SPLASH_HEIGHT, BLOCK = 128 };
 	static u32 columns[WIDTH / 4], rows[HEIGHT];
 	NWindow *window = start_screen.win;
 	u8 *image = (u8 *)start_screen.buf + window->cur_slot * start_screen.fb_size;
@@ -56,7 +56,7 @@ static void start_screen_show(const u32 *picture, u32 stride, int whole)
 		int widest = 0;
 
 		for (int y = top; y < top + BLOCK && y < HEIGHT; y++) {
-			int width = whole ? WIDTH : overlay_start_moves(y);
+			int width = whole ? WIDTH : splash_moves(y);
 
 			for (int x = 0; x < width; x += 4)
 				memcpy(image + rows[y] + columns[x / 4], picture + y * stride + x, 16);
@@ -95,7 +95,7 @@ static void start_screen_draw(void)
 	buttons = start_buttons;
 	mutexUnlock(&start_lock);
 	if (buttons != drawn_buttons || strcmp(text, drawn_text)) {
-		overlay_start_say(text, buttons);
+		splash_say(text, buttons);
 		strcpy(drawn_text, text);
 		drawn_buttons = buttons;
 		behind = 2;
@@ -116,7 +116,7 @@ static void start_screen_draw(void)
 		behind = 2;
 	drawn_brightness = brightness;
 
-	overlay_start_draw(picture, stride, (clock - opened_at) / 1e9f, done, brightness, behind > 0);
+	splash_draw(picture, stride, (clock - opened_at) / 1e9f, done, brightness, behind > 0);
 	start_screen_show(picture, stride, behind > 0);
 	if (behind)
 		behind--;
@@ -140,8 +140,8 @@ Result nx_start_screen_open(void)
 	if (nx_console_on == SCREEN_LOG)
 		consoleExit(NULL);
 	/* As large as the Switch 2's own screen. */
-	r = overlay_start_open() ? MAKERESULT(Module_Libnx, LibnxError_OutOfMemory) :
-	    framebufferCreate(&start_screen, nwindowGetDefault(), OVERLAY_START_WIDTH, OVERLAY_START_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
+	r = splash_open() ? MAKERESULT(Module_Libnx, LibnxError_OutOfMemory) :
+	    framebufferCreate(&start_screen, nwindowGetDefault(), SPLASH_WIDTH, SPLASH_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
 	if (R_SUCCEEDED(r))
 		r = framebufferMakeLinear(&start_screen);
 	nx_console_on = R_SUCCEEDED(r) ? SCREEN_START : SCREEN_GIVEN;
@@ -155,7 +155,7 @@ static void screen_close(void)
 		consoleExit(NULL);
 	} else if (nx_console_on == SCREEN_START) {
 		framebufferClose(&start_screen);
-		overlay_start_close();
+		splash_close();
 	}
 	nx_console_on = SCREEN_GIVEN;
 }
@@ -205,10 +205,10 @@ long gx_start_ask(const char *text, int again)
 {
 	char answer;
 
-	nx_start_screen_set(text, OVERLAY_START_WAITS, again ? "A Try again\n+ Close" : "+ Close");
+	nx_start_screen_set(text, SPLASH_WAITS, again ? "A Try again\n+ Close" : "+ Close");
 	while (!(answer = start_answer))
 		svcSleepThread(20000000ULL);
-	nx_start_screen_set(answer == 'A' ? "Starting" : "Closing", OVERLAY_START_WORKS, NULL);
+	nx_start_screen_set(answer == 'A' ? "Starting" : "Closing", SPLASH_WORKS, NULL);
 	return answer == 'A';
 }
 
@@ -287,7 +287,7 @@ char nx_start_screen_ask(PadState *pad, const char *text, long done, const char 
 
 void nx_say_and_wait(PadState *pad, const char *text)
 {
-	nx_start_screen_ask(pad, text, OVERLAY_START_WAITS, "+ Close");
+	nx_start_screen_ask(pad, text, SPLASH_WAITS, "+ Close");
 }
 
 NX_NORETURN void nx_close_program(void)

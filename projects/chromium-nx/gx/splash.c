@@ -1,6 +1,6 @@
 /* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
- * overlay - the start screen: what is there before the program has its window, or when something is wrong. See overlay.h.
+ * splash - the start screen: what is there before the program has its window, or when something is wrong. See splash.h.
  */
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "overlay.h"
+#include "splash.h"
 #include "beam.h"
 
 /* RGBA in memory, R first; colours multiplied by their opacity. */
@@ -187,8 +187,8 @@ static void draw_glyph(const struct glyph *g, int x, int y, uint32_t c)
  * program is doing. How far the light reaches is how far that is. All of it is
  * in pixels. The text is part of both pictures that the light is mixed of, so
  * that nothing but the mixing is left to do for a picture on the screen. */
-#define START_W OVERLAY_START_WIDTH
-#define START_H OVERLAY_START_HEIGHT
+#define START_W SPLASH_WIDTH
+#define START_H SPLASH_HEIGHT
 
 static const struct beam start_beam = {
 	.width = START_W, .height = START_H, .scale = 1, .x = 1585, .y = 470, .slope = 0.3153f, .reach = 900, .gain = 2,
@@ -319,7 +319,7 @@ static void start_buttons(int y, const char *buttons)
 	}
 }
 
-int overlay_start_open(void)
+int splash_open(void)
 {
 	start_dark = malloc(START_W * START_H * 4);
 	start_lit = malloc(START_W * START_H * 4);
@@ -328,7 +328,7 @@ int overlay_start_open(void)
 	return start_dark && start_lit && start_bare[0] && start_bare[1] ? 0 : -1;
 }
 
-void overlay_start_close(void)
+void splash_close(void)
 {
 	free(start_dark);
 	free(start_lit);
@@ -337,7 +337,7 @@ void overlay_start_close(void)
 	start_dark = start_lit = start_bare[0] = start_bare[1] = NULL;
 }
 
-void overlay_start_say(const char *what, const char *buttons)
+void splash_say(const char *what, const char *buttons)
 {
 	static int drawn;
 	const char *more = strstr(what, "\n\n");
@@ -381,7 +381,7 @@ static float light_at(float far, long done, float seconds)
 	wave = expf(-wave * wave);
 	if (done >= 0)
 		light = (0.8f + 0.2f * wave) * (1 - smooth(-280, 0, far - done / 100.0f * (all + 280)) * 0.94f);
-	else if (done == OVERLAY_START_WAITS)
+	else if (done == SPLASH_WAITS)
 		light = 0.55f + 0.35f * expf(-far / 400);
 	else
 		light = 0.36f + 0.44f * expf(-far / 400) + 0.64f * wave;
@@ -389,7 +389,7 @@ static float light_at(float far, long done, float seconds)
 	return fminf(1, light) * (1 - smooth(-600, 0, far - smooth(0.1f, 1.3f, seconds) * (all + 600)));
 }
 
-void overlay_start_draw(uint32_t *picture, int stride, float seconds, long done, int brightness, int whole)
+void splash_draw(uint32_t *picture, int stride, float seconds, long done, int brightness, int whole)
 {
 	static float now[START_W / 4];
 	uint16_t light[START_W / 4];
@@ -401,11 +401,11 @@ void overlay_start_draw(uint32_t *picture, int stride, float seconds, long done,
 	}
 	for (int y = 0; y < START_H; y++)
 		beam_mix(picture + y * stride, start_dark + y * START_W, start_lit + y * START_W, light, brightness,
-			 whole ? START_W : overlay_start_moves(y), y);
+			 whole ? START_W : splash_moves(y), y);
 	beam_dust(&start_beam, picture, stride, light, brightness, seconds);
 }
 
-int overlay_start_moves(int y)
+int splash_moves(int y)
 {
 	return beam_end(&start_beam, y);
 }

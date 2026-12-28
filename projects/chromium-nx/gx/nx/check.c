@@ -5,7 +5,7 @@
 #include <sys/stat.h>
 #include <zlib.h>
 #include "nx.h"
-#include "overlay.h"
+#include "splash.h"
 #include "update.h"
 #include "version.h"
 
@@ -33,7 +33,7 @@ static int install_update(PadState *pad, const char **why)
 	char text[64];
 
 	update_install();
-	nx_start_screen_set("Connecting", OVERLAY_START_WORKS, "B Stop");
+	nx_start_screen_set("Connecting", SPLASH_WORKS, "B Stop");
 	for (;;) {
 		update_status(&s);
 		if (s.state >= UPDATE_INSTALLED)
@@ -73,7 +73,7 @@ void nx_ask_about_updates(PadState *pad)
 	case UPDATE_DID_NOT_START:
 		if (nx_start_screen_ask(pad, "Stremio closed soon after the update\n\nTry version " GX_VERSION
 				     " again, or go back to the version you had before.",
-				     OVERLAY_START_WAITS, "A Try again\nB Go back") != 'B')
+				     SPLASH_WAITS, "A Try again\nB Go back") != 'B')
 			break;
 		if (update_go_back())
 			start_again(pad, "The version before is back");
@@ -82,18 +82,18 @@ void nx_ask_about_updates(PadState *pad)
 	case UPDATE_OFFERED:
 		snprintf(text, sizeof(text), "Version %s is available\n\nYou have " GX_VERSION
 			 ". The update takes a minute or two, and you stay signed in.", version);
-		if (nx_start_screen_ask(pad, text, OVERLAY_START_WAITS, "A Update\nB Not now") != 'A') {
+		if (nx_start_screen_ask(pad, text, SPLASH_WAITS, "A Update\nB Not now") != 'A') {
 			update_later();
 			break;
 		}
 		while (!(installed = install_update(pad, &why)) && why &&
-		       nx_start_screen_ask(pad, why, OVERLAY_START_WAITS, "A Try again\nB Not now") == 'A')
+		       nx_start_screen_ask(pad, why, SPLASH_WAITS, "A Try again\nB Not now") == 'A')
 			;
 		if (!installed)
 			break;
 		start_again(pad, "The update is installed");
 	}
-	nx_start_screen_set("Starting", OVERLAY_START_WORKS, NULL);
+	nx_start_screen_set("Starting", SPLASH_WORKS, NULL);
 }
 
 /* Linux and the programs on it are spread over more addresses than a process

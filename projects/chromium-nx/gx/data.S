@@ -4,7 +4,7 @@
 empty_disk:
 	.incbin EMPTY_DISK
 empty_disk_end:
-/* The start screen's font (overlay.c). */
+/* The start screen's font (splash.c). */
 	.global start_medium, start_medium_end, start_regular, start_regular_end
 start_medium:
 	.incbin START_FONT_MEDIUM
