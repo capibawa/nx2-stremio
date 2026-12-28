@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* com_wolfssl_WolfSSLSession.c
  *
  * Copyright (C) 2006-2022 wolfSSL Inc.
@@ -21,7 +22,8 @@
 
 #include <stdio.h>
 #include <stdint.h>
-#include <sys/time.h>
+#include <poll.h>
+#include <pthread.h>
 
 #include <arpa/inet.h>
 #include <wolfssl/options.h>
@@ -47,7 +49,73 @@ static jobject g_crlCbIfaceObj;
 typedef struct SSLAppData {
     wolfSSL_Mutex* jniSessLock;      /* WOLFSSL session lock */
     jobject* g_verifySSLCbIfaceObj;  /* Java verify callback [global ref] */
+    WOLFSSL* ssl;
+    jobject g_fdesc;                 /* the socket's FileDescriptor [global ref] */
+    jfieldID fdField;                /* and its number in there */
+    int users;                       /* calls that are using the session */
+    int closing;                     /* freeSSL() waits for them to leave */
+    struct SSLAppData* next;
 } SSLAppData;
+
+/* All sessions that Java has. Java reads from a session without a lock that its
+ * close() takes, so freeSSL() may come while another thread is in a call on the
+ * same session. It turns new calls away and waits for those inside. */
+static pthread_mutex_t sessionsLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t sessionLeft = PTHREAD_COND_INITIALIZER;
+static SSLAppData* sessions = NULL;
+
+/* Call with sessionsLock held. A freed session's address may belong to a new
+ * one already, only the Java object tells them apart. */
+static SSLAppData* findSession(JNIEnv* jenv, jobject jcl, jlong sslPtr)
+{
+    SSLAppData* session;
+
+    for (session = sessions; session != NULL; session = session->next) {
+        if (session->ssl == (WOLFSSL*)(uintptr_t)sslPtr) {
+            jobject* owner = (jobject*)wolfSSL_get_jobject(session->ssl);
+            if (!session->closing && (*jenv)->IsSameObject(jenv, jcl, *owner)) {
+                return session;
+            }
+            return NULL;
+        }
+    }
+
+    return NULL;
+}
+
+static SSLAppData* enterSession(JNIEnv* jenv, jobject jcl, jlong sslPtr)
+{
+    SSLAppData* session;
+
+    pthread_mutex_lock(&sessionsLock);
+    session = findSession(jenv, jcl, sslPtr);
+    if (session != NULL) {
+        session->users++;
+    }
+    pthread_mutex_unlock(&sessionsLock);
+
+    return session;
+}
+
+static void leaveSession(SSLAppData** entered)
+{
+    if (*entered == NULL) {
+        return;
+    }
+
+    pthread_mutex_lock(&sessionsLock);
+    if (--(*entered)->users == 0) {
+        pthread_cond_broadcast(&sessionLeft);
+    }
+    pthread_mutex_unlock(&sessionsLock);
+}
+
+/* Declares ssl, NULL if the session has been freed, and holds the session until
+ * the function returns. */
+#define ENTER_SESSION(jenv, jcl, sslPtr)                              \
+    SSLAppData* entered __attribute__((cleanup(leaveSession))) =      \
+        enterSession(jenv, jcl, sslPtr);                              \
+    WOLFSSL* ssl = (entered != NULL) ? entered->ssl : NULL
 
 /* custom native fn prototypes */
 void NativeMissingCRLCallback(const char* url);
@@ -248,6 +316,12 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_newSSL
             wolfSSL_free((WOLFSSL*)(uintptr_t)sslPtr);
             return SSL_FAILURE;
         }
+
+        appData->ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+        pthread_mutex_lock(&sessionsLock);
+        appData->next = sessions;
+        sessions = appData;
+        pthread_mutex_unlock(&sessionsLock);
     }
 
     return sslPtr;
@@ -261,7 +335,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setFd(JNIEnv* jenv,
     jfieldID fid;
     jobject impl;
     jobject fdesc;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL || jsock == NULL) {
@@ -365,6 +439,16 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setFd(JNIEnv* jenv,
         return SSL_FAILURE;
     }
 
+    if (entered->g_fdesc != NULL) {
+        (*jenv)->DeleteGlobalRef(jenv, entered->g_fdesc);
+    }
+    entered->g_fdesc = (*jenv)->NewGlobalRef(jenv, fdesc);
+    if (entered->g_fdesc == NULL) {
+        printf("Error: no global reference for the FileDescriptor\n");
+        return SSL_FAILURE;
+    }
+    entered->fdField = fid;
+
     fd = (*jenv)->GetIntField(jenv, fdesc, fid);
 
     /* set socket to non-blocking so we can use select() to detect
@@ -380,7 +464,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_useCertificateFile
 #if defined(OPENSSL_EXTRA) && !defined(NO_FILESYSTEM)
     jint ret = 0;
     const char* certFile;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -414,7 +498,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_usePrivateKeyFile
 #if defined(OPENSSL_EXTRA) && !defined(NO_FILESYSTEM)
     jint ret = 0;
     const char* keyFile;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -448,7 +532,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_useCertificateChainFile
 #if defined(OPENSSL_EXTRA) && !defined(NO_FILESYSTEM)
     jint ret = 0;
     const char* chainFile;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -479,7 +563,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setUsingNonblock
   (JNIEnv* jenv, jobject jcl, jlong sslPtr, jint nonblock)
 {
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL) {
@@ -504,7 +588,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_getUsingNonblock
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL) {
@@ -529,7 +613,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_getFd
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL) {
@@ -551,66 +635,72 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_getFd
     return wolfSSL_get_fd(ssl);
 }
 
-/* enum values used in socketSelect() */
+/* Java may close the socket alone while the session is in use. Its number then
+ * goes to the next socket or file that is opened. */
+static int socketClosed(JNIEnv* jenv, SSLAppData* session)
+{
+    return session->g_fdesc != NULL &&
+        (*jenv)->GetIntField(jenv, session->g_fdesc, session->fdField) == -1;
+}
+
+/* Locks the session for I/O, which fails if its socket has been closed. */
+static int lockForIO(JNIEnv* jenv, SSLAppData* session)
+{
+    if (wc_LockMutex(session->jniSessLock) != 0) {
+        return -1;
+    }
+    if (socketClosed(jenv, session)) {
+        wolfSSL_set_fd(session->ssl, -1);
+    }
+    return 0;
+}
+
+/* return values of waitForSocket() */
 enum {
     WOLFJNI_SELECT_FAIL = -10,
     WOLFJNI_TIMEOUT     = -11,  /* also in WolfSSL.java */
     WOLFJNI_RECV_READY  = -12,
-    WOLFJNI_SEND_READY  = -13,
-    WOLFJNI_ERROR_READY = -14
+    WOLFJNI_SEND_READY  = -13
 };
 
-/* perform a select() call on underlying socket to wait for socket to be ready
- * to read/write, or timeout. Note that we explicitly set the underlying
- * socket descriptor to non-blocking so we can select() on it.
- *
- * The Java socket timeout value representing no timeout is NULL, not 0 like
- * C. We adjust for this when handling timeout_ms here. timeout_ms is in
- * milliseconds. */
-static int socketSelect(int sockfd, int timeout_ms, int rx)
+/* how long it takes at most until a waiting call sees that it has to end */
+#define CLOSE_CHECK_MS 50
+
+/* Waits until the socket can be read from (rx) or written to. No limit if
+ * timeout_ms is 0. Fails when freeSSL() wants the session or the socket has
+ * been closed. */
+static int waitForSocket(JNIEnv* jenv, SSLAppData* session, int sockfd,
+    int timeout_ms, int rx)
 {
-    fd_set fds, errfds;
-    fd_set* recvfds = NULL;
-    fd_set* sendfds = NULL;
-    int nfds = sockfd + 1;
-    int result;
-    struct timeval timeout;
+    struct pollfd pfd;
+    int left = timeout_ms;
+    int piece, result;
 
-    timeout.tv_sec = timeout_ms / 1000;
-    timeout.tv_usec = (timeout_ms % 1000) * 1000;
+    pfd.fd = sockfd;
+    pfd.events = rx ? POLLIN : POLLOUT;
 
-    FD_ZERO(&fds);
-    FD_SET(sockfd, &fds);
-    FD_ZERO(&errfds);
-    FD_SET(sockfd, &errfds);
-
-    if (rx) {
-        recvfds = &fds;
-    } else {
-        sendfds = &fds;
-    }
-
-    if (timeout_ms == 0) {
-        result = select(nfds, recvfds, sendfds, &errfds, NULL);
-    } else {
-        result = select(nfds, recvfds, sendfds, &errfds, &timeout);
-    }
+    do {
+        if (__atomic_load_n(&session->closing, __ATOMIC_ACQUIRE) ||
+                socketClosed(jenv, session)) {
+            return WOLFJNI_SELECT_FAIL;
+        }
+        piece = CLOSE_CHECK_MS;
+        if (timeout_ms != 0) {
+            if (left < piece) {
+                piece = left;
+            }
+            left -= piece;
+        }
+        result = poll(&pfd, 1, piece);
+    } while (result == 0 && (timeout_ms == 0 || left > 0));
 
     if (result == 0) {
         return WOLFJNI_TIMEOUT;
-    } else if (result > 0) {
-        if (FD_ISSET(sockfd, &fds)) {
-            if (rx) {
-                return WOLFJNI_RECV_READY;
-            } else {
-                return WOLFJNI_SEND_READY;
-            }
-        } else if (FD_ISSET(sockfd, &errfds)) {
-            return WOLFJNI_ERROR_READY;
-        }
     }
-
-    return WOLFJNI_SELECT_FAIL;
+    if (result < 0 || (pfd.revents & POLLNVAL)) {
+        return WOLFJNI_SELECT_FAIL;
+    }
+    return rx ? WOLFJNI_RECV_READY : WOLFJNI_SEND_READY;
 }
 
 JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_connect
@@ -619,7 +709,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_connect
     int ret = 0, err = 0, sockfd = 0;
     wolfSSL_Mutex* jniSessLock = NULL;
     SSLAppData* appData = NULL;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -646,7 +736,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_connect
 
     do {
         /* get I/O lock */
-        if (wc_LockMutex(jniSessLock) != 0) {
+        if (lockForIO(jenv, entered) != 0) {
             ret = WOLFSSL_FAILURE;
             break;
         }
@@ -666,11 +756,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_connect
             sockfd = wolfSSL_get_fd(ssl);
             if (sockfd == -1) {
                 /* For I/O that does not use sockets, sockfd may be -1,
-                 * skip try to call select() */
+                 * skip waiting for it */
                 break;
             }
 
-            ret = socketSelect(sockfd, (int)timeout, 1);
+            ret = waitForSocket(jenv, entered, sockfd, (int)timeout, 1);
             if (ret == WOLFJNI_RECV_READY || ret == WOLFJNI_SEND_READY) {
                 /* I/O ready, continue handshake and try again */
                 continue;
@@ -704,7 +794,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_write
     int ret = SSL_FAILURE, err, sockfd;
     wolfSSL_Mutex* jniSessLock = NULL;
     SSLAppData* appData = NULL;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL || raw == NULL) {
@@ -735,7 +825,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_write
         do {
 
             /* lock mutex around session I/O before write attempt */
-            if (wc_LockMutex(jniSessLock) != 0) {
+            if (lockForIO(jenv, entered) != 0) {
                 ret = WOLFSSL_FAILURE;
                 break;
             }
@@ -757,16 +847,16 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_write
                 sockfd = wolfSSL_get_fd(ssl);
                 if (sockfd == -1) {
                     /* For I/O that does not use sockets, sockfd may be -1,
-                     * skip try to call select() */
+                     * skip waiting for it */
                     break;
                 }
 
-                ret = socketSelect(sockfd, (int)timeout, 0);
+                ret = waitForSocket(jenv, entered, sockfd, (int)timeout, 0);
                 if (ret == WOLFJNI_RECV_READY || ret == WOLFJNI_SEND_READY) {
                     /* loop around and try wolfSSL_write() again */
                     continue;
                 } else {
-                    /* error or timeout occurred during select */
+                    /* error or timeout occurred while waiting */
                     ret = WOLFSSL_FAILURE;
                     break;
                 }
@@ -790,7 +880,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_read(JNIEnv* jenv,
     int size = 0, ret, err, sockfd;
     wolfSSL_Mutex* jniSessLock = NULL;
     SSLAppData* appData = NULL;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL || raw == NULL) {
@@ -820,7 +910,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_read(JNIEnv* jenv,
 
         do {
             /* lock mutex around session I/O before read attempt */
-            if (wc_LockMutex(jniSessLock) != 0) {
+            if (lockForIO(jenv, entered) != 0) {
                 size = WOLFSSL_FAILURE;
                 break;
             }
@@ -840,16 +930,16 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_read(JNIEnv* jenv,
                 sockfd = wolfSSL_get_fd(ssl);
                 if (sockfd == -1) {
                     /* For I/O that does not use sockets, sockfd may be -1,
-                     * skip try to call select() */
+                     * skip waiting for it */
                     break;
                 }
 
-                ret = socketSelect(sockfd, timeout, 1);
+                ret = waitForSocket(jenv, entered, sockfd, timeout, 1);
                 if (ret == WOLFJNI_RECV_READY || ret == WOLFJNI_SEND_READY) {
                     /* loop around and try wolfSSL_read() again */
                     continue;
                 } else {
-                    /* error or timeout occurred during select */
+                    /* error or timeout occurred while waiting */
                     size = ret;
                     break;
                 }
@@ -871,7 +961,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_accept
     int ret = 0, err, sockfd;
     wolfSSL_Mutex* jniSessLock = NULL;
     SSLAppData* appData = NULL;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -898,7 +988,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_accept
 
     do {
         /* get I/O lock */
-        if (wc_LockMutex(jniSessLock) != 0) {
+        if (lockForIO(jenv, entered) != 0) {
             ret = WOLFSSL_FAILURE;
             break;
         }
@@ -918,11 +1008,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_accept
             sockfd = wolfSSL_get_fd(ssl);
             if (sockfd == -1) {
                 /* For I/O that does not use sockets, sockfd may be -1,
-                 * skip try to call select() */
+                 * skip waiting for it */
                 break;
             }
 
-            ret = socketSelect(sockfd, 0, 1);
+            ret = waitForSocket(jenv, entered, sockfd, 0, 1);
             if (ret == WOLFJNI_RECV_READY || ret == WOLFJNI_SEND_READY) {
                 /* I/O ready, continue handshake and try again */
                 continue;
@@ -951,13 +1041,26 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_freeSSL
     jobject* g_cachedVerifyCb;
     jclass excClass;
     SSLAppData* appData;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
-    (void)jcl;
+    SSLAppData** link;
+    WOLFSSL* ssl = NULL;
 #if defined(HAVE_PK_CALLBACKS) && (defined(HAVE_ECC) || !defined(NO_RSA))
     internCtx* pkCtx = NULL;
 #endif
 
     excClass = (*jenv)->FindClass(jenv, "com/wolfssl/WolfSSLException");
+
+    pthread_mutex_lock(&sessionsLock);
+    appData = findSession(jenv, jcl, sslPtr);
+    if (appData != NULL) {
+        ssl = appData->ssl;
+        __atomic_store_n(&appData->closing, 1, __ATOMIC_RELEASE);
+        while (appData->users > 0) {
+            pthread_cond_wait(&sessionLeft, &sessionsLock);
+        }
+        for (link = &sessions; *link != appData; link = &(*link)->next);
+        *link = appData->next;
+    }
+    pthread_mutex_unlock(&sessionsLock);
 
     if (ssl == NULL) {
         if ((*jenv)->ExceptionOccurred(jenv)) {
@@ -971,23 +1074,18 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_freeSSL
     }
 
     /* free session mutex lock */
-    appData = (SSLAppData*)wolfSSL_get_app_data(ssl);
-    if (appData != NULL) {
-        if (appData->jniSessLock != NULL) {
-            wc_FreeMutex(appData->jniSessLock);
-            XFREE(appData->jniSessLock, NULL, DYNAMIC_TYPE_TMP_BUFFER);
-            appData->jniSessLock = NULL;
-        }
-        g_cachedVerifyCb = appData->g_verifySSLCbIfaceObj;
-        if (g_cachedVerifyCb != NULL) {
-            (*jenv)->DeleteGlobalRef(jenv, (jobject)(*g_cachedVerifyCb));
-            XFREE(g_cachedVerifyCb, NULL, DYNAMIC_TYPE_TMP_BUFFER);
-            g_cachedVerifyCb = NULL;
-        }
-        /* free appData */
-        XFREE(appData, NULL, DYNAMIC_TYPE_TMP_BUFFER);
-        appData = NULL;
+    wc_FreeMutex(appData->jniSessLock);
+    XFREE(appData->jniSessLock, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    g_cachedVerifyCb = appData->g_verifySSLCbIfaceObj;
+    if (g_cachedVerifyCb != NULL) {
+        (*jenv)->DeleteGlobalRef(jenv, (jobject)(*g_cachedVerifyCb));
+        XFREE(g_cachedVerifyCb, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        g_cachedVerifyCb = NULL;
     }
+    if (appData->g_fdesc != NULL) {
+        (*jenv)->DeleteGlobalRef(jenv, appData->g_fdesc);
+    }
+    XFREE(appData, NULL, DYNAMIC_TYPE_TMP_BUFFER);
 
     /* delete global WolfSSLSession object reference */
     g_cachedSSLObj = (jobject*) wolfSSL_get_jobject(ssl);
@@ -1097,7 +1195,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_shutdownSSL
     int ret = 0, err, sockfd;
     wolfSSL_Mutex* jniSessLock;
     SSLAppData* appData = NULL;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL) {
@@ -1124,7 +1222,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_shutdownSSL
 
     do {
         /* get I/O lock */
-        if (wc_LockMutex(jniSessLock) != 0) {
+        if (lockForIO(jenv, entered) != 0) {
             ret = WOLFSSL_FAILURE;
             break;
         }
@@ -1144,11 +1242,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_shutdownSSL
             sockfd = wolfSSL_get_fd(ssl);
             if (sockfd == -1) {
                 /* For I/O that does not use sockets, sockfd may be -1,
-                 * skip try to call select() */
+                 * skip waiting for it */
                 break;
             }
 
-            ret = socketSelect(sockfd, timeout, 1);
+            ret = waitForSocket(jenv, entered, sockfd, timeout, 1);
             if (ret == WOLFJNI_RECV_READY || ret == WOLFJNI_SEND_READY) {
                 /* I/O ready, continue handshake and try again */
                 continue;
@@ -1173,7 +1271,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_shutdownSSL
 JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_getError
   (JNIEnv* jenv, jobject jcl, jlong sslPtr, jint ret)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL) {
@@ -1187,7 +1285,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_getError
 JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setSession
   (JNIEnv* jenv, jobject jcl, jlong sslPtr, jlong sessionPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     WOLFSSL_SESSION* session = (WOLFSSL_SESSION*)(uintptr_t)sessionPtr;
     (void)jcl;
 
@@ -1202,7 +1300,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setSession
 JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getSession
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jenv;
     (void)jcl;
 
@@ -1243,7 +1341,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_WolfSSLSession_getSessionID
 JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setTimeout
   (JNIEnv* jenv, jobject jcl, jlong sslPtr, jlong t)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jenv;
     (void)jcl;
 
@@ -1253,7 +1351,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setTimeout
 JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getTimeout
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jenv;
     (void)jcl;
 
@@ -1286,7 +1384,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setCipherList
 
     jint ret = 0;
     const char* cipherList;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL || list == NULL) {
@@ -1307,7 +1405,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_dtlsGetCurrentTimeout
 {
 #if !defined(WOLFSSL_LEANPSK) && defined(WOLFSSL_DTLS)
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (ssl == NULL) {
@@ -1337,7 +1435,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_dtlsGotTimeout
 {
 #if !defined(WOLFSSL_LEANPSK) && defined(WOLFSSL_DTLS)
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (ssl == NULL) {
@@ -1366,7 +1464,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_dtls
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (ssl == NULL) {
@@ -1391,7 +1489,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_dtlsSetPeer
     jstring ipAddr = NULL;
     struct sockaddr_in sa;
     const char* ipAddress = NULL;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL || peer == NULL) {
@@ -1510,7 +1608,7 @@ JNIEXPORT jobject JNICALL Java_com_wolfssl_WolfSSLSession_dtlsGetPeer
     unsigned int peerSz;
     struct sockaddr_in peer;
     char* ipAddrString;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
 
     jmethodID constr;
     jstring ipAddr;
@@ -1582,7 +1680,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_sessionReused
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (ssl == NULL) {
@@ -1604,7 +1702,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_getPeerCertificateNum
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
 #ifdef KEEP_PEER_CERT
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jenv;
     (void)jcl;
 
@@ -1631,7 +1729,7 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getPeerCertificate
 {
 #ifdef KEEP_PEER_CERT
     WOLFSSL_X509* x509 = NULL;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jenv;
     (void)jcl;
 
@@ -1750,7 +1848,7 @@ JNIEXPORT jstring JNICALL Java_com_wolfssl_WolfSSLSession_getVersion
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (ssl == NULL) {
@@ -1773,7 +1871,7 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getCurrentCipher
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (ssl == NULL) {
@@ -1798,7 +1896,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_checkDomainName
     int ret;
     const char* dname;
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if(dn == NULL) {
@@ -1835,7 +1933,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setTmpDH
     unsigned char pBuf[pSz];
     unsigned char gBuf[gSz];
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || p == NULL || g == NULL) {
@@ -1889,7 +1987,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setTmpDHFile
     int ret;
     const char* fname;
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (file == NULL) {
@@ -1932,7 +2030,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_useCertificateBuffer
 {
     unsigned char buff[sz];
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || in == NULL) {
@@ -1968,7 +2066,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_usePrivateKeyBuffer
 {
     unsigned char buff[sz];
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || in == NULL) {
@@ -2003,7 +2101,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_useCertificateChainBuffer
 {
     unsigned char buff[sz];
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || in == NULL) {
@@ -2037,7 +2135,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setGroupMessages
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (ssl == NULL) {
@@ -2060,7 +2158,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_enableCRL
 {
 #ifdef HAVE_CRL
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL) {
@@ -2095,7 +2193,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_disableCRL
 {
 #ifdef HAVE_CRL
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL) {
@@ -2132,7 +2230,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_loadCRL
     int ret;
     const char* crlPath;
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || path == NULL) {
@@ -2176,7 +2274,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setCRLCb
 #ifdef HAVE_CRL
     int    ret = 0;
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL) {
@@ -2314,7 +2412,7 @@ JNIEXPORT jstring JNICALL Java_com_wolfssl_WolfSSLSession_cipherGetName
     const char* cipherName;
     WOLFSSL_CIPHER* cipher;
     jclass excClass;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (ssl == NULL) {
@@ -2349,7 +2447,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_WolfSSLSession_getMacSecret
     jbyteArray retSecret;
     const unsigned char* secret;
 #endif
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     /* find exception class */
@@ -2412,7 +2510,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_WolfSSLSession_getClientWriteKey
     jbyteArray retKey;
     const unsigned char* key;
 #endif
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     /* find exception class */
@@ -2474,7 +2572,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_WolfSSLSession_getClientWriteIV
     const unsigned char* iv;
     int ivLength;
 #endif
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     /* find exception class */
@@ -2536,7 +2634,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_WolfSSLSession_getServerWriteKey
     const unsigned char* key;
     int keyLength;
 #endif
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     /* find exception class */
@@ -2598,7 +2696,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_WolfSSLSession_getServerWriteIV
     const unsigned char* iv;
     int ivLength;
 #endif
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     /* find exception class */
@@ -2779,7 +2877,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setTlsHmacInner
 {
     int ret = 0;
     unsigned char hmacInner[WOLFSSL_TLS_HMAC_INNER_SZ];
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || inner == NULL || ssl == NULL) {
@@ -2819,7 +2917,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setEccSignCtx
 
     void*          eccSignCtx;
     internCtx*     myCtx;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
 #endif
 
     /* find exception class in case we need it */
@@ -2898,7 +2996,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setEccVerifyCtx
 
     void*          eccVerifyCtx;
     internCtx*     myCtx;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
 #endif
 
     /* find exception class in case we need it */
@@ -2977,7 +3075,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setEccSharedSecretCtx
 
     void*          eccSharedSecretCtx;
     internCtx*     myCtx;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
 #endif
 
     /* find exception class in case we need it */
@@ -3056,7 +3154,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setRsaSignCtx
 
     void*          rsaSignCtx;
     internCtx*     myCtx;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
 #endif
 
     /* find exception class in case we need it */
@@ -3135,7 +3233,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setRsaVerifyCtx
 
     void*          rsaVerifyCtx;
     internCtx*     myCtx;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
 #endif
 
     /* find exception class in case we need it */
@@ -3214,7 +3312,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setRsaEncCtx
 
     void*          rsaEncCtx;
     internCtx*     myCtx;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
 #endif
 
     /* find exception class in case we need it */
@@ -3294,7 +3392,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setRsaDecCtx
 
     void*          rsaDecCtx;
     internCtx*     myCtx;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
 #endif
 
     /* find exception class in case we need it */
@@ -3367,7 +3465,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setRsaDecCtx
 JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setPskClientCb
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     /* find exception class */
@@ -3400,7 +3498,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setPskClientCb
 JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setPskServerCb
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     /* find exception class */
@@ -3434,7 +3532,7 @@ JNIEXPORT jstring JNICALL Java_com_wolfssl_WolfSSLSession_getPskIdentityHint
   (JNIEnv* jenv, jobject obj, jlong sslPtr)
 {
 #ifndef NO_PSK
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, obj, sslPtr);
     (void)obj;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3454,7 +3552,7 @@ JNIEXPORT jstring JNICALL Java_com_wolfssl_WolfSSLSession_getPskIdentity
   (JNIEnv* jenv, jobject obj, jlong sslPtr)
 {
 #ifndef NO_PSK
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, obj, sslPtr);
     (void)obj;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3476,7 +3574,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_usePskIdentityHint
 #ifndef NO_PSK
     jint ret;
     const char* nativeHint;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, obj, sslPtr);
     (void)obj;
 
     if (jenv == NULL || ssl == NULL || hint == NULL) {
@@ -3501,7 +3599,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_usePskIdentityHint
 JNIEXPORT jboolean JNICALL Java_com_wolfssl_WolfSSLSession_handshakeDone
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3519,7 +3617,7 @@ JNIEXPORT jboolean JNICALL Java_com_wolfssl_WolfSSLSession_handshakeDone
 JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setConnectState
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3532,7 +3630,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setConnectState
 JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setAcceptState
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3547,7 +3645,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setVerify
 {
     jobject* verifyCb;
     SSLAppData* appData;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3591,7 +3689,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setVerify
 JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_setOptions
   (JNIEnv* jenv, jobject jcl, jlong sslPtr, jlong op)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3604,7 +3702,7 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_setOptions
 JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getOptions
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3617,7 +3715,7 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getOptions
 JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_getShutdown
   (JNIEnv *jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jenv;
     (void)jcl;
 
@@ -3632,7 +3730,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_useSNI
 #ifdef HAVE_SNI
     byte* dataBuf = NULL;
     word32 dataSz = 0;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
 
     if (jenv == NULL || ssl == NULL) {
         return BAD_FUNC_ARG;
@@ -3663,7 +3761,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_useSessionTicket
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
     int ret = SSL_FAILURE;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 #ifdef HAVE_SESSION_TICKET
     if (jenv == NULL || ssl == NULL) {
@@ -3685,7 +3783,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_gotCloseNotify
 {
     int ret, gotCloseNotify = 0;
     WOLFSSL_ALERT_HISTORY alert_history;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3711,7 +3809,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_sslSetAlpnProtos
     /* wolfSSL_set_alpn_protos() added as of wolfSSL 4.2.0 */
     byte* buff = NULL;
     word32 buffSz = 0;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL || alpnProtos == NULL) {
@@ -3745,7 +3843,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_WolfSSLSession_sslGet0AlpnSelected
     char* protocol_name = NULL;
     word16 protocol_nameSz = 0;
     jbyteArray alpnArray;
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     if (jenv == NULL || ssl == NULL) {
@@ -3843,7 +3941,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_rehandshake
 JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setSSLIORecv
     (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     /* find exception class */
@@ -3997,7 +4095,7 @@ int NativeSSLIORecvCb(WOLFSSL *ssl, char *buf, int sz, void *ctx)
 JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_setSSLIOSend
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
-    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
+    ENTER_SESSION(jenv, jcl, sslPtr);
     (void)jcl;
 
     /* find exception class in case we need it */

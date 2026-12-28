@@ -1,3 +1,4 @@
+// Changed in December 2026 to run Stremio on the Switch 2.
 /*
  * Copyright (C) 2011 The Android Open Source Project
  *
@@ -325,8 +326,9 @@ void CompilerDriver::CompileAll(jobject class_loader,
 
   CheckThreadPools();
 
-  if (GetCompilerOptions().IsBootImage()) {
-    // We don't need to setup the intrinsics for non boot image compilation, as
+  if (GetCompilerOptions().IsBootImage() ||
+      !Runtime::Current()->GetHeap()->HasBootImageSpace()) {
+    // We don't need to setup the intrinsics when there is a boot image, as
     // those compilations will pick up a boot image that have the ArtMethod already
     // set with the intrinsics flag.
     InitializeIntrinsics();
@@ -931,6 +933,20 @@ void CompilerDriver::PreCompile(jobject class_loader,
 }
 
 bool CompilerDriver::ShouldCompileBasedOnProfile(const MethodReference& method_ref) const {
+  // $D2O_SKIP: the start of the descriptors of classes that run rarely, separated by colons. They are
+  // left to the interpreter, for a smaller file.
+  static const std::vector<std::string> skipped = [] {
+    const char* list = getenv("D2O_SKIP");
+    return list == nullptr || *list == 0 ? std::vector<std::string>() : android::base::Split(list, ":");
+  }();
+  const char* descriptor =
+      method_ref.dex_file->GetMethodDeclaringClassDescriptor(method_ref.GetMethodId());
+  for (const std::string& start : skipped) {
+    if (android::base::StartsWith(descriptor, start)) {
+      return false;
+    }
+  }
+
   // If compiling the apex image, filter out methods not in an apex file (the profile used
   // for boot classpath is the same between the apex image and the boot image, so it includes
   /// framewkro methods).

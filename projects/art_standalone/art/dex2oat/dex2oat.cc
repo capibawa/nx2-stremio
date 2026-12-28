@@ -1,3 +1,4 @@
+// Changed in December 2026 to run Stremio on the Switch 2.
 /*
  * Copyright (C) 2011 The Android Open Source Project
  *
@@ -463,6 +464,9 @@ NO_RETURN static void Usage(const char* fmt, ...) {
   UsageError("");
   UsageError("  --debuggable: Produce code debuggable with Java debugger.");
   UsageError("");
+  UsageError("  --core-without-image: with --image, compile the core library for a runtime that has no");
+  UsageError("      image: only the oat file is written, and its code finds classes at run time");
+  UsageError("");
   UsageError("  --avoid-storing-invocation: Avoid storing the invocation args in the key value");
   UsageError("      store. Used to test determinism with different args.");
   UsageError("");
@@ -920,7 +924,7 @@ class Dex2Oat final {
       if(android_root_.empty()) {
         Dl_info libart_so_dl_info;
         // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-        dladdr(art_sigsegv_fault, &libart_so_dl_info);
+        dladdr(reinterpret_cast<void*>(art_sigsegv_fault), &libart_so_dl_info);
         // make sure we didn't get NULL
         if(libart_so_dl_info.dli_fname) {
           // it's simpler if we can modify the string, so strdup it
@@ -1039,7 +1043,7 @@ class Dex2Oat final {
       case InstructionSet::kX86_64:
       case InstructionSet::kMips:
       case InstructionSet::kMips64:
-        compiler_options_->implicit_null_checks_ = true;
+        compiler_options_->implicit_null_checks_ = false;
         compiler_options_->implicit_so_checks_ = true;
         break;
 
@@ -1262,6 +1266,7 @@ class Dex2Oat final {
 
     AssignTrueIfExists(args, M::Host, &is_host_);
     AssignTrueIfExists(args, M::AvoidStoringInvocation, &avoid_storing_invocation_);
+    AssignTrueIfExists(args, M::CoreWithoutImage, &core_without_image_);
     if (args.Exists(M::InvocationFile)) {
       invocation_file_.reset(open(args.Get(M::InvocationFile)->c_str(),
                                   O_CREAT|O_WRONLY|O_TRUNC|O_CLOEXEC,
@@ -1346,7 +1351,7 @@ class Dex2Oat final {
     PruneNonExistentDexFiles();
 
     // Expand oat and image filenames for multi image.
-    if (IsBootImage() && image_filenames_.size() == 1) {
+    if (IsBootImage() && !core_without_image_ && image_filenames_.size() == 1) {
       ExpandOatAndImageFilenames();
     }
 
@@ -1789,6 +1794,13 @@ class Dex2Oat final {
       }
     }
 
+    if (core_without_image_) {
+      // The runtime was started with the files to compile as its core library. From here on they are
+      // compiled as an app is, so that the code does not refer to an image.
+      compiler_options_->image_type_ = CompilerOptions::ImageType::kNone;
+      image_filenames_.clear();
+    }
+
     return dex2oat::ReturnCode::kNoFailure;
   }
 
@@ -1845,15 +1857,9 @@ class Dex2Oat final {
     std::vector<std::string> no_inline_filters;
     Split(no_inline_from_string_, ',', &no_inline_filters);
 
-    // For now, on the host always have core-oj removed.
-    const std::string core_oj = "core-oj";
-    if (!kIsTargetBuild && !ContainsElement(no_inline_filters, core_oj)) {
-      no_inline_filters.push_back(core_oj);
-    }
-
     if (!no_inline_filters.empty()) {
       std::vector<const DexFile*> class_path_files;
-      if (!IsBootImage()) {
+      if (class_loader_context_ != nullptr) {
         // The class loader context is used only for apps.
         class_path_files = class_loader_context_->FlattenOpenedDexFiles();
       }
@@ -1898,7 +1904,7 @@ class Dex2Oat final {
                                      compiler_kind_,
                                      thread_count_,
                                      swap_fd_));
-    if (!IsBootImage()) {
+    if (class_loader_context_ != nullptr) {
       driver_->SetClasspathDexFiles(class_loader_context_->FlattenOpenedDexFiles());
     }
 
@@ -1946,7 +1952,7 @@ class Dex2Oat final {
     ClassLinker* const class_linker = Runtime::Current()->GetClassLinker();
 
     jobject class_loader = nullptr;
-    if (!IsBootImage()) {
+    if (class_loader_context_ != nullptr) {
       class_loader =
           class_loader_context_->CreateClassLoader(compiler_options_->dex_files_for_oat_file_);
       callbacks_->SetDexFiles(&dex_files);
@@ -2592,12 +2598,6 @@ class Dex2Oat final {
         std::make_pair("imageinstructionset",
                        GetInstructionSetString(compiler_options_->GetInstructionSet())));
 
-    // Only allow no boot image for the runtime if we're compiling one. When we compile an app,
-    // we don't want fallback mode, it will abort as we do not push a boot classpath (it might
-    // have been stripped in preopting, anyways).
-    if (!IsBootImage()) {
-      raw_options.push_back(std::make_pair("-Xno-dex-file-fallback", nullptr));
-    }
     // Never allow implicit image compilation.
     raw_options.push_back(std::make_pair("-Xnoimage-dex2oat", nullptr));
     // Disable libsigchain. We don't don't need it during compilation and it prevents us
@@ -2892,6 +2892,7 @@ class Dex2Oat final {
   std::vector<std::unique_ptr<const DexFile>> opened_dex_files_;
 
   bool avoid_storing_invocation_;
+  bool core_without_image_ = false;
   android::base::unique_fd invocation_file_;
   std::string swap_file_name_;
   int swap_fd_;
@@ -3127,7 +3128,15 @@ static dex2oat::ReturnCode Dex2oat(int argc, char** argv) {
 }  // namespace art
 
 int main(int argc, char** argv) {
-  int result = static_cast<int>(art::Dex2oat(argc, argv));
+  // The Switch 2 runs one program at a time: what follows "--" takes this one's place when it is
+  // done, and finds the result in DEX2OAT_RESULT.
+  char** next = std::find_if(argv, argv + argc, [](const char* arg) { return strcmp(arg, "--") == 0; });
+  int result = static_cast<int>(art::Dex2oat(next - argv, argv));
+  if (next + 1 < argv + argc) {
+    setenv("DEX2OAT_RESULT", std::to_string(result).c_str(), /* overwrite= */ 1);
+    execv(next[1], next + 1);
+    PLOG(ERROR) << "Cannot start " << next[1];
+  }
   // Everything was done, do an explicit exit here to avoid running Runtime destructors that take
   // time (bug 10645725) unless we're a debug or instrumented build or running on a memory tool.
   // Note: The Dex2Oat class should not destruct the runtime in this case.

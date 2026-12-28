@@ -314,6 +314,61 @@ public class ArrayList<E> extends AbstractList<E>
         return indexOf(o) >= 0;
     }
 
+    // From OpenJDK 17, as in Android 14: without the iterators of AbstractList's
+    public boolean equals(Object o) {
+        if (o == this)
+            return true;
+        if (!(o instanceof List))
+            return false;
+
+        final int expectedModCount = modCount;
+        // ArrayList can be subclassed and given arbitrary behavior, but we can
+        // still deal with the common case where o is ArrayList precisely
+        boolean equal = (o.getClass() == ArrayList.class)
+            ? equalsArrayList((ArrayList<?>) o)
+            : equalsRange((List<?>) o, size);
+
+        if (modCount != expectedModCount)
+            throw new ConcurrentModificationException();
+        return equal;
+    }
+
+    private boolean equalsRange(List<?> other, int to) {
+        final Object[] es = elementData;
+        if (to > es.length)
+            throw new ConcurrentModificationException();
+        Iterator<?> oit = other.iterator();
+        ArrayList<?> shown = oit.getClass() == Itr.class ? ((ArrayList<?>.Itr) oit).whole() : null;
+        if (shown != null)   // a list around an ArrayList, as those of Stremio's messages
+            return equalsArrayList(shown);
+        for (int i = 0; i < to; i++) {
+            if (!oit.hasNext() || !Objects.equals(es[i], oit.next()))
+                return false;
+        }
+        return !oit.hasNext();
+    }
+
+    private boolean equalsArrayList(ArrayList<?> other) {
+        final int otherModCount = other.modCount;
+        final int s = size;
+        boolean equal = s == other.size;
+        if (equal) {
+            final Object[] otherEs = other.elementData;
+            final Object[] es = elementData;
+            if (s > es.length || s > otherEs.length)
+                throw new ConcurrentModificationException();
+            for (int i = 0; i < s; i++) {
+                if (!Objects.equals(es[i], otherEs[i])) {
+                    equal = false;
+                    break;
+                }
+            }
+        }
+        if (other.modCount != otherModCount)
+            throw new ConcurrentModificationException();
+        return equal;
+    }
+
     /**
      * Returns the index of the first occurrence of the specified element
      * in this list, or -1 if this list does not contain the element.
@@ -849,6 +904,11 @@ public class ArrayList<E> extends AbstractList<E>
         int cursor;       // index of next element to return
         int lastRet = -1; // index of last element returned; -1 if no such
         int expectedModCount = modCount;
+
+        /** The list, if this iterator has yet to return all of it. */
+        ArrayList<E> whole() {
+            return cursor == 0 && limit == size ? ArrayList.this : null;
+        }
 
         public boolean hasNext() {
             return cursor < limit;

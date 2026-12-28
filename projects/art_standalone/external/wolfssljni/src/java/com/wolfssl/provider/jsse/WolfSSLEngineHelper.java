@@ -801,6 +801,9 @@ public class WolfSSLEngineHelper {
     protected void saveSession() {
         if (this.session != null && this.session.isValid()) {
             this.session.setResume();
+            /* Only now can it be resumed. The store may have the session of a
+             * later connection, which is not ready until that one closes. */
+            this.authStore.addSession(this.session);
         }
     }
 }

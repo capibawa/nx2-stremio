@@ -1,3 +1,4 @@
+// Changed in December 2026 to run Stremio on the Switch 2.
 /*
  * Copyright (C) 2017 The Android Open Source Project
  *
@@ -216,6 +217,8 @@ static Parser CreateArgumentParser() {
           .IntoKey(M::Backend)
       .Define("--host")
           .IntoKey(M::Host)
+      .Define("--core-without-image")
+          .IntoKey(M::CoreWithoutImage)
       .Define("--avoid-storing-invocation")
           .IntoKey(M::AvoidStoringInvocation)
       .Define("--very-large-app-threshold=_")

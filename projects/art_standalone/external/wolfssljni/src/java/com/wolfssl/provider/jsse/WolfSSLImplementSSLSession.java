@@ -126,6 +126,30 @@ public class WolfSSLImplementSSLSession implements SSLSession {
     }
 
     /**
+     * Create new WolfSSLImplementSSLSession that resumes another one
+     *
+     * @param in WolfSSLSession to be used with this object
+     * @param stored session of an earlier connection to the same peer
+     */
+    protected WolfSSLImplementSSLSession (WolfSSLSession in,
+                                          WolfSSLImplementSSLSession stored) {
+        this.ssl = in;
+        this.port = stored.port;
+        this.host = stored.host;
+        this.authStore = stored.authStore;
+        this.valid = true;
+        this.accessed = new Date();
+        synchronized (stored) {
+            this.binding = new HashMap<String, Object>(stored.binding);
+            this.creation = stored.creation;
+            this.pseudoSessionID = stored.pseudoSessionID;
+            this.fromTable = stored.fromTable;
+            this.sesPtr = stored.sesPtr;
+        }
+        this.ssl.setSession(this.sesPtr);
+    }
+
+    /**
      * Get session ID for this session
      *
      * @return session ID as byte array, empty byte array if wrapped
@@ -525,16 +549,6 @@ public class WolfSSLImplementSSLSession implements SSLSession {
         /* max plaintext bytes allowed by spec, MAX_RECORD_SIZE enum (2^14) */
         return 16384;
     }
-
-    /**
-     * Takes in a new WOLFSSL object and sets the stored session
-     * @param in WOLFSSL session to set resume in
-     */
-    protected synchronized void resume(WolfSSLSession in) {
-        ssl = in;
-        ssl.setSession(this.sesPtr);
-    }
-
 
     /**
      * Should be called on shutdown to save the session pointer

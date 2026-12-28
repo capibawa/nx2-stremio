@@ -475,6 +475,9 @@ public abstract class AbstractMap<K,V> implements Map<K,V> {
     public boolean equals(Object o) {
         if (o == this)
             return true;
+        // Stremio compares thousands of empty maps: here without interface calls and iterators
+        if (o != null && o.getClass() == getClass() && size() == 0)
+            return ((AbstractMap<?,?>) o).size() == 0;
 
         if (!(o instanceof Map))
             return false;

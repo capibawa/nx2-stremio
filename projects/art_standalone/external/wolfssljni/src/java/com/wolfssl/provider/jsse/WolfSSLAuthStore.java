@@ -264,7 +264,7 @@ public class WolfSSLAuthStore {
      * @param sz new array size
      * @param side server/client side for cache resize
      */
-    protected void resizeCache(int sz, int side) {
+    protected synchronized void resizeCache(int sz, int side) {
             SessionStore<Integer, WolfSSLImplementSSLSession> newStore =
                     new SessionStore<Integer, WolfSSLImplementSSLSession>(sz);
 
@@ -281,10 +281,10 @@ public class WolfSSLAuthStore {
      * @param clientMode if is client side then true
      * @return a new or reused SSLSession on success, null on failure
      */
-    protected WolfSSLImplementSSLSession getSession(WolfSSLSession ssl,
-        int port, String host, boolean clientMode) {
+    protected synchronized WolfSSLImplementSSLSession getSession(
+        WolfSSLSession ssl, int port, String host, boolean clientMode) {
 
-        WolfSSLImplementSSLSession ses;
+        WolfSSLImplementSSLSession ses, stored;
         String toHash;
 
         if (ssl == null) {
@@ -301,10 +301,8 @@ public class WolfSSLAuthStore {
 
         /* check if is in table */
         toHash = host.concat(Integer.toString(port));
-        ses = store.get(toHash.hashCode());
-        if (ses != null && !ses.isValid())
-            ses = null;
-        if (ses == null) {
+        stored = store.get(toHash.hashCode());
+        if (stored == null || !stored.isValid()) {
             WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
                     "session not found in cache table, creating new");
             /* not found in stored sessions create a new one */
@@ -315,7 +313,9 @@ public class WolfSSLAuthStore {
         else {
             WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
                     "session found in cache, trying to resume");
-            ses.resume(ssl);
+            /* An object of its own: the stored one is still asked for the
+             * certificates of its own connection */
+            ses = new WolfSSLImplementSSLSession(ssl, stored);
         }
         return ses;
     }
@@ -340,7 +340,7 @@ public class WolfSSLAuthStore {
      * @param session the session to add to stored session map
      * @return SSL_SUCCESS on success
      */
-    protected int addSession(WolfSSLImplementSSLSession session) {
+    protected synchronized int addSession(WolfSSLImplementSSLSession session) {
         String toHash;
         int    hashCode = 0;
 
@@ -357,7 +357,7 @@ public class WolfSSLAuthStore {
                 hashCode = Arrays.toString(session.getId()).hashCode();
         }
 
-        if (hashCode != 0 && store.containsKey(hashCode) != true) {
+        if (hashCode != 0) {
             WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
                     "stored session in cache table (host: " +
                     session.getPeerHost() + ", port: " +
@@ -374,7 +374,7 @@ public class WolfSSLAuthStore {
      * @param side server or client side to get list of ID's from
      * @return enumerated session IDs
      */
-    protected Enumeration<byte[]> getAllIDs(int side) {
+    protected synchronized Enumeration<byte[]> getAllIDs(int side) {
         List<byte[]> ret = new ArrayList<byte[]>();
 
         for (Object obj : store.values()) {
@@ -393,7 +393,7 @@ public class WolfSSLAuthStore {
      * @param side if the session is expected on the server or client side
      * @return session from the store that has session id 'ID'
      */
-    protected WolfSSLImplementSSLSession getSession(byte[] ID, int side) {
+    protected synchronized WolfSSLImplementSSLSession getSession(byte[] ID, int side) {
         WolfSSLImplementSSLSession ret = null;
 
         for (Object obj : store.values()) {
@@ -414,7 +414,7 @@ public class WolfSSLAuthStore {
      * @param in the updated timeout value to check against
      * @param side server or client side getting the timeout update
      */
-    protected void updateTimeouts(int in, int side) {
+    protected synchronized void updateTimeouts(int in, int side) {
         Date currentDate = new Date();
         long now = currentDate.getTime();
 

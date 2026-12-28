@@ -2,8 +2,7 @@
 # After a git pull that brought another patch or version, the project is fetched again, unless it has changes of yours, too. In its .git: state, the version
 # and the patch it was at last; made, what `git diff` makes of that patch, which can look different
 set -e; cd "$(dirname "$0")/.."
-projects='art_standalone a1edfc40e8cea3644d80e4e776d3fa7fc397a1c2 https://gitlab.com/android_translation_layer/art_standalone.git
-ffmpeg 74e4393595cf2b5857f0da925c4e0dd74ea306e5 https://github.com/FFmpeg/FFmpeg'   # 9.1
+projects='ffmpeg 74e4393595cf2b5857f0da925c4e0dd74ea306e5 https://github.com/FFmpeg/FFmpeg'   # 9.1
 repo() { git -C $folder --git-dir=.git --work-tree=. "$@"; }   # never the repository around it
 since() { repo add -N .; repo diff --binary --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ $1; }   # whatever the user's settings for git are
 
