@@ -748,7 +748,7 @@ index e9f045f..90b6db8 100644
 +elf2nro "$OUT/gx.elf" "$OUT/nx2-stremio.nro" --nacp="$OUT/gx.nacp" --icon="${ICON:?}"
 +
 diff --git a/gx/build-pc.sh b/gx/build-pc.sh
-index 1508428..fb9f26d 100644
+index 1508428..4d0bde5 100644
 --- a/gx/build-pc.sh
 +++ b/gx/build-pc.sh
 @@ -1,11 +1,13 @@
@@ -759,14 +759,15 @@ index 1508428..fb9f26d 100644
  #
  #   docker exec lkl-gx bash /project/gx/build-pc.sh [test...]
  #
- # With test names (hello, threads, dl, timers, gles, net, curl-http, curl-https), only
+-# With test names (hello, threads, dl, timers, gles, net, curl-http, curl-https), only
 -# those are run. GX_TRACE=1 traces the guest's syscalls. The curl tests need the arm64
++# With test names (hello, threads, disk, dl, timers, gles, net, curl-http, curl-https), only
 +# those are run. FFMPEG: a folder with an FFmpeg of one's own (include, lib) to
 +# link in place of the image's. GX_TRACE=1 traces the guest's syscalls. The curl tests need the arm64
  # curl of the Docker image and Internet access. The gles test needs the arm64
  # Mesa of the Docker image; the last frame it draws ends up in gles.png.
  set -u
-@@ -26,10 +28,10 @@ mkdir -p "$OUT" "$SYSROOT/lib" "$SYSROOT/bin" || exit 1
+@@ -26,17 +28,17 @@ mkdir -p "$OUT" "$SYSROOT/lib" "$SYSROOT/bin" || exit 1
  echo "== gx"
  # Dynamically linked: the host's EGL and GLES are loaded with dlopen(). qemu
  # finds the loader and the libraries in the arm64 packages of the image.
@@ -781,6 +782,27 @@ index 1508428..fb9f26d 100644
  	-o "$OUT/gx" || [ -n "${NO_TESTS:-}" ] || exit 1
  
  echo "== sysroot"
+ for lib in ld-linux-aarch64.so.1 libc.so.6 libm.so.6; do
+ 	cp -L "$CROSS_LIB/$lib" "$SYSROOT/lib/$lib" || exit 1
+ done
+-for t in $TESTS net; do
++for t in $TESTS disk net; do
+ 	$CC -O2 -g -Wall -pthread "$SRC/tests/$t.c" -ldl -o "$SYSROOT/bin/$t" || exit 1
+ done
+ 
+@@ -117,6 +119,12 @@ for t in $TESTS; do
+ 		run $t "Example Domain" -n "$SYSROOT" /bin/curl -sS -m 60 http://example.com/ ;;
+ 	curl-https)
+ 		run $t "Example Domain" -n "$SYSROOT" /bin/curl -sS -m 60 https://example.com/ ;;
++	disk)
++		# only an image as the root can have a disk at /root
++		mkdir -p "$OUT/disk"/{lib,bin,root,dev,proc,sys,tmp} && cp "$SYSROOT"/lib/{ld-linux-aarch64.so.1,libc.so.6} "$OUT/disk/lib/" &&
++			cp "$SYSROOT/bin/disk" "$OUT/disk/bin/" && rm -f "$OUT"/disk.{sqfs,ext4} &&
++			mksquashfs "$OUT/disk" "$OUT/disk.sqfs" -comp zstd -quiet -no-progress && mke2fs -q -t ext4 -b 4096 "$OUT/disk.ext4" 64M &&
++			run $t "^PASS$" -p "$OUT/disk.ext4" "$OUT/disk.sqfs" /bin/disk ;;
+ 	*)
+ 		run $t "^PASS$" "$SYSROOT" "/bin/$t" ;;
+ 	esac
 diff --git a/gx/data.S b/gx/data.S
 new file mode 100644
 index 0000000..fb143d3
@@ -2129,7 +2151,7 @@ index 0000000..4909722
 +
 +#endif
 diff --git a/gx/host_nx.c b/gx/host_nx.c
-index f4c6472..5fde7d2 100644
+index f4c6472..35210e6 100644
 --- a/gx/host_nx.c
 +++ b/gx/host_nx.c
 @@ -1,3 +1,4 @@
@@ -4037,7 +4059,7 @@ index f4c6472..5fde7d2 100644
  static int profile_mounted;
  /* Once the kernel has started: nothing may ask it anything before (the
   * watchdog did, while a first profile was being unpacked, and crashed on the
-@@ -3180,123 +3977,71 @@ static volatile int kernel_running;
+@@ -3180,123 +3977,68 @@ static volatile int kernel_running;
  
  static int image_capacity(struct lkl_disk disk, unsigned long long *res)
  {
@@ -4058,8 +4080,8 @@ index f4c6472..5fde7d2 100644
 -static uint64_t disk_read_ns, disk_read_bytes;
 +static uint64_t disk_read_ns, disk_read_bytes, disk_reads;
  
-+/* In one read or write, however many pieces of memory it is for: each is a
-+ * request to the system and to the card. */
++/* A read in one, however many pieces of memory it is for: each is a request to
++ * the system and to the card. A write is of one piece (lkl/virtio_blk.c). */
  static int image_request(struct lkl_disk disk, struct lkl_blk_req *req)
  {
 -	struct image *image = disk.handle;
@@ -4104,7 +4126,12 @@ index f4c6472..5fde7d2 100644
 -
 -		if (req->type == LKL_DEV_BLK_TYPE_READ) {
 -			uint64_t t0 = host_now_ns();
--
++	static __thread struct { void *data; size_t size; } whole;
++	uint64_t t0 = host_now_ns(), done = 0;
++	size_t len = 0;
++	char *all, *at;
++	Result rc;
+ 
 -			done = fread(req->buf[i].iov_base, 1, len, image->file);
 -			disk_read_ns += host_now_ns() - t0;
 -			disk_read_bytes += done;
@@ -4114,21 +4141,18 @@ index f4c6472..5fde7d2 100644
 -		}
 -		if (done != len)
 -			status = LKL_DEV_BLK_STATUS_IOERR;
--	}
++	if (req->type == LKL_DEV_BLK_TYPE_WRITE) {
++		rc = fsFileWrite(disk.handle, req->sector * 512, req->buf[0].iov_base, req->buf[0].iov_len, FsWriteOption_None);
++		return R_FAILED(rc) ? LKL_DEV_BLK_STATUS_IOERR : LKL_DEV_BLK_STATUS_OK;
+ 	}
 -	mutexUnlock(&image->lock);
 -	return status;
 -}
-+	static __thread struct { void *data; size_t size; } whole;
-+	int write = req->type == LKL_DEV_BLK_TYPE_WRITE;
-+	uint64_t t0 = host_now_ns(), done = 0;
-+	size_t len = 0;
-+	char *all, *at;
-+	Result rc;
- 
+-
 -/* The guest's home: /root is the profile's image, and in it the downloads are
 - * a folder of the card (hostfs_nx.c), seen and copied from it as they are. */
 -#define SD_DIR "/switch/chromium-nx"
-+	if (!write && req->type != LKL_DEV_BLK_TYPE_READ)
++	if (req->type != LKL_DEV_BLK_TYPE_READ)
 +		return LKL_DEV_BLK_STATUS_UNSUP;
 +	for (int i = 0; i < req->count; i++)
 +		len += req->buf[i].iov_len;
@@ -4140,12 +4164,6 @@ index f4c6472..5fde7d2 100644
 +			return LKL_DEV_BLK_STATUS_IOERR;
 +	}
 +	all = at = req->count > 1 ? whole.data : req->buf[0].iov_base;
-+	if (write) {
-+		for (int i = 0; i < req->count && req->count > 1; at += req->buf[i++].iov_len)
-+			memcpy(at, req->buf[i].iov_base, req->buf[i].iov_len);
-+		rc = fsFileWrite(disk.handle, req->sector * 512, all, len, FsWriteOption_None);
-+		return R_FAILED(rc) ? LKL_DEV_BLK_STATUS_IOERR : LKL_DEV_BLK_STATUS_OK;
-+	}
 +	rc = fsFileRead(disk.handle, req->sector * 512, all, len, FsReadOption_None, &done);
 +	for (int i = 0; i < req->count && req->count > 1; at += req->buf[i++].iov_len)
 +		memcpy(req->buf[i].iov_base, at, req->buf[i].iov_len);
@@ -4216,7 +4234,7 @@ index f4c6472..5fde7d2 100644
  static void mount_home(int disk)
  {
  	int err = -1;
-@@ -3313,33 +4058,41 @@ static void mount_home(int disk)
+@@ -3313,33 +4055,41 @@ static void mount_home(int disk)
  		args[3] = dev;
  		if (!err)
  			err = lkl_syscall(__lkl__NR_mknodat, args);
@@ -4269,7 +4287,7 @@ index f4c6472..5fde7d2 100644
  }
  
  /*
-@@ -3451,6 +4204,7 @@ static void populate_root(void)
+@@ -3451,6 +4201,7 @@ static void populate_root(void)
  	lkl_sys_mkdir("/dev/shm", 01777);
  	for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
  		lkl_sys_mknod(nodes[i].path, LKL_S_IFCHR | 0666, 1 << 8 | nodes[i].minor);
@@ -4277,7 +4295,7 @@ index f4c6472..5fde7d2 100644
  }
  
  /* ---------- files out of the guest ---------- */
-@@ -3464,31 +4218,451 @@ static void populate_root(void)
+@@ -3464,31 +4215,451 @@ static void populate_root(void)
   */
  static EGLDisplay screen_display;
  static EGLSurface screen_surface;
@@ -4736,7 +4754,7 @@ index f4c6472..5fde7d2 100644
  
  	screen_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
  	if (!eglInitialize(screen_display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API) ||
-@@ -3496,6 +4670,12 @@ static int screen_open(void)
+@@ -3496,6 +4667,12 @@ static int screen_open(void)
  		host_log("gx: no EGL for the screen (%#x)\n", eglGetError());
  		return -1;
  	}
@@ -4749,7 +4767,7 @@ index f4c6472..5fde7d2 100644
  	screen_surface = eglCreateWindowSurface(screen_display, config, nwindowGetDefault(), NULL);
  	context = eglCreateContext(screen_display, config, EGL_NO_CONTEXT, context_attribs);
  	if (screen_surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT ||
-@@ -3504,54 +4684,209 @@ static int screen_open(void)
+@@ -3504,54 +4681,209 @@ static int screen_open(void)
  		return -1;
  	}
  
@@ -4993,7 +5011,7 @@ index f4c6472..5fde7d2 100644
  }
  
  /* Puts a PNG on the screen in place of the console: the page a headless
-@@ -3573,7 +4908,7 @@ static void show_picture(const char *path)
+@@ -3573,7 +4905,7 @@ static void show_picture(const char *path)
  	}
  	host_log("gx: showing %s (%ux%u); the rest is in the log\n", path, image.width, image.height);
  	sync_log();
@@ -5002,7 +5020,7 @@ index f4c6472..5fde7d2 100644
  	host_log("gx: shown (GL error %#x)\n", glGetError());
  	free(pixels);
  }
-@@ -3629,39 +4964,208 @@ void host_frame(const uint8_t *jpeg, size_t len)
+@@ -3629,39 +4961,208 @@ void host_frame(const uint8_t *jpeg, size_t len)
  		room = width * height * 4;
  		pixels = malloc(room);
  	}
@@ -5237,7 +5255,7 @@ index f4c6472..5fde7d2 100644
  
  /*
   * The user: a finger on the screen is a finger on the page; the sticks
-@@ -3688,10 +5192,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
+@@ -3688,10 +5189,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
  	return R_SUCCEEDED(rc) && out[0];
  }
  
@@ -5250,7 +5268,7 @@ index f4c6472..5fde7d2 100644
  static int tv_mode;
  static int start_full_screen;   /* -F */
  static int stay_720p;           /* -l */
-@@ -3739,7 +5242,6 @@ int host_ask_text(char *text, size_t room)
+@@ -3739,7 +5239,6 @@ int host_ask_text(char *text, size_t room)
  #define QUEUED 64
  static struct cdp_input queued[QUEUED];
  static int queue_head, queue_count;
@@ -5258,7 +5276,7 @@ index f4c6472..5fde7d2 100644
  static int to_launcher;   /* and the launcher after (the overlay's Launcher) */
  
  static void push(int type, int x, int y)
-@@ -4426,11 +5928,81 @@ static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
+@@ -4426,11 +5925,81 @@ static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
  	return overlay_cursor(width, height);
  }
  
@@ -5342,7 +5360,7 @@ index f4c6472..5fde7d2 100644
  	HidTouchScreenState touch = { 0 };
  	HidAnalogStickState left, right;
  	u64 down, now = armGetSystemTick();
-@@ -4438,11 +6010,19 @@ static int poll_input(struct cdp_input *in)
+@@ -4438,11 +6007,19 @@ static int poll_input(struct cdp_input *in)
  
  	if (!ready) {
  		padInitializeAny(&pad);
@@ -5363,7 +5381,7 @@ index f4c6472..5fde7d2 100644
  		/* A page wants a file: the picker (overlay.c), over anything. */
  		if (cdp_file_wanted()) {
  			overlay_close();
-@@ -4470,22 +6050,19 @@ static int poll_input(struct cdp_input *in)
+@@ -4470,22 +6047,19 @@ static int poll_input(struct cdp_input *in)
  			xs[i] = touch.touches[i].x;
  			ys[i] = touch.touches[i].y;
  #ifdef __SWITCH2__
@@ -5397,7 +5415,7 @@ index f4c6472..5fde7d2 100644
  			}
  #endif
  			/* Portrait: the picture's top is on the screen's left (gl_screen()). */
-@@ -4555,9 +6132,11 @@ static int poll_input(struct cdp_input *in)
+@@ -4555,9 +6129,11 @@ static int poll_input(struct cdp_input *in)
  		keyboard_poll();
  	padUpdate(&pad);
  	down = padGetButtonsDown(&pad);
@@ -5410,7 +5428,7 @@ index f4c6472..5fde7d2 100644
  	    (overlay_mode() == OVERLAY_CONTROLLER ? gamepad_plus(&pad, down) :!!(down & HidNpadButton_Plus))) {
  		game_release();
  		gamepad_input(&pad, 1);
-@@ -4573,6 +6152,10 @@ static int poll_input(struct cdp_input *in)
+@@ -4573,6 +6149,10 @@ static int poll_input(struct cdp_input *in)
  	if (wayland && overlay_mode() != OVERLAY_CONTROLLER && joycon_mouse(&pad, now))
  		down &= ~(HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR);
  #endif
@@ -5421,7 +5439,7 @@ index f4c6472..5fde7d2 100644
  	if (wayland && overlay_mode() == OVERLAY_KEYBOARD_MOUSE) {
  		game_input(&pad);
  		return 0;
-@@ -4605,6 +6188,10 @@ static int poll_input(struct cdp_input *in)
+@@ -4605,6 +6185,10 @@ static int poll_input(struct cdp_input *in)
  			zr_is_click = 1;
  			cursor_moved = now;
  		}
@@ -5432,7 +5450,7 @@ index f4c6472..5fde7d2 100644
  		if (zr_is_click && (up & HidNpadButton_ZR)) {
  			push(CDP_BUTTON, 0x111, 0);
  			zr_is_click = 0;
-@@ -4612,10 +6199,7 @@ static int poll_input(struct cdp_input *in)
+@@ -4612,10 +6196,7 @@ static int poll_input(struct cdp_input *in)
  		if (down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right))
  			cursor_hide(now);
  	}
@@ -5444,7 +5462,7 @@ index f4c6472..5fde7d2 100644
  		in->type = CDP_BACK;
  	} else if (down & HidNpadButton_X) {
  		in->type = CDP_RELOAD;
-@@ -4628,20 +6212,24 @@ static int poll_input(struct cdp_input *in)
+@@ -4628,20 +6209,24 @@ static int poll_input(struct cdp_input *in)
  		 * pressed, and text gets the keyboard. */
  		in->type = CDP_ACTIVATE;
  	} else if (wayland && (down & HidNpadButton_Y)) {
@@ -5476,7 +5494,7 @@ index f4c6472..5fde7d2 100644
  	} else if (wayland && (down & (HidNpadButton_B | HidNpadButton_X))) {
  		/* Nothing: the window has buttons of its own for those. */
  	} else if (down & HidNpadButton_Y) {
-@@ -4719,7 +6307,7 @@ extern char _start[];
+@@ -4719,7 +6304,7 @@ extern char _start[];
  static void report_kernel_use(void);
  
  /* Only the thread that aborted stops: the others may still say something. */
@@ -5485,7 +5503,7 @@ index f4c6472..5fde7d2 100644
  {
  	report_kernel_use();
  	host_log("This thread stops here. Press + to quit.\n");
-@@ -4734,7 +6322,7 @@ void diagAbortWithResult(Result res)
+@@ -4734,7 +6319,7 @@ void diagAbortWithResult(Result res)
  	/* Not on the screen if it is the console that fails: this very thread
  	 * is the one that would have shown it. */
  	if (res == MAKERESULT(Module_Libnx, LibnxError_BadGfxDequeueBuffer))
@@ -5494,7 +5512,7 @@ index f4c6472..5fde7d2 100644
  	host_log("\ngx: the host aborted with result %#x (module %u, description %u), called from %p"
  		 " (gx is at %p)\n",
  		 res, R_MODULE(res), R_DESCRIPTION(res), __builtin_return_address(0), _start);
-@@ -4803,9 +6391,7 @@ static int import_tree(const char *host, const char *guest)
+@@ -4803,9 +6388,7 @@ static int import_tree(const char *host, const char *guest)
  static char commands[MAX_COMMANDS][4096];
  static const char *root_image_name;   /* @<image>: an ext4 image next to the program as the root */
  static const char *profile_name;      /* =<image>: one that is the guest's /root, and written */
@@ -5504,7 +5522,7 @@ index f4c6472..5fde7d2 100644
  static const char *experiment = "";   /* -x<letters>: b no kernel priority, h the kernel tickless */
  static int command_count;
  static char *guest_argv[MAX_ARGS + 1];
-@@ -4849,13 +6435,15 @@ static void read_commands(void)
+@@ -4849,13 +6432,15 @@ static void read_commands(void)
  static void say_crashed(void)
  {
  	ErrorApplicationConfig c;
@@ -5525,7 +5543,7 @@ index f4c6472..5fde7d2 100644
  		return;
  	errorApplicationShow(&c);
  }
-@@ -4870,7 +6458,7 @@ static int menu(PadState *pad)
+@@ -4870,7 +6455,7 @@ static int menu(PadState *pad)
  
  		if (drawn != choice) {
  			consoleClear();
@@ -5534,7 +5552,7 @@ index f4c6472..5fde7d2 100644
  			for (int i = 0; i < command_count; i++) {
  				/* "[label] command" shows as its label. */
  				char *end = commands[i][0] == '[' ? strchr(commands[i], ']') : NULL;
-@@ -4984,18 +6572,9 @@ static void bench_pingpong(void)
+@@ -4984,18 +6569,9 @@ static void bench_pingpong(void)
  		 (unsigned long)((host_now_ns() - t0) / n / 2));
  }
  
@@ -5554,7 +5572,7 @@ index f4c6472..5fde7d2 100644
  }
  
  static void bench_syscalls(void)
-@@ -5043,20 +6622,62 @@ static void bench_syscalls(void)
+@@ -5043,20 +6619,62 @@ static void bench_syscalls(void)
  	host_in_kernel(0);
  }
  
@@ -5624,7 +5642,7 @@ index f4c6472..5fde7d2 100644
  	host_log("gx: starting the kernel (%s)\n", strchr(experiment, 'h') ? KERNEL_ARGS_NOHZ : KERNEL_ARGS);
  	/* Where LKL's virtio devices tell the kernel they exist. */
  	lkl_host_ops.virtio_devices = lkl_virtio_devs;
-@@ -5074,35 +6695,29 @@ static void run(void *arg)
+@@ -5074,35 +6692,29 @@ static void run(void *arg)
  		char path[512];
  
  		snprintf(path, sizeof(path), GX_DIR "/%s", root_image_name);
@@ -5673,7 +5691,7 @@ index f4c6472..5fde7d2 100644
  			profile_id = lkl_disk_add(&profile_disk);
  		}
  		if (profile_id < 0)
-@@ -5135,7 +6750,7 @@ static void run(void *arg)
+@@ -5135,7 +6747,7 @@ static void run(void *arg)
  		if (!ret)
  			ret = lkl_sys_mkdir(mnt, 0755);
  		if (!ret)
@@ -5682,7 +5700,7 @@ index f4c6472..5fde7d2 100644
  		/* Before the root is the root: its /root is where the profile
  		 * goes, and nothing can be made on a root that is read-only. */
  		if (!ret)
-@@ -5155,25 +6770,26 @@ static void run(void *arg)
+@@ -5155,25 +6767,26 @@ static void run(void *arg)
  			host_exit(1);
  	}
  	populate_root();
@@ -5716,7 +5734,7 @@ index f4c6472..5fde7d2 100644
  	if (cpu_count)
  		gx_set_cpus(cpu_count);
  	if (profiling)
-@@ -5183,7 +6799,7 @@ static void run(void *arg)
+@@ -5183,7 +6796,7 @@ static void run(void *arg)
  	for (int i = 0; i < 3; i++)
  		lkl_sys_open("/tmp/.stdio", LKL_O_RDWR | LKL_O_CREAT, 0644);
  
@@ -5725,7 +5743,7 @@ index f4c6472..5fde7d2 100644
  		host_log("gx: cannot set up the guest address space\n");
  		host_exit(1);
  	}
-@@ -5192,9 +6808,6 @@ static void run(void *arg)
+@@ -5192,9 +6805,6 @@ static void run(void *arg)
  		host_log("gx: cannot set up the pipe to Chromium\n");
  	if (wayland && wl_start())
  		host_log("gx: cannot open the Wayland display\n");
@@ -5735,7 +5753,7 @@ index f4c6472..5fde7d2 100644
  	host_log("gx: running %s\n\n", guest_argv[0]);
  	gx_exec(guest_argv[0], guest_argc, guest_argv, guest_env);
  	host_exit(1);
-@@ -5205,44 +6818,18 @@ static void run(void *arg)
+@@ -5205,44 +6815,18 @@ static void run(void *arg)
   * and things start failing (IPC first) when the store runs dry. */
  static void report_kernel_use(void)
  {
@@ -5784,7 +5802,7 @@ index f4c6472..5fde7d2 100644
  	{
  		/* What the host itself uses of the heap it kept (HEAP_KEPT):
  		 * all in use but the pool and the kernel's memory. */
-@@ -5306,7 +6893,7 @@ static void report_stuck(void)
+@@ -5306,7 +6890,7 @@ static void report_stuck(void)
  	Handle self = threadGetCurHandle();
  
  	host_log("gx: where the threads are (gx is loaded at %p):\n", _start);
@@ -5793,7 +5811,7 @@ index f4c6472..5fde7d2 100644
  		if (known[i].handle && known[i].handle != self)
  			report_where(known[i].handle, known[i].what);
  	host_log("gx: that was all of them\n");
-@@ -5323,7 +6910,7 @@ static void kernel_probe(void *arg)
+@@ -5323,7 +6907,7 @@ static void kernel_probe(void *arg)
  	for (;;) {
  		if (kernel_asked) {
  			if (kernel_running)
@@ -5802,7 +5820,7 @@ index f4c6472..5fde7d2 100644
  			kernel_asked = 0;
  		}
  		if (leaving && !left) {
-@@ -5465,17 +7052,29 @@ static void watchdog(void *arg)
+@@ -5465,17 +7049,29 @@ static void watchdog(void *arg)
  			int stage = print_stage;
  
  			mutexInit(&print_lock);
@@ -5837,7 +5855,7 @@ index f4c6472..5fde7d2 100644
  		if (gl_swaps != swaps) {
  			host_log("gx: gl: %u pictures in 10 s; %u gaps over 50 ms, %u over 100, "
  				 "the longest %lu ms\n", gl_swaps - swaps, gl_gaps50, gl_gaps100,
-@@ -5484,11 +7083,6 @@ static void watchdog(void *arg)
+@@ -5484,11 +7080,6 @@ static void watchdog(void *arg)
  			gl_gaps50 = gl_gaps100 = 0;
  			gl_gap_max = 0;
  		}
@@ -5849,7 +5867,7 @@ index f4c6472..5fde7d2 100644
  		hostfs_nx_flush();   /* what the profile gathered: on the card within 10 s */
  		if (kernel_asked) {
  			host_log("gx: the kernel has not answered for 10 s\n");
-@@ -5526,11 +7120,21 @@ static void beacon(void *arg)
+@@ -5526,11 +7117,21 @@ static void beacon(void *arg)
  static void display(void *arg)
  {
  	for (;;) {
@@ -5873,7 +5891,7 @@ index f4c6472..5fde7d2 100644
  	}
  }
  
-@@ -5553,10 +7157,329 @@ static void NX_NORETURN leave(void)
+@@ -5553,10 +7154,329 @@ static void NX_NORETURN leave(void)
  	__builtin_unreachable();
  }
  
@@ -6207,7 +6225,7 @@ index f4c6472..5fde7d2 100644
  static int enough_addresses(PadState *pad)
  {
  	u64 size = 0;
-@@ -5564,63 +7487,130 @@ static int enough_addresses(PadState *pad)
+@@ -5564,63 +7484,130 @@ static int enough_addresses(PadState *pad)
  	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
  	if (size >= (256ULL << 30))
  		return 1;
@@ -6369,7 +6387,7 @@ index f4c6472..5fde7d2 100644
  	host_log("gx: %d cores (mask %#lx)\n", core_count, (unsigned long)cores);
  #ifdef __SWITCH2__
  	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
-@@ -5706,12 +7696,16 @@ int main(int argc, char **argv)
+@@ -5706,12 +7693,16 @@ int main(int argc, char **argv)
  		else
  			guest_argv[guest_argc++] = word;
  	}
@@ -6387,7 +6405,7 @@ index f4c6472..5fde7d2 100644
  		ColorSetId theme = ColorSetId_Light;
  
  		if (R_SUCCEEDED(setsysInitialize())) {
-@@ -5730,7 +7724,7 @@ int main(int argc, char **argv)
+@@ -5730,7 +7721,7 @@ int main(int argc, char **argv)
  		tv_screen();
  	if (start_full_screen && !tv_mode && guest_argc < MAX_ARGS)
  		guest_argv[guest_argc++] = "--start-fullscreen";
@@ -6396,7 +6414,7 @@ index f4c6472..5fde7d2 100644
  		static char features[1024];
  
  		/* Nor does it say what Chromium it is in other headers (client
-@@ -5753,11 +7747,6 @@ int main(int argc, char **argv)
+@@ -5753,11 +7744,6 @@ int main(int argc, char **argv)
  	 * threadGetSelf() is not what LKL needs it to be (see nro/source/main.c). */
  	free_cores(CUR_THREAD_HANDLE);
  	know_thread(envGetMainThreadHandle(), "main");
@@ -6408,7 +6426,7 @@ index f4c6472..5fde7d2 100644
  	/* These two at the guest's priority, the lowest: what they do every ten
  	 * seconds (asking the kernel about every block of memory, writing the
  	 * log to the card) took the processor from the guest's threads for as
-@@ -5796,13 +7785,16 @@ int main(int argc, char **argv)
+@@ -5796,13 +7782,16 @@ int main(int argc, char **argv)
  			threadStart(&profiler_thread);
  		}
  	}
@@ -6427,7 +6445,7 @@ index f4c6472..5fde7d2 100644
  		/* With a window, + opens the overlay and Quit is in it. */
  		if (!wayland && (padGetButtonsDown(&pad) & HidNpadButton_Plus))
  			break;
-@@ -5818,8 +7810,10 @@ int main(int argc, char **argv)
+@@ -5818,8 +7807,10 @@ int main(int argc, char **argv)
  		}
  		svcSleepThread(16666666ULL);
  	}
@@ -6440,7 +6458,7 @@ index f4c6472..5fde7d2 100644
  	/* A browser first: asked to close, it writes what it was keeping in
  	 * memory (cookies among it) and ends by itself. */
  	if (wayland) {
-@@ -5831,18 +7825,26 @@ int main(int argc, char **argv)
+@@ -5831,18 +7822,26 @@ int main(int argc, char **argv)
  	leaving = 1;
  	for (int i = 0; i < 500 && profile_mounted && !left; i++)
  		svcSleepThread(10000000ULL);   /* five seconds at most: the kernel may be stuck */
@@ -6474,7 +6492,7 @@ index f4c6472..5fde7d2 100644
  	if (to_launcher && (appletGetAppletType() == AppletType_Application ||
  			    appletGetAppletType() == AppletType_SystemApplication) &&
 diff --git a/gx/host_posix.c b/gx/host_posix.c
-index dc33c00..ae66e5c 100644
+index dc33c00..33cebd7 100644
 --- a/gx/host_posix.c
 +++ b/gx/host_posix.c
 @@ -1,3 +1,4 @@
@@ -6956,7 +6974,7 @@ index dc33c00..ae66e5c 100644
 +			window.pixels = realloc(window.pixels, (size_t)width * height * 4);
 +			top = 0;
 +			bottom = height;
- 		}
++		}
 +		if (!window.pixels)
 +			return 0;
 +		for (int y = 0; y < height; y++) {
@@ -6965,7 +6983,7 @@ index dc33c00..ae66e5c 100644
 +			else if (memcmp(window.pixels + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4))
 +				host_log("gx: fault: row %d of picture %d changed, but only %d to %d were said to\n",
 +					 y, count, top, bottom);
-+		}
+ 		}
 +		window.width = width;
 +		window.height = height;
  	}
@@ -7121,7 +7139,42 @@ index dc33c00..ae66e5c 100644
  }
  
  /* ---------- sysroot import ---------- */
-@@ -1134,6 +1399,7 @@ static void populate_root(void)
+@@ -1092,6 +1357,34 @@ static int net_up(int id)
+ 
+ /* ---------- the root filesystem ---------- */
+ 
++/* Under the console's rule: while another process reads a buffer, as the one
++ * for the card does with what is written, its whole pages are read-only. */
++static int (*posix_request)(struct lkl_disk disk, struct lkl_blk_req *req);
++
++static void protect_pages(struct lkl_blk_req *req, int prot)
++{
++	for (int i = 0; i < req->count; i++) {
++		uintptr_t start = (uintptr_t)req->buf[i].iov_base, end = start + req->buf[i].iov_len;
++
++		start = (start + GX_PAGE - 1) & ~(uintptr_t)(GX_PAGE - 1);
++		end &= ~(uintptr_t)(GX_PAGE - 1);
++		if (start < end && mprotect((void *)start, end - start, prot))
++			perror("gx: mprotect");
++	}
++}
++
++static int image_request(struct lkl_disk disk, struct lkl_blk_req *req)
++{
++	int status;
++
++	if (req->type != LKL_DEV_BLK_TYPE_WRITE)
++		return posix_request(disk, req);
++	protect_pages(req, PROT_READ);
++	status = posix_request(disk, req);
++	protect_pages(req, PROT_READ | PROT_WRITE);
++	return status;
++}
++
+ static struct lkl_disk root_disk;
+ /* -p <image>: an ext4 image that is the guest's /root, where what a program
+  * keeps from one run to the next goes (a browser's profile). Read and
+@@ -1134,6 +1427,7 @@ static void populate_root(void)
  	lkl_sys_mkdir("/dev/shm", 01777);
  	for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
  		lkl_sys_mknod(nodes[i].path, LKL_S_IFCHR | 0666, 1 << 8 | nodes[i].minor);
@@ -7129,7 +7182,7 @@ index dc33c00..ae66e5c 100644
  }
  
  /* GX_RAMFS_WATCH=1: every 5 s, the files of the kernel's memory filesystem
-@@ -1255,12 +1521,95 @@ static void *ramfs_watch(void *arg)
+@@ -1255,12 +1549,95 @@ static void *ramfs_watch(void *arg)
  	return NULL;
  }
  
@@ -7226,7 +7279,7 @@ index dc33c00..ae66e5c 100644
  	struct sigaction sa = { 0 };
  	struct stat root;
  	int disk_id = -1, profile_id = -1;
-@@ -1283,8 +1632,16 @@ int main(int argc, char **argv)
+@@ -1283,8 +1660,16 @@ int main(int argc, char **argv)
  			if (sscanf(argv[++arg], "%d,%d,%d,%d", &l, &t, &r, &b) == 4)
  				wl_address_bar(l, t, r, b);
  		}
@@ -7245,7 +7298,16 @@ index dc33c00..ae66e5c 100644
  		else if (!strcmp(argv[arg], "-c") && arg + 1 < argc)
  			cpu_count = atoi(argv[++arg]);
  		else if (!strcmp(argv[arg], "-o") && arg + 1 < argc)
-@@ -1318,6 +1675,8 @@ int main(int argc, char **argv)
+@@ -1301,6 +1686,8 @@ int main(int argc, char **argv)
+ 		fprintf(stderr, "gx: cannot read %s\n", argv[arg]);
+ 		return 1;
+ 	}
++	posix_request = lkl_dev_blk_ops.request;
++	lkl_dev_blk_ops.request = image_request;
+ 	ret = lkl_init(&lkl_host_ops);
+ 	if (!ret && net && (net_id = net_add()) < 0)
+ 		return 1;
+@@ -1318,6 +1705,8 @@ int main(int argc, char **argv)
  		if (profile_id < 0)
  			fprintf(stderr, "gx: cannot use %s as a disk: nothing will be kept\n", profile_path);
  	}
@@ -7254,7 +7316,7 @@ index dc33c00..ae66e5c 100644
  	if (!ret)
  		ret = lkl_start_kernel(getenv("GX_KERNEL_ARGS") ? getenv("GX_KERNEL_ARGS") : "mem=512M loglevel=0");
  	if (ret) {
-@@ -1350,7 +1709,7 @@ int main(int argc, char **argv)
+@@ -1350,7 +1739,7 @@ int main(int argc, char **argv)
  	if (disk_id >= 0) {
  		char mnt[64];
  
@@ -7263,7 +7325,7 @@ index dc33c00..ae66e5c 100644
  		if (!ret && profile_id >= 0) {
  			/* Before the root is the root: its /root is where the
  			 * profile goes, and the device's name cannot be made on a
-@@ -1364,11 +1723,13 @@ int main(int argc, char **argv)
+@@ -1364,11 +1753,13 @@ int main(int argc, char **argv)
  			if (!err)
  				err = lkl_sys_mknod(node, LKL_S_IFBLK | 0600, dev);
  			if (!err)
@@ -7278,7 +7340,7 @@ index dc33c00..ae66e5c 100644
  		}
  		if (!ret)
  			ret = lkl_sys_chroot(mnt);
-@@ -1391,7 +1752,7 @@ int main(int argc, char **argv)
+@@ -1391,7 +1782,7 @@ int main(int argc, char **argv)
  	for (int i = 0; i < 3; i++)
  		lkl_sys_open("/tmp/.stdio", LKL_O_RDWR | LKL_O_CREAT, 0644);
  
@@ -7287,7 +7349,7 @@ index dc33c00..ae66e5c 100644
  		fprintf(stderr, "gx: cannot reserve the guest address space\n");
  		return 1;
  	}
-@@ -1415,6 +1776,13 @@ int main(int argc, char **argv)
+@@ -1415,6 +1806,13 @@ int main(int argc, char **argv)
  	sigaction(SIGILL, &sa, NULL);
  	sigaction(SIGTRAP, &sa, NULL);
  
@@ -7462,7 +7524,7 @@ index 0000000..4778ec7
 +	esac || { echo "the kernel did not take: $line"; rm "$L/.config"; exit 1; }
 +done
 diff --git a/gx/lkl/virtio_blk.c b/gx/lkl/virtio_blk.c
-index 5d9ba2e..9a70bf8 100644
+index 5d9ba2e..1f36ca9 100644
 --- a/gx/lkl/virtio_blk.c
 +++ b/gx/lkl/virtio_blk.c
 @@ -1,3 +1,4 @@
@@ -7470,8 +7532,52 @@ index 5d9ba2e..9a70bf8 100644
  /*
   * gx: LKL's tools/lkl/lib/virtio_blk.c, with requests done on threads of
   * their own (see virtio-defer.c, appended to virtio.c): the kernel's driver
-@@ -69,6 +70,14 @@ static void blk_do(struct virtio_dev *dev, struct virtio_req *req)
- 	t->status = blk_dev->ops->request(blk_dev->disk, &lkl_req);
+@@ -5,6 +6,7 @@
+  * interrupt when the data is there, as a disk does. build-nx.sh puts this file
+  * in place of LKL's.
+  */
++#include <string.h>
+ #include <lkl_host.h>
+ #include "virtio.h"
+ #include "endian.h"
+@@ -31,6 +33,30 @@ static int blk_check_features(struct virtio_dev *dev)
+ 	return -LKL_EINVAL;
+ }
+ 
++/* Writes a copy. The kernel lets a file's page be written to while it is on its
++ * way to the disk, and Horizon makes the pages of a buffer read-only for as
++ * long as another process, here the card's, reads them: a thread that wrote to
++ * one then ended the program, now and then. */
++static int blk_write(struct virtio_blk_dev *blk_dev, struct lkl_blk_req *req)
++{
++	struct iovec whole = { 0 }, *buf = req->buf;
++	int count = req->count, status;
++	char *at;
++
++	for (int i = 0; i < count; i++)
++		whole.iov_len += buf[i].iov_len;
++	at = whole.iov_base = lkl_host_ops.page_alloc(whole.iov_len);
++	if (!at)
++		return LKL_DEV_BLK_STATUS_IOERR;
++	for (int i = 0; i < count; at += buf[i++].iov_len)
++		memcpy(at, buf[i].iov_base, buf[i].iov_len);
++	req->buf = &whole;
++	req->count = 1;
++	status = blk_dev->ops->request(blk_dev->disk, req);
++	lkl_host_ops.page_free(whole.iov_base, whole.iov_len);
++	return status;
++}
++
+ /* Does the request; its status goes in its last buffer. */
+ static void blk_do(struct virtio_dev *dev, struct virtio_req *req)
+ {
+@@ -66,9 +92,18 @@ static void blk_do(struct virtio_dev *dev, struct virtio_req *req)
+ 	lkl_req.buf = &req->buf[1];
+ 	lkl_req.count = req->buf_count - 2;
+ 
+-	t->status = blk_dev->ops->request(blk_dev->disk, &lkl_req);
++	t->status = lkl_req.type == LKL_DEV_BLK_TYPE_WRITE ? blk_write(blk_dev, &lkl_req)
++							   : blk_dev->ops->request(blk_dev->disk, &lkl_req);
  }
  
 +/* The pieces of memory a request may have. LKL's device names no number, which
@@ -7485,7 +7591,7 @@ index 5d9ba2e..9a70bf8 100644
  /* The requests waiting for a thread, first in first out, and the threads. */
  #define BLK_THREADS 2
  
-@@ -177,7 +186,7 @@ int lkl_disk_add(struct lkl_disk *disk)
+@@ -177,7 +212,7 @@ int lkl_disk_add(struct lkl_disk *disk)
  
  	dev->dev.device_id = LKL_VIRTIO_ID_BLOCK;
  	dev->dev.vendor_id = 0;
@@ -7494,7 +7600,7 @@ index 5d9ba2e..9a70bf8 100644
  	dev->dev.config_gen = 0;
  	dev->dev.config_data = &dev->config;
  	dev->dev.config_len = sizeof(dev->config);
-@@ -194,8 +203,9 @@ int lkl_disk_add(struct lkl_disk *disk)
+@@ -194,8 +229,9 @@ int lkl_disk_add(struct lkl_disk *disk)
  		goto out_free;
  	}
  	dev->config.capacity = htole64(capacity / 512);
@@ -9270,6 +9376,96 @@ index 0000000..6180b24
 +}
 +
 +#endif
+diff --git a/gx/tests/disk.c b/gx/tests/disk.c
+new file mode 100644
+index 0000000..4a99cda
+--- /dev/null
++++ b/gx/tests/disk.c
+@@ -0,0 +1,84 @@
++/* disk - threads that go on writing to pages of files the kernel is just
++ * writing to the disk (/root, -p): the console's kernel makes memory read-only
++ * while another process reads it, and host_posix.c does so too. */
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#define FILES 4
++#define SIZE (256 << 10)
++#define PIECE 100
++#define SECONDS 5
++
++static int fds[FILES];
++static atomic_int done, failed;
++
++static unsigned char byte_of(int file, int round, int at)
++{
++	return file * 61 + round * 7 + at / PIECE;
++}
++
++static int last_round[FILES];
++
++static void *writer(void *arg)
++{
++	int file = (int)(long)arg, round = 0;
++
++	for (; !done; round++)
++		for (int at = 0; at < SIZE; at += PIECE) {
++			unsigned char piece[PIECE];
++
++			memset(piece, byte_of(file, round, at), sizeof(piece));
++			if (pwrite(fds[file], piece, sizeof(piece), at) != sizeof(piece))
++				failed = 1;
++		}
++	last_round[file] = round - 1;
++	return NULL;
++}
++
++int main(void)
++{
++	pthread_t threads[FILES];
++	time_t start = time(NULL);
++	int syncs = 0;
++
++	for (long i = 0; i < FILES; i++) {
++		char name[32];
++
++		snprintf(name, sizeof(name), "/root/disk-test-%ld", i);
++		fds[i] = open(name, O_RDWR | O_CREAT | O_TRUNC, 0600);
++		if (fds[i] < 0) {
++			perror(name);
++			printf("FAIL\n");
++			return 1;
++		}
++		unlink(name);
++		pthread_create(&threads[i], NULL, writer, (void *)i);
++	}
++	for (; time(NULL) - start < SECONDS; syncs++)
++		if (fsync(fds[syncs % FILES]))
++			failed = 1;
++	done = 1;
++	for (int i = 0; i < FILES; i++)
++		pthread_join(threads[i], NULL);
++
++	/* What the disk has, not the kernel's memory. */
++	for (int i = 0; i < FILES; i++) {
++		fsync(fds[i]);
++		posix_fadvise(fds[i], 0, 0, POSIX_FADV_DONTNEED);
++		for (int at = 0; at < SIZE; at += PIECE) {
++			unsigned char piece[PIECE], want = byte_of(i, last_round[i], at);
++
++			if (pread(fds[i], piece, sizeof(piece), at) != sizeof(piece))
++				failed = 1;
++			for (int k = 0; k < PIECE; k++)
++				failed |= piece[k] != want;
++		}
++	}
++	printf("%d times to the disk\n%s\n", syncs, failed ? "FAIL" : "PASS");
++	return failed;
++}
 diff --git a/gx/tests/net.c b/gx/tests/net.c
 index fecf1c3..e6e1f98 100644
 --- a/gx/tests/net.c
