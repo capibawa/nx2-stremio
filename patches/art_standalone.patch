@@ -1481,6 +1481,77 @@ index e5eb1a90..f8e47efb 100644
      /**
       * Should be called on shutdown to save the session pointer
       */
+diff --git a/libcore/libart/src/main/java/java/lang/StringFactory.java b/libcore/libart/src/main/java/java/lang/StringFactory.java
+index 208a657f..d50528b0 100644
+--- a/libcore/libart/src/main/java/java/lang/StringFactory.java
++++ b/libcore/libart/src/main/java/java/lang/StringFactory.java
+@@ -65,6 +65,54 @@ public final class StringFactory {
+         return newStringFromBytes(data, 0, data.length, Charset.forNameUEE(charsetName));
+     }
+ 
++    // The last strings of newStringFromAscii(), each at the place its hash says. A
++    // long session on the home page has about 50,000 different ones at a time.
++    // Many small arrays: the collector stops the app to look through each that
++    // was written to while it ran.
++    private static final String[][] recent = new String[512][1024];
++    private static final int RECENT_LENGTH = 256;   // so that they never take more than 140 MB
++
++    /**
++     * A string from bytes that are all ASCII, else null. Whoever decodes the
++     * same data again gets the strings of the last time: comparing old and new
++     * data then takes no look at the text, which is mostly waiting for memory.
++     * Threads don't wait for each other here: at worst there are two strings.
++     */
++    private static String newStringFromAscii(byte[] data, int offset, int byteCount) {
++        int hash = 0;
++        for (int i = offset; i < offset + byteCount; i++) {
++            byte b = data[i];
++            if (b < 0) {
++                return null;
++            }
++            hash = 31 * hash + b;
++        }
++        if (byteCount > RECENT_LENGTH) {
++            return newStringFromBytes(data, 0, offset, byteCount);
++        }
++
++        String[] strings = recent[hash >>> 10 & 511];
++        int place = (hash ^ hash >>> 19) & 1023;
++        String string = strings[place];
++        if (string == null || !isTextOf(string, data, offset, byteCount)) {
++            string = newStringFromBytes(data, 0, offset, byteCount);
++            strings[place] = string;
++        }
++        return string;
++    }
++
++    private static boolean isTextOf(String string, byte[] data, int offset, int byteCount) {
++        if (string.length() != byteCount) {
++            return false;
++        }
++        for (int i = 0; i < byteCount; i++) {
++            if (string.charAt(i) != data[offset + i]) {
++                return false;
++            }
++        }
++        return true;
++    }
++
+     // TODO: Implement this method natively.
+     public static String newStringFromBytes(byte[] data, int offset, int byteCount, Charset charset) {
+         if ((offset | byteCount) < 0 || byteCount > data.length - offset) {
+@@ -77,6 +125,11 @@ public final class StringFactory {
+         // We inline UTF-8, ISO-8859-1, and US-ASCII decoders for speed.
+         String canonicalCharsetName = charset.name();
+         if (canonicalCharsetName.equals("UTF-8")) {
++            String ascii = newStringFromAscii(data, offset, byteCount);
++            if (ascii != null) {
++                return ascii;
++            }
++
+             byte[] d = data;
+             char[] v = new char[byteCount];
+ 
 diff --git a/libcore/ojluni/src/main/java/java/util/AbstractMap.java b/libcore/ojluni/src/main/java/java/util/AbstractMap.java
 index bdcfcc83..2609b5b0 100644
 --- a/libcore/ojluni/src/main/java/java/util/AbstractMap.java

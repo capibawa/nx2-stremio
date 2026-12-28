@@ -6,7 +6,7 @@ set -eE -o pipefail; O=$PWD/out/java; mkdir -p $O
 # in the container's copy of Alpine's packages for the console, which is gone with the container
 A=/arm64/image; D=$A/usr/lib/java/dex/android_translation_layer; L=/usr/lib/art/../java/dex/android_translation_layer; Y="--no-generate-debug-info --copy-dex-files=false"
 mkdir -p $A/{tmp/o,proc,dev}; chroot $A /bin/busybox --install -s; cp build/compile/* $A/tmp/; cp out/art/dex2oat $A/tmp/d2o; cp out/wolfssl/wolfssljni-hostdex.jar $A/usr/lib/java/dex/art/
-J=$A/usr/lib/java/dex/art/core-oj-hostdex.jar; [ $1 != core ] || bash build/corejava.sh $J $O/core-oj-hostdex.jar; cp $O/core-oj-hostdex.jar $J
+J=$A/usr/lib/java/dex/art; [ $1 != core ] || bash build/corejava.sh $J $O; cp $O/core-{oj,libart}-hostdex.jar $J/
 python3 -I build/image/artpatch.py $A/usr/lib/art/libart.so $A/usr/lib/art/libart.so   # the compiler uses it, as on the console
 case $1 in
 core) X="--no-generate-debug-info" bash build/inroot.sh $A /bin/sh /tmp/core.sh;;
