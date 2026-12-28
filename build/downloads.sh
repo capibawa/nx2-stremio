@@ -1,5 +1,5 @@
 # downloads.sh: out/downloads/: Stremio's app, what the Java is compiled with (Android's own interfaces are under Google's SDK licence), the sources of
-# wolfSSL and of ART's assembler; and the kernel's in out/gx/linux
+# wolfSSL and of ART's assembler, a font; and the kernel's in out/gx/linux
 set -eE -o pipefail; mkdir -p out/downloads; cd out/downloads
 get() { # ADDRESS FILE SHA-256: only a whole file gets its name
 	! echo "$3  $2" | sha256sum -c --status 2> /dev/null || return 0
@@ -17,6 +17,9 @@ get $G/platform-24_r02.zip android-24.zip f268f5945c6ece7ea95c1c252067280854d2a2
 unzip -p android-34.zip android-34/android.jar > android-34.jar; unzip -p android-24.zip '*/android.jar' > android-24.jar
 get https://github.com/Linaro/vixl/archive/refs/tags/8.0.0.tar.gz vixl.tar.gz 6aebbebcd9b66686ea246b450af529e1fc50fe25209522cc9ab42beae2377d38; tar xzf vixl.tar.gz
 get https://github.com/wolfSSL/wolfssl/archive/v5.9.6-stable/wolfssl-5.9.6-stable.tar.gz wolfssl.tar.gz e22c032dd03c637f27907b56284d5f17cd3d811ec149fe25cefc6909179a56a2; tar xzf wolfssl.tar.gz
+# the start screen's font, two weights of it
+get https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/jost/Jost%5Bwght%5D.ttf jost.ttf 6343b70971000b04c5d401c96ae08ce371086135e999d5e1e1413039c0213076
+for w in 400 500; do python3 -I ../../build/console/font.py jost.ttf $w jost-$w.ttf; done
 cd ../gx; linux=276e63de237518350ec16a2773e138a2d1dd3ff2; [ -d linux/.git ] || git init -q linux
 if [ "$(git -C linux rev-parse -q --verify HEAD)" != $linux ]; then
 	git -C linux fetch -q --depth 1 https://github.com/lkl/linux $linux; rm -rf linux-*; git -C linux update-ref --no-deref HEAD $linux   # each kernel build makes a worktree of its own

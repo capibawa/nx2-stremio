@@ -25,6 +25,7 @@ These are the components of a build and their licences. The full licence texts a
 - Roboto, Copyright 2011 Google Inc.: Apache-2.0
 - Noto, with smaller emoji, fewer symbols and no hinting: SIL Open Font License 1.1 (`fonts/noto.txt`)
 - DejaVu Sans: Bitstream Vera (`fonts/dejavu.txt`)
+- Jost, two weights with fewer letters, in the console program: SIL Open Font License 1.1 (`fonts/jost.txt`)
 
 ## Alpine Linux packages
 

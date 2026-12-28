@@ -37,7 +37,7 @@ release: all; bash build/in.sh tools 'bash build/release.sh'
 $L/container-%: build/containers/%/image; @docker image inspect $$(cat $<) > /dev/null 2>&1 || docker pull $$(cat $<) && touch $@
 
 # downloads, libraries and compilers. FFmpeg's patch is newer than what is made of it after each change in projects/ffmpeg (sources.sh)
-$L/downloads: $L/container-tools build/downloads.sh image/app; $(call in,tools,bash build/downloads.sh)
+$L/downloads: $L/container-tools build/downloads.sh build/console/font.py image/app; $(call in,tools,bash build/downloads.sh)
 $L/fonts: $L/container-tools build/fonts.sh build/image/unhint.py; $(call in,tools,bash build/fonts.sh)
 $L/icu: $L/downloads build/icu.sh build/image/icudata.py; $(call in,tools,bash build/icu.sh)
 $L/libc: $L/container-tools build/libc.sh $(call files,src/libc); $(call in,tools,bash build/libc.sh)

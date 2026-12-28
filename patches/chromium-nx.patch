@@ -1,3 +1,362 @@
+diff --git a/gx/beam.c b/gx/beam.c
+new file mode 100644
+index 0000000..1565b8a
+--- /dev/null
++++ b/gx/beam.c
+@@ -0,0 +1,297 @@
++/*
++ * beam - a projector's beam of light: what the start screen and the program's
++ * icon are drawn with.
++ *
++ * It is worked out once, into two pictures (the lens alone, and the beam as
++ * bright as it gets), and every picture on the screen is a mix of the two that
++ * is different from column to column. That is cheap enough for 60 of them a
++ * second on the processor, with no need for the GPU, which starts later.
++ */
++#include <math.h>
++#include <string.h>
++#include "beam.h"
++
++#define RADII 2400     /* the tables by the distance from the lens, in dots of 1080p */
++#define ANGLES 4096    /* the rays, from the beam's lower edge to its upper one */
++#define TONES 4096     /* from light to what the screen shows, up to TONE_MAX */
++#define TONE_MAX 4.0f
++#define HALO 70.0f     /* dots that the beam's light spills over its edges, */
++#define HALO_END 180.0f   /* and where none of it is left */
++#define OCTAVES 4      /* the haze that the light falls through */
++#define HAZE_CELL 260.0f
++#define HAZE_MAX 72    /* cells of the finest one that a row may have */
++#define GRAINS 65536
++
++struct colour { float r, g, b; };
++
++struct tables {
++	struct colour light[RADII + 2], glow[RADII + 2];
++	float rays[ANGLES + 2], tone[TONES + 2];
++	float haze[HAZE_MAX][HAZE_MAX];
++	float across[OCTAVES][HAZE_MAX];
++	float grain[GRAINS];
++};
++
++/* The same numbers each time. */
++static uint32_t next_random(uint32_t *state)
++{
++	*state ^= *state << 13;
++	*state ^= *state >> 17;
++	*state ^= *state << 5;
++	return *state;
++}
++
++static float random_part(uint32_t *state)
++{
++	return (next_random(state) >> 8) / 16777216.0f;
++}
++
++static struct colour from_hex(uint32_t c)
++{
++	return (struct colour){ (c >> 16 & 255) / 255.0f, (c >> 8 & 255) / 255.0f, (c & 255) / 255.0f };
++}
++
++static struct colour between(struct colour a, struct colour b, float k)
++{
++	return (struct colour){ a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k };
++}
++
++static void make_tables(struct tables *t, const struct beam *b)
++{
++	static const struct { int waves; float height; } octaves[] = { { 14, 1 }, { 40, 0.7f }, { 120, 0.5f }, { 400, 0.25f } };
++	const struct colour inner = { 2.8f, 2.7f, 3 }, middle = from_hex(0xA586FF), outer = from_hex(0x4A2FD8);
++	uint32_t state = 3;
++
++	memset(t->rays, 0, sizeof(t->rays));
++	for (int i = 0; i <= RADII + 1; i++) {
++		float at = 1 - expf(-i / b->colour_length), fade = expf(-i * b->scale / b->reach) * b->gain;
++		float near = expf(-i / 24.0f) * b->glow, mid = expf(-i / 120.0f) * 0.5f * b->glow, far = expf(-i / 420.0f) * 0.22f * b->glow;
++		int c = 0;
++
++		while (c < 3 && at > b->colour_at[c + 1])
++			c++;
++		t->light[i] = between(from_hex(b->colours[c]), from_hex(b->colours[c + 1]),
++				      fminf(1, (at - b->colour_at[c]) / (b->colour_at[c + 1] - b->colour_at[c])));
++		t->light[i].r *= fade;
++		t->light[i].g *= fade;
++		t->light[i].b *= fade;
++		t->glow[i].r = inner.r * near + middle.r * mid + outer.r * far;
++		t->glow[i].g = inner.g * near + middle.g * mid + outer.g * far;
++		t->glow[i].b = inner.b * near + middle.b * mid + outer.b * far;
++	}
++	for (int o = 0; o < 4; o++) {
++		float a = random_part(&state), c = random_part(&state);
++		int last = 0;
++
++		for (int i = 0; i <= ANGLES + 1; i++) {
++			float at = (float)i / ANGLES * octaves[o].waves;
++
++			if ((int)at > last) {
++				last = (int)at;
++				a = c;
++				c = random_part(&state);
++			}
++			t->rays[i] += (a + (c - a) * smooth(0, 1, at - last)) * octaves[o].height / 2.45f;
++		}
++	}
++	for (int i = 0; i <= TONES + 1; i++)
++		t->tone[i] = 255 * (1 - expf(-1.25f * TONE_MAX * i / TONES));
++	for (int y = 0; y < HAZE_MAX; y++)
++		for (int x = 0; x < HAZE_MAX; x++)
++			t->haze[y][x] = random_part(&state);
++	/* Noise of about two steps: dark gradients would be seen as bands without
++	 * it. The half is for rounding; nothing gets below 0. */
++	for (int i = 0; i < GRAINS; i++)
++		t->grain[i] = (random_part(&state) - random_part(&state)) * 2.2f + 0.5f;
++}
++
++/* A row's haze: between the rows of cells above and below it. */
++static void haze_row(struct tables *t, float y)
++{
++	float cell = HAZE_CELL;
++
++	for (int o = 0; o < OCTAVES; o++, cell /= 2) {
++		int at = (int)(y / cell);
++		const float *above = t->haze[(at + o * 11) % HAZE_MAX], *below = t->haze[(at + 1 + o * 11) % HAZE_MAX];
++		float k = smooth(0, 1, y / cell - at);
++
++		for (int i = 0; i < HAZE_MAX; i++)
++			t->across[o][i] = above[i] + (below[i] - above[i]) * k;
++	}
++}
++
++static inline float haze_at(const struct tables *t, float x)
++{
++	float sum = 0, part = 1 / 1.875f, cells = 1 / HAZE_CELL;
++
++	for (int o = 0; o < OCTAVES; o++, part /= 2, cells *= 2) {
++		int at = (int)(x * cells);
++		float k = x * cells - at;
++
++		k = k * k * (3 - 2 * k);
++		sum += part * (t->across[o][at % HAZE_MAX] + (t->across[o][(at + 1) % HAZE_MAX] - t->across[o][at % HAZE_MAX]) * k);
++	}
++	return sum;
++}
++
++int beam_end(const struct beam *b, int y)
++{
++	float over = fabsf(y + 0.5f - b->y) - HALO_END * b->scale * sqrtf(1 + b->slope * b->slope);
++
++	int end = (int)(b->x - fmaxf(over, 0) / b->slope + 15) & ~15;
++
++	return end < 0 ? 0 : end;
++}
++
++/* What a point of the picture shows, 0 to 255 for each colour. haze_row() has
++ * been called for its row. */
++static struct colour shade(const struct beam *b, const struct tables *t, struct colour a, float x, float y, int lit)
++{
++	const struct colour thin = from_hex(0xCBB8FF), wide = from_hex(0x6A4BFF);
++	const float dx = (b->x - x) / b->scale, dy = (y - b->y) / b->scale, ady = fabsf(dy);
++	const float r = fminf(sqrtf(dx * dx + dy * dy), RADII), along = fabsf(dx);
++	const int at = (int)r;
++	const float vignette = (1 - 0.25f * smooth(700, 1200, hypotf(x - b->width / 2.0f, y - b->height / 2.0f) / b->scale)) * (TONES / TONE_MAX);
++	const struct colour glow = between(t->glow[at], t->glow[at + 1], r - at);
++
++	a.r += glow.r;
++	a.g += glow.g;
++	a.b += glow.b;
++	if (ady < 90) {
++		float near = expf(-ady / 2.2f - along / 230) * 0.9f * b->streak, far = expf(-ady / 14 - along / 330) * 0.35f * b->streak;
++
++		a.r += thin.r * near + wide.r * far;
++		a.g += thin.g * near + wide.g * far;
++		a.b += thin.b * near + wide.b * far;
++	}
++	if (lit) {
++		/* How far in from the beam's edge, which is a bit softer the further
++		 * away it is. */
++		const float half = fmaxf(dx, 0) * b->slope, in = (half - ady) / sqrtf(1 + b->slope * b->slope);
++		const float soft = fmaxf(0.8f / b->scale, half * 0.02f);
++		const struct colour c = between(t->light[at], t->light[at + 1], r - at);
++		/* What spills over: the beam, blurred. */
++		float light = 0.24f / (1 + expf(-in * 1.7f / HALO)) * half / (half + HALO);
++
++		if (in > -soft && half > 0) {
++			float u = fmaxf(-1, fminf(1, dy / half)), angle = (u + 1) / 2 * ANGLES;
++			int ray = (int)angle;
++			float rays = t->rays[ray] + (t->rays[ray + 1] - t->rays[ray]) * (angle - ray);
++
++			/* Close to the lens the rays are finer than the pixels. */
++			rays = 0.5f + (rays - 0.5f) * fminf(1, r / 260);
++			light += smooth(-soft, soft, in) * (0.25f + 1.125f * rays) * (1 - 0.22f * u * u);
++		}
++		light *= 0.55f + 0.9f * haze_at(t, x / b->scale);
++		if (b->end)
++			light *= 1 - smooth(b->end - b->end_soft, b->end, dx);
++		/* None of it is left where beam_end() says. */
++		light *= smooth(-HALO_END, -HALO_END / 2, in);
++		a.r += c.r * light;
++		a.g += c.g * light;
++		a.b += c.b * light;
++	}
++	a.r = t->tone[(int)fminf(a.r * vignette, TONES)];
++	a.g = t->tone[(int)fminf(a.g * vignette, TONES)];
++	a.b = t->tone[(int)fminf(a.b * vignette, TONES)];
++	return a;
++}
++
++void beam_draw(const struct beam *b, uint32_t *picture, int stride, int lit)
++{
++	/* The light changes little from left to right: every fourth point is
++	 * worked out, and the pixels are between two of them. */
++	enum { STEP = 4 };
++	const struct colour top = from_hex(b->top), bottom = from_hex(b->bottom);
++	static struct tables tables, *const t = &tables;
++	uint32_t state = 5;
++
++	make_tables(t, b);
++	for (int y = 0; y < b->height; y++) {
++		const struct colour back = between(top, bottom, (y + 0.5f) / b->height);
++		/* The same for both pictures. */
++		const int end = lit ? beam_end(b, y) : 0;
++		const float *grain = t->grain + next_random(&state) % (GRAINS - 3 * b->width);
++		struct colour next;
++		haze_row(t, y / b->scale);
++		next = shade(b, t, back, 0.5f, y + 0.5f, end > 0);
++		for (int x = 0; x < b->width; x += STEP) {
++			const struct colour c = next;
++
++			next = shade(b, t, back, x + STEP + 0.5f, y + 0.5f, x + STEP < end);
++			for (int i = 0; i < STEP; i++, grain += 3) {
++				const struct colour at = between(c, next, (float)i / STEP);
++				const int red = at.r + grain[0], green = at.g + grain[1], blue = at.b + grain[2];
++
++				picture[y * stride + x + i] = 0xFF000000u | (uint32_t)(blue > 255 ? 255 : blue) << 16 |
++							      (uint32_t)(green > 255 ? 255 : green) << 8 | (uint32_t)(red > 255 ? 255 : red);
++			}
++		}
++	}
++}
++
++typedef uint8_t bytes __attribute__((vector_size(16)));
++typedef uint8_t half_bytes __attribute__((vector_size(8)));
++typedef uint16_t words __attribute__((vector_size(16)));
++
++void beam_mix(uint32_t *out, const uint32_t *dark, const uint32_t *lit, const uint16_t *light, int brightness, int n, int y)
++{
++	/* Rounded up and down in turns, or there would be bands: the two pictures
++	 * have the same noise. */
++	static const uint8_t turns[8] = { 16, 176, 80, 240, 208, 48, 144, 112 };
++	const half_bytes opaque = { 0, 0, 0, 255, 0, 0, 0, 255 };
++	words up;
++
++	for (int i = 0; i < 8; i++)
++		up[i] = turns[(i / 4 * 3 + i % 4 * 5 + y * 3) & 7];
++	for (int i = 0; i < n; i += 4) {
++		const uint16_t of_lit = light[i / 4] * brightness >> 8, of_dark = brightness - of_lit;
++
++		for (int half = 0; half < 4; half += 2) {
++			half_bytes a, b;
++			words sum;
++
++			memcpy(&a, dark + i + half, 8);
++			memcpy(&b, lit + i + half, 8);
++			sum = __builtin_convertvector(a, words) * of_dark + __builtin_convertvector(b, words) * of_lit + (half ? 255 - up : up);
++			a = __builtin_convertvector(sum >> 8, half_bytes) | opaque;
++			memcpy(out + i + half, &a, 8);
++		}
++	}
++}
++
++void beam_dust(const struct beam *b, uint32_t *picture, int stride, const uint16_t *light, int brightness, float seconds)
++{
++	enum { MOTES = 150 };
++	uint32_t state = 99;
++
++	for (int i = 0; i < MOTES; i++) {
++		/* Each has a place of its own, and drifts from there. Whoever leaves
++		 * the beam comes in again on its other side. */
++		const float far = random_part(&state), high = random_part(&state), size = random_part(&state);
++		const float speed = random_part(&state) - 0.35f, phase = random_part(&state) * 6.2832f, rise = random_part(&state) - 0.5f;
++		float along = far + seconds * speed * 0.012f, u = high + seconds * rise * 0.02f, x, y, shine, radius;
++
++		along -= floorf(along);
++		u = (u - floorf(u)) * 2 - 1;
++		along = 0.06f + along * 0.94f;
++		x = b->x - along * b->x + sinf(seconds * 0.31f + phase) * 7 * b->scale;
++		y = b->y + (b->x - x) * b->slope * u + cosf(seconds * 0.23f + phase * 2) * 6 * b->scale;
++		radius = (0.8f + size * size * size * 1.7f) * b->scale;
++		if (x < 8 || x >= b->width - 8 || y < 8 || y >= b->height - 8)
++			continue;
++		/* Lit as the beam is there; less at its edges, where they turn round,
++		 * and a big one is out of focus. It turns, too. */
++		shine = light[(int)x / 4] / 256.0f * 1.5f * brightness * (1 - u * u * u * u) * smooth(0.06f, 0.14f, along) * (1 - smooth(0.9f, 1, along)) *
++			expf(-(b->x - x) / b->scale / 1000) * (0.55f + 0.45f * sinf(seconds * (0.5f + size) + phase * 3)) *
++			(1 - 0.72f * size * size);
++		for (int py = (int)(y - radius - 1); py <= (int)(y + radius + 1); py++)
++			for (int px = (int)(x - radius - 1); px <= (int)(x + radius + 1); px++) {
++				float d = hypotf(px + 0.5f - x, py + 0.5f - y), a = fmaxf(0, fminf(1, (radius + 0.5f - d))) * shine;
++				uint32_t *at = &picture[py * stride + px], r = (*at & 255) + a * 0.85f, g = (*at >> 8 & 255) + a * 0.8f,
++					 blue = (*at >> 16 & 255) + a;
++
++				*at = 0xFF000000u | (blue > 255 ? 255 : blue) << 16 | (g > 255 ? 255 : g) << 8 | (r > 255 ? 255 : r);
++			}
++	}
++}
+diff --git a/gx/beam.h b/gx/beam.h
+new file mode 100644
+index 0000000..64669b1
+--- /dev/null
++++ b/gx/beam.h
+@@ -0,0 +1,50 @@
++/* A projector's beam of light, for the start screen (overlay.c) and the
++ * program's icon (build/console/icon.c). See beam.c. */
++#ifndef GX_BEAM_H
++#define GX_BEAM_H
++
++#include <math.h>
++#include <stdint.h>
++
++/* 0 to 1 while v goes from one to the other, without a corner at either. */
++static inline float smooth(float from, float to, float v)
++{
++	float k = fmaxf(0, fminf(1, (v - from) / (to - from)));
++
++	return k * k * (3 - 2 * k);
++}
++
++/* Colours are 0xRRGGBB, places are in pixels. */
++struct beam {
++	int width, height;
++	float scale;             /* pixels to a dot of a 1080p screen: the size of glows and dust */
++	float x, y;              /* the lens; the light falls to the left of it */
++	float slope;             /* half the beam's height to its length */
++	float reach;             /* where the light has faded to a third */
++	float end, end_soft;     /* where it stops, and over how much; 0: nowhere */
++	float gain;
++	float glow;              /* how much of the lens's own light is seen around it */
++	float streak;            /* and to its left and right */
++	uint32_t top, bottom;    /* the dark behind it */
++	uint32_t colours[5];     /* the light's, from the lens to the far end */
++	float colour_at[5];      /* in parts of the way there, 0 to 1, and how long that is */
++	float colour_length;
++};
++
++/* The picture (RGBA in memory, stride pixels to a row), with the beam (lit) or
++ * the lens alone. The two are the same from beam_end() on. */
++void beam_draw(const struct beam *b, uint32_t *picture, int stride, int lit);
++
++/* How far the beam and its halo reach in row y, in pixels from the left: a
++ * multiple of 16. */
++int beam_end(const struct beam *b, int y);
++
++/* The first n pixels of row y, a multiple of 4, between dark and lit: light has
++ * a number for every four of them, 0 (dark) to 256 (lit), and brightness, 0 to
++ * 256, is for all. */
++void beam_mix(uint32_t *out, const uint32_t *dark, const uint32_t *lit, const uint16_t *light, int brightness, int n, int y);
++
++/* Dust that floats in the beam, over what beam_mix() made of it. */
++void beam_dust(const struct beam *b, uint32_t *picture, int stride, const uint16_t *light, int brightness, float seconds);
++
++#endif
 diff --git a/gx/build-lkl.sh b/gx/build-lkl.sh
 index 79c71d5..d3bb765 100644
 --- a/gx/build-lkl.sh
@@ -52,7 +411,7 @@ index 79c71d5..d3bb765 100644
 +	{ tail -n 40 /tmp/lkl-build.log; exit 1; }
  ls -la tools/lkl/liblkl.a
 diff --git a/gx/build-nx.sh b/gx/build-nx.sh
-index e9f045f..d005713 100644
+index e9f045f..90b6db8 100644
 --- a/gx/build-nx.sh
 +++ b/gx/build-nx.sh
 @@ -1,6 +1,7 @@
@@ -73,7 +432,7 @@ index e9f045f..d005713 100644
  #
  # SWITCH2=1 builds for the Switch 2 instead, with libounce (libnx for the
  # Switch 2) and OunceVK (its EGL and GLES) from ounce-devkit
-@@ -19,8 +19,12 @@
+@@ -19,8 +19,13 @@
  #       ounce-devkit sleep infinity
  #   docker exec cnx-nx2 apt-get install -y flex bison bc libelf-dev cpio rsync build-essential python3
  #   docker exec -e SWITCH2=1 cnx-nx2 bash /project/gx/build-nx.sh
@@ -84,11 +443,12 @@ index e9f045f..d005713 100644
 +# FFMPEG: a folder with an FFmpeg of one's own (include, lib) to link in place
 +# of the portlibs'.
 +# EMPTY_DISK: the disk for the app's data at the first start, as a gzip file.
++# START_FONT_MEDIUM, START_FONT_REGULAR: the start screen's, TrueType files.
 +# GX_VERSION: another version than version.h's, for a test of update.c.
  set -eu
  
  export DEVKITPRO=/opt/devkitpro
-@@ -39,30 +43,14 @@ SRC=$(cd "$(dirname "$0")" && pwd)
+@@ -39,30 +44,14 @@ SRC=$(cd "$(dirname "$0")" && pwd)
  LINUX=${LINUX:-/work/linux-nx$SFX}
  LKL=$LINUX/tools/lkl
  OUT=${OUT:-/work/gx-nx$SFX}
@@ -121,7 +481,7 @@ index e9f045f..d005713 100644
  fi
  # hostfs, UML's filesystem of the host's files, made to build in LKL: the
  # browser's profile and downloads are folders of the SD card (gx/hostfs_nx.c
-@@ -77,6 +65,7 @@ for f in Makefile os.h init.h kern.h hostfs_lkl.c; do
+@@ -77,6 +66,7 @@ for f in Makefile os.h init.h kern.h hostfs_lkl.c; do
  		rm -f "$LKL/lib/lkl.o"
  	fi
  done
@@ -129,7 +489,7 @@ index e9f045f..d005713 100644
  # UML's hostfs forgets every name as soon as it is unused, so that what the
  # host changes behind it is seen: each lookup went to the card (3000 a page
  # load). Nothing else writes these folders here: names are kept.
-@@ -85,30 +74,11 @@ if grep -q "sb->s_d_op = &simple_dentry_operations;" "$LINUX/fs/hostfs/hostfs_ke
+@@ -85,30 +75,11 @@ if grep -q "sb->s_d_op = &simple_dentry_operations;" "$LINUX/fs/hostfs/hostfs_ke
  		"$LINUX/fs/hostfs/hostfs_kern.c"
  	rm -f "$LKL/lib/lkl.o"
  fi
@@ -162,7 +522,7 @@ index e9f045f..d005713 100644
  if [ ! -e "$OUT/lkl-nro.o" ] || [ "$LKL/lib/lkl.o" -nt "$OUT/lkl-nro.o" ]; then
  	# Without debug information, and with .rodata writable: the kernel's
  	# holds pointers that are relocated when the NRO is loaded, and the
-@@ -131,9 +101,11 @@ cp "$LKL"/lib/{iomem.c,iomem.h,jmp_buf.c,jmp_buf.h,utils.c,virtio.c,virtio.h,vir
+@@ -131,9 +102,11 @@ cp "$LKL"/lib/{iomem.c,iomem.h,jmp_buf.c,jmp_buf.h,utils.c,virtio.c,virtio.h,vir
  # and what it needs is added to virtio.c.
  cp "$SRC/lkl/virtio_blk.c" "$OUT/lkl/virtio_blk.c"
  cat "$SRC/lkl/virtio-defer.c" >>"$OUT/lkl/virtio.c"
@@ -175,7 +535,7 @@ index e9f045f..d005713 100644
  PORTLIBS=$DEVKITPRO/portlibs/switch
  # The Switch 2's: OunceVK's EGL and GLES, in portlibs/switch2, in place of
  # Mesa's; the rest of the portlibs (FFmpeg, curl, FreeType...) are the
-@@ -153,10 +125,26 @@ if [ -n "$SWITCH2" ]; then
+@@ -153,10 +126,26 @@ if [ -n "$SWITCH2" ]; then
  	# newlib's malloc, the one gx is written for.
  	# And threads started without a stack size get more than libounce's
  	# 128 KB (host_nx.c, __wrap___syscall_thread_create).
@@ -202,7 +562,7 @@ index e9f045f..d005713 100644
  	# The arena spans the stack and alias regions, wherever they are in
  	# the 512 GB of addresses (host_nx.c, host_reserve()).
  	ARENA="(512UL<<30)"
-@@ -174,7 +162,7 @@ fi
+@@ -174,7 +163,7 @@ fi
  	echo "/* Made by build-nx.sh. */"
  	echo "struct gx_gl_entry { const char *name; void (*fn)(void); };"
  	names=$(comm -12 \
@@ -211,7 +571,7 @@ index e9f045f..d005713 100644
  		<(${CROSS}nm $GL_NM 2>/dev/null |
  			awk '$2 == "T" { print $3 }' | sort -u))
  	for n in $names; do echo "void $n(void);"; done
-@@ -187,153 +175,40 @@ n=$(grep -c '^	{ "' "$OUT/gl_table.c") || true
+@@ -187,153 +176,41 @@ n=$(grep -c '^	{ "' "$OUT/gl_table.c") || true
  echo "$n EGL and GLES functions"
  [ "$n" -gt 0 ] || { echo "no EGL or GLES function found in $GL_NM"; exit 1; }
  
@@ -236,12 +596,13 @@ index e9f045f..d005713 100644
 -CFLAGS="-g -O2 -Wall -ffunction-sections $ARCH $PLATFORM -DGX_ARENA_SIZE=$ARENA \
 -	-I$LIBNX/include -I$PORTLIBS/include -I$PORTLIBS/include/freetype2 -I$OUT/include -I$SRC/nx -I$SRC \
 +CFLAGS="-g -O2 -Wall -ffunction-sections $ARCH $PLATFORM ${GX_1080P:+-DGX_1080P} -DGX_VERSION=\"$VERSION\" -DGX_ARENA_SIZE=$ARENA -DEMPTY_DISK=\"${EMPTY_DISK:?}\" \
++	-DSTART_FONT_MEDIUM=\"${START_FONT_MEDIUM:?}\" -DSTART_FONT_REGULAR=\"${START_FONT_REGULAR:?}\" \
 +	-I$LIBNX/include ${FFMPEG:+-I$FFMPEG/include} -I$PORTLIBS/include -I$PORTLIBS/include/freetype2 -I$OUT/include -I$SRC/nx -I$SRC \
  	-iquote $OUT/lkl"
  objs=
 -for f in "$SRC"/tramp.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/nat.c "$SRC"/cdp.c "$SRC"/wl.c "$SRC"/glwin.c "$SRC"/video.c "$SRC"/overlay.c "$SRC"/hostfs_nx.c "$SRC"/host_nx.c \
 -	"$OUT"/gl_table.c "$OUT"/profile_gz.c "$SRC"/../nro/source/nx_host.c "$OUT"/lkl/iomem.c "$OUT"/lkl/jmp_buf.c \
-+for f in "$SRC"/tramp.S "$SRC"/data.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/cdp.c "$SRC"/wl.c "$SRC"/glwin.c "$SRC"/video.c ${VIDEO:-} "$SRC"/picture.c "$SRC"/pace.c "$SRC"/overlay.c "$SRC"/update.c "$SRC"/hostfs_nx.c "$SRC"/host_nx.c \
++for f in "$SRC"/tramp.S "$SRC"/data.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/cdp.c "$SRC"/wl.c "$SRC"/glwin.c "$SRC"/video.c ${VIDEO:-} "$SRC"/picture.c "$SRC"/pace.c "$SRC"/beam.c "$SRC"/overlay.c "$SRC"/update.c "$SRC"/hostfs_nx.c "$SRC"/host_nx.c \
 +	"$OUT"/gl_table.c "$SRC"/../nro/source/nx_host.c "$OUT"/lkl/iomem.c "$OUT"/lkl/jmp_buf.c \
  	"$OUT"/lkl/utils.c "$OUT"/lkl/virtio.c "$OUT"/lkl/virtio_net.c "$OUT"/lkl/virtio_blk.c \
  	"$OUT"/lkl/net.c "$OUT"/lkl/fs.c; do
@@ -422,16 +783,24 @@ index 1508428..fb9f26d 100644
  echo "== sysroot"
 diff --git a/gx/data.S b/gx/data.S
 new file mode 100644
-index 0000000..c0b6877
+index 0000000..fb143d3
 --- /dev/null
 +++ b/gx/data.S
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,14 @@
 +/* Files that are part of the program. */
 +	.section .rodata
 +	.global empty_disk, empty_disk_end
 +empty_disk:
 +	.incbin EMPTY_DISK
 +empty_disk_end:
++/* The start screen's font (overlay.c). */
++	.global start_medium, start_medium_end, start_regular, start_regular_end
++start_medium:
++	.incbin START_FONT_MEDIUM
++start_medium_end:
++start_regular:
++	.incbin START_FONT_REGULAR
++start_regular_end:
 diff --git a/gx/gelf.c b/gx/gelf.c
 index 3871ff6..fdda0ed 100644
 --- a/gx/gelf.c
@@ -1760,7 +2129,7 @@ index 0000000..4909722
 +
 +#endif
 diff --git a/gx/host_nx.c b/gx/host_nx.c
-index f4c6472..1969938 100644
+index f4c6472..5fde7d2 100644
 --- a/gx/host_nx.c
 +++ b/gx/host_nx.c
 @@ -1,3 +1,4 @@
@@ -1852,7 +2221,7 @@ index f4c6472..1969938 100644
   * are in the stack region, of which the images take most (host_reserve()). */
  #ifdef __SWITCH2__
  #define MAIN_STACK (4UL << 20)
-@@ -181,12 +160,215 @@ static void cores_init(void)
+@@ -181,12 +160,214 @@ static void cores_init(void)
  static Mutex print_lock, mem_lock, screen_lock;
  static FILE *log_file;
  static volatile int finished;
@@ -1874,11 +2243,11 @@ index f4c6472..1969938 100644
 +
 +/* What the start screen says: the guest sets it (gx_start_say(),
 + * gx_start_ask()), display() draws it, the main thread answers. */
-+enum { START_BAR_MOVES = -1, START_NO_BAR = -2 };   /* or how much is done, 0 to 100 */
++#define START_COMES_NS 350000000ULL
 +#define START_FADES_NS 150000000ULL
 +static Mutex start_lock;
 +static char start_text[400] = "Starting";
-+static long start_done = START_BAR_MOVES;
++static long start_done = OVERLAY_START_WORKS;
 +static const char *start_buttons;   /* a line "A Try again" each; NULL: nothing is asked */
 +static volatile char start_answer;   /* the button pressed, or 0 */
 +static Framebuffer start_screen;
@@ -1891,111 +2260,107 @@ index f4c6472..1969938 100644
 +u32 cpuwinPixelOffset(u32 width, u32 x, u32 y);
 +Result cpuwinPresentImage(CpuWindow *window, u32 image);
 +
-+/* framebufferEnd() for the rows from top to before bottom: it converts all of
-+ * the picture, dot by dot, which takes longer than the screen shows one. The
-+ * image's other rows are what they were two pictures ago. */
-+static void start_screen_show(const u32 *picture, u32 stride, int top, int bottom)
++/* framebufferEnd() converts all of the picture, dot by dot, which takes longer
++ * than the screen shows one: this only what moves in it, unless it is whole.
++ * Where a dot of the image is, is the sum of what its column and its row say;
++ * blocks of 16 x 128 dots are 8 KB, one after another from the left. */
++static void start_screen_show(const u32 *picture, u32 stride, int whole)
 +{
-+	enum { BLOCK = 128 };   /* rows that are together in memory */
++	enum { WIDTH = OVERLAY_START_WIDTH, HEIGHT = OVERLAY_START_HEIGHT, BLOCK = 128 };
++	static u32 columns[WIDTH / 4], rows[HEIGHT];
 +	NWindow *window = start_screen.win;
 +	u8 *image = (u8 *)start_screen.buf + window->cur_slot * start_screen.fb_size;
-+	u32 first = cpuwinPixelOffset(window->width, 0, top / BLOCK * BLOCK);
 +	Result rc;
 +
-+	for (int y = top; y < bottom; y++)
-+		for (u32 x = 0; x < window->width; x += 4)
-+			memcpy(image + cpuwinPixelOffset(window->width, x, y), picture + y * stride + x, 16);
-+	armDCacheFlush(image + first, ((bottom - 1) / BLOCK - top / BLOCK + 1) * BLOCK * start_screen.stride);
++	if (!columns[1]) {
++		for (int x = 0; x < WIDTH; x += 4)
++			columns[x / 4] = cpuwinPixelOffset(WIDTH, x, 0);
++		for (int y = 0; y < HEIGHT; y++)
++			rows[y] = cpuwinPixelOffset(WIDTH, 0, y);
++	}
++	for (int top = 0; top < HEIGHT; top += BLOCK) {
++		int widest = 0;
++
++		for (int y = top; y < top + BLOCK && y < HEIGHT; y++) {
++			int width = whole ? WIDTH : overlay_start_moves(y);
++
++			for (int x = 0; x < width; x += 4)
++				memcpy(image + rows[y] + columns[x / 4], picture + y * stride + x, 16);
++			if (width > widest)
++				widest = width;
++		}
++		armDCacheFlush(image + rows[top], widest * BLOCK * sizeof(u32));
++	}
 +	rc = cpuwinPresentImage(cpuwinGet(window), window->cur_slot);
 +	if (R_FAILED(rc))
 +		diagAbortWithResult(rc);
 +}
 +#else
-+static void start_screen_show(const u32 *picture, u32 stride, int top, int bottom)
++static void start_screen_show(const u32 *picture, u32 stride, int whole)
 +{
 +	framebufferEnd(&start_screen);
 +}
 +#endif
 +
-+/* Makes the picture darker, to light of 256 parts of what it is. */
-+static void dim(u32 *picture, int dots, u32 light)
-+{
-+	for (int i = 0; i < dots; i++)
-+		picture[i] = 0xFF000000 | ((picture[i] & 0xFF00FF) * light >> 8 & 0xFF00FF) |
-+			     ((picture[i] & 0xFF00) * light >> 8 & 0xFF00);
-+}
-+
-+/* The next picture of the start screen, unless it would be the same again. It
-+ * waits for the screen to take the last one, which keeps the pace. */
-+static int start_screen_draw(void)
++/* The next picture of the start screen. It waits for the screen to take the last
++ * one, which keeps the pace. */
++static void start_screen_draw(void)
 +{
 +	static char drawn_text[sizeof(start_text)];
 +	static const char *drawn_buttons;
-+	static int drawn_bar = -1, behind;   /* how many of the two images lack what is drawn */
-+	static float from, to;               /* the bar, 0 to 1 */
-+	static u64 clock, fading_since;
-+	static u32 light = 256;
++	static int drawn_brightness;
++	static int behind;   /* how many of the two images lack more than what moves */
++	static u64 clock, opened_at, ends_at, work, most;
++	static unsigned count;
 +	const u64 frame = 1000000000 / 60;
-+	const int width = start_screen.win->width, height = start_screen.win->height;
 +	char text[sizeof(start_text)];
 +	const char *buttons;
-+	int has_bar, top = 0, bottom = height;
++	int brightness;
 +	long done;
 +	s64 late;
 +	u32 stride, *picture;
++	u64 began;
 +
 +	mutexLock(&start_lock);
 +	strcpy(text, start_text);
 +	done = start_done;
 +	buttons = start_buttons;
 +	mutexUnlock(&start_lock);
-+	has_bar = done != START_NO_BAR;
-+	if (has_bar != drawn_bar || buttons != drawn_buttons || strcmp(text, drawn_text))
++	if (buttons != drawn_buttons || strcmp(text, drawn_text)) {
++		overlay_start_say(text, buttons);
++		strcpy(drawn_text, text);
++		drawn_buttons = buttons;
 +		behind = 2;
-+	if (!has_bar && !behind && !start_ends)
-+		return 0;
++	}
 +	picture = framebufferBegin(&start_screen, &stride);
 +	stride /= sizeof(u32);
 +	/* In even steps, though the thread does not wake at the same moment of each. */
-+	late = host_now_ns() - (clock + frame);
++	began = host_now_ns();
++	late = began - (clock + frame);
 +	clock += frame + (late < 100000000 ? late / 8 : late);
++	if (!opened_at)
++		opened_at = clock;
++	if (start_ends && !ends_at)
++		ends_at = clock;
++	brightness = 256 * fminf(1, (float)(clock - opened_at) / START_COMES_NS) *
++		     (ends_at ? fmaxf(0, 1 - (float)(clock - ends_at) / START_FADES_NS) : 1);
++	if (brightness != drawn_brightness)
++		behind = 2;
++	drawn_brightness = brightness;
 +
-+	if (start_ends) {
-+		float left;
-+		u32 was = light;
-+
-+		if (!fading_since)
-+			fading_since = clock;
-+		left = 1 - (float)(clock - fading_since) / START_FADES_NS;
-+		light = left > 0 ? left * 256 : 0;
-+		dim(picture, stride * height, light * 256 / was);
-+		start_screen_show(picture, stride, 0, height);
-+		if (!light)
-+			start_ends = 2;
-+		return 1;
-+	}
-+	if (behind == 2) {
-+		overlay_start(picture, stride, width, height, text, has_bar, buttons);
-+		strcpy(drawn_text, text);
-+		drawn_buttons = buttons;
-+		drawn_bar = has_bar;
-+	}
-+	if (has_bar) {
-+		/* Not known how much: back and forth in three seconds. Wherever it
-+		 * is to be, it gets there within a moment. */
-+		float at = (1 - cosf(clock % 3000000000ULL / 3e9f * 2 * (float)M_PI)) / 2 * 0.75f;
-+
-+		from += ((done < 0 ? at : 0) - from) / 8;
-+		to += ((done < 0 ? at + 0.25f : done / 100.0f) - to) / 8;
-+		overlay_start_bar(picture, stride, width, height, from, to, &top, &bottom);
-+	}
-+	if (behind) {
++	overlay_start_draw(picture, stride, (clock - opened_at) / 1e9f, done, brightness, behind > 0);
++	start_screen_show(picture, stride, behind > 0);
++	if (behind)
 +		behind--;
-+		top = 0;
-+		bottom = height;
++	began = host_now_ns() - began;
++	work += began;
++	count++;
++	if (began > most)
++		most = began;
++	if (ends_at && !brightness) {
++		host_log("gx: start screen: %u pictures, %.1f ms of work for one, %.1f at most\n", count, work / count / 1e6, most / 1e6);
++		start_ends = 2;
 +	}
-+	start_screen_show(picture, stride, top, bottom);
-+	return 1;
 +}
 +
 +/* In the place of the log. */
@@ -2007,7 +2372,8 @@ index f4c6472..1969938 100644
 +	if (console_on == SCREEN_LOG)
 +		consoleExit(NULL);
 +	/* As large as the Switch 2's own screen. */
-+	r = framebufferCreate(&start_screen, nwindowGetDefault(), 1920, 1080, PIXEL_FORMAT_RGBA_8888, 2);
++	r = overlay_start_open() ? MAKERESULT(Module_Libnx, LibnxError_OutOfMemory) :
++	    framebufferCreate(&start_screen, nwindowGetDefault(), OVERLAY_START_WIDTH, OVERLAY_START_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
 +	if (R_SUCCEEDED(r))
 +		r = framebufferMakeLinear(&start_screen);
 +	console_on = R_SUCCEEDED(r) ? SCREEN_START : SCREEN_GIVEN;
@@ -2017,10 +2383,12 @@ index f4c6472..1969938 100644
 +
 +static void screen_close(void)
 +{
-+	if (console_on == SCREEN_LOG)
++	if (console_on == SCREEN_LOG) {
 +		consoleExit(NULL);
-+	else if (console_on == SCREEN_START)
++	} else if (console_on == SCREEN_START) {
 +		framebufferClose(&start_screen);
++		overlay_start_close();
++	}
 +	console_on = SCREEN_GIVEN;
 +}
 +
@@ -2060,16 +2428,16 @@ index f4c6472..1969938 100644
 +{
 +	char answer;
 +
-+	start_screen_set(text, START_NO_BAR, again ? "A Try again\n+ Close" : "+ Close");
++	start_screen_set(text, OVERLAY_START_WAITS, again ? "A Try again\n+ Close" : "+ Close");
 +	while (!(answer = start_answer))
 +		svcSleepThread(20000000ULL);
-+	start_screen_set(answer == 'A' ? "Starting" : "Closing", START_BAR_MOVES, NULL);
++	start_screen_set(answer == 'A' ? "Starting" : "Closing", OVERLAY_START_WORKS, NULL);
 +	return answer == 'A';
 +}
  
  /*
   * The console and whoever takes the screen from it. The console draws under
-@@ -198,28 +380,29 @@ static void console_off(void)
+@@ -198,28 +379,29 @@ static void console_off(void)
  {
  	int locked = 0;
  
@@ -2106,7 +2474,7 @@ index f4c6472..1969938 100644
  	}
  	mutexUnlock(&screen_lock);
  }
-@@ -227,7 +410,7 @@ static __attribute__((unused)) void console_back(void)
+@@ -227,7 +409,7 @@ static __attribute__((unused)) void console_back(void)
  /* ---------- console, logging ---------- */
  
  /* Where the thread that has print_lock is, for the watchdog to tell when it
@@ -2115,7 +2483,7 @@ index f4c6472..1969938 100644
  static volatile int print_stage;
  
  /*
-@@ -316,8 +499,79 @@ static void log_tick(void)
+@@ -316,8 +498,79 @@ static void log_tick(void)
  	}
  }
  
@@ -2195,7 +2563,7 @@ index f4c6472..1969938 100644
  	mutexLock(&print_lock);
  	log_ring_add(buf, len);
  	print_stage = 1;
-@@ -326,56 +580,24 @@ void host_console_write(int fd, const void *buf, size_t len)
+@@ -326,56 +579,24 @@ void host_console_write(int fd, const void *buf, size_t len)
  	 * threads doing so at once stopped both for good, this one with the
  	 * log in hand and every thread of the kernel waiting on it. Not for
  	 * long either: the text is in the log anyway. */
@@ -2260,7 +2628,7 @@ index f4c6472..1969938 100644
  	}
  	print_stage = 0;
  	mutexUnlock(&print_lock);
-@@ -391,12 +613,62 @@ static ssize_t stderr_to_log(struct _reent *r, void *fd, const char *ptr, size_t
+@@ -391,12 +612,62 @@ static ssize_t stderr_to_log(struct _reent *r, void *fd, const char *ptr, size_t
  
  static void sync_log(void)
  {
@@ -2328,7 +2696,7 @@ index f4c6472..1969938 100644
  }
  
  void host_log(const char *fmt, ...)
-@@ -490,7 +762,7 @@ static Handle self;
+@@ -490,7 +761,7 @@ static Handle self;
   * Switch 2's guest memory" below.
   */
  #ifdef __SWITCH2__
@@ -2337,7 +2705,7 @@ index f4c6472..1969938 100644
  static Service ro;
  
  static int ro_open(void)
-@@ -498,7 +770,7 @@ static int ro_open(void)
+@@ -498,7 +769,7 @@ static int ro_open(void)
  	Handle session = smGetServiceOverride(smEncodeName("ldr:ro"));
  
  	if (session == INVALID_HANDLE) {
@@ -2346,7 +2714,7 @@ index f4c6472..1969938 100644
  		return -1;
  	}
  	serviceCreate(&ro, session);
-@@ -506,6 +778,8 @@ static int ro_open(void)
+@@ -506,6 +777,8 @@ static int ro_open(void)
  	return 0;
  }
  
@@ -2355,7 +2723,7 @@ index f4c6472..1969938 100644
  static Result ro_call3(u32 cmd, u64 a, u64 b, u64 c)
  {
  	const struct {
-@@ -825,6 +1099,59 @@ static size_t run_of(size_t p, size_t n)
+@@ -825,6 +1098,59 @@ static size_t run_of(size_t p, size_t n)
  static volatile unsigned long kernel_blocks;
  #define KERNEL_BLOCKS_MAX 8500
  
@@ -2415,7 +2783,7 @@ index f4c6472..1969938 100644
  #ifndef __SWITCH2__
  static int unmap_pages(size_t p, size_t n)
  {
-@@ -919,14 +1246,8 @@ int host_commit(void *addr, size_t len, int prot)
+@@ -919,14 +1245,8 @@ int host_commit(void *addr, size_t len, int prot)
  	size_t first = page_of(addr), n = len / GX_PAGE, done = 0;
  	int ret = 0;
  
@@ -2431,7 +2799,7 @@ index f4c6472..1969938 100644
  	mutexLock(&mem_lock);
  	if (n > pool_free) {
  		ran_out = 1;
-@@ -1034,15 +1355,15 @@ int host_decommit(void *addr, size_t len)
+@@ -1034,15 +1354,15 @@ int host_decommit(void *addr, size_t len)
   *   unmapped and mapped as code from the same pages of the pool, which keep
   *   what was written.
   * Code anywhere else, and memory that is writable and executable by turns,
@@ -2450,7 +2818,7 @@ index f4c6472..1969938 100644
  
  static int in_alias(u64 addr, u64 len)
  {
-@@ -1246,12 +1567,10 @@ static int data_commit(void *addr, size_t len, int prot)
+@@ -1246,12 +1566,10 @@ static int data_commit(void *addr, size_t len, int prot)
  			 (unsigned long)(len >> 10), (unsigned long)((total - used) >> 20));
  		return -1;
  	}
@@ -2467,7 +2835,7 @@ index f4c6472..1969938 100644
  	if (kernel_perm(prot) != Perm_Rw &&
  	    R_FAILED(rc = svcSetMemoryPermission(addr, len, kernel_perm(prot)))) {
  		host_log("gx: protection %d of %p+%#lx failed (%#x)\n", prot, addr, (unsigned long)len, rc);
-@@ -1269,11 +1588,12 @@ void host_arena_window(int kind, uint64_t *start, uint64_t *end)
+@@ -1269,11 +1587,12 @@ void host_arena_window(int kind, uint64_t *start, uint64_t *end)
  }
  
  /* The largest free run of [start, start + size), 2 MB aligned, less margin at
@@ -2482,7 +2850,7 @@ index f4c6472..1969938 100644
  	while (addr < end) {
  		MemoryInfo info;
  		u32 page_info;
-@@ -1285,6 +1605,7 @@ static u64 largest_free(u64 start, u64 size, u64 margin, u64 *out)
+@@ -1285,6 +1604,7 @@ static u64 largest_free(u64 start, u64 size, u64 margin, u64 *out)
  			u64 hi_end = info.addr + info.size < end ? info.addr + info.size : end;
  			u64 hi = hi_end > margin ? (hi_end - margin) & ~0x1fffffUL : 0;
  
@@ -2490,7 +2858,7 @@ index f4c6472..1969938 100644
  			if (hi > lo && hi - lo > best) {
  				best = hi - lo;
  				*out = lo;
-@@ -1295,11 +1616,51 @@ static u64 largest_free(u64 start, u64 size, u64 margin, u64 *out)
+@@ -1295,11 +1615,51 @@ static u64 largest_free(u64 start, u64 size, u64 margin, u64 *out)
  	return best;
  }
  
@@ -2544,7 +2912,7 @@ index f4c6472..1969938 100644
  
  static void images_reserve(void)
  {
-@@ -1309,8 +1670,10 @@ static void images_reserve(void)
+@@ -1309,8 +1669,10 @@ static void images_reserve(void)
  		return;
  	svcGetInfo(&stack, InfoType_StackRegionAddress, CUR_PROCESS_HANDLE, 0);
  	svcGetInfo(&stack_size, InfoType_StackRegionSize, CUR_PROCESS_HANDLE, 0);
@@ -2557,7 +2925,7 @@ index f4c6472..1969938 100644
  	if (size > IMAGE_WINDOW)
  		size = IMAGE_WINDOW;
  	if (size < (256UL << 20))
-@@ -1323,19 +1686,20 @@ static void images_reserve(void)
+@@ -1323,19 +1685,20 @@ static void images_reserve(void)
  
  void *host_reserve(size_t *len)
  {
@@ -2584,7 +2952,7 @@ index f4c6472..1969938 100644
  			 (unsigned long)(run >> 20));
  		return NULL;
  	}
-@@ -1378,11 +1742,11 @@ void *host_reserve(size_t *len)
+@@ -1378,11 +1741,11 @@ void *host_reserve(size_t *len)
  		svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
  		svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
  		host_log("gx: data at %#lx, %lu GB of addresses, %lu MB of memory; programs and libraries "
@@ -2599,7 +2967,7 @@ index f4c6472..1969938 100644
  	}
  	return arena;
  }
-@@ -1391,14 +1755,8 @@ int host_commit(void *addr, size_t len, int prot)
+@@ -1391,14 +1754,8 @@ int host_commit(void *addr, size_t len, int prot)
  {
  	int ret;
  
@@ -2615,7 +2983,7 @@ index f4c6472..1969938 100644
  	mutexLock(&mem_lock);
  	ret = in_alias((u64)addr, len) ? data_commit(addr, len, prot) : image_commit(addr, len, prot);
  	mutexUnlock(&mem_lock);
-@@ -1526,43 +1884,30 @@ void host_shared_free(int handle)
+@@ -1526,43 +1883,30 @@ void host_shared_free(int handle)
  /* Replaces libnx's: the heap the Homebrew Menu hands over is all the memory
   * there is, and its top goes back to the system for shared memory. Leaving
   * through the Homebrew Menu is no longer possible after that (it believes the
@@ -2666,7 +3034,7 @@ index f4c6472..1969938 100644
  	if (envHasHeapOverride()) {
  		addr = envGetHeapOverrideAddr();
  		size = envGetHeapOverrideSize();
-@@ -1577,9 +1922,12 @@ void __libnx_initheap(void)
+@@ -1577,9 +1921,12 @@ void __libnx_initheap(void)
  			u64 out = (size - HOST_HEAP) & ~0x1fffffUL;
  			void *base;
  
@@ -2680,7 +3048,7 @@ index f4c6472..1969938 100644
  #else
  		/* Only when the numbers are what a heap looks like. */
  		if (size >= HEAP_WORTH_SHARING && region && region <= (u64)addr &&
-@@ -1664,15 +2012,16 @@ static struct {
+@@ -1664,15 +2011,16 @@ static struct {
  	Handle handle;
  	const char *what;
  } known[MAX_KNOWN];
@@ -2702,7 +3070,7 @@ index f4c6472..1969938 100644
  	}
  }
  
-@@ -1686,14 +2035,14 @@ static int count_threads(void)
+@@ -1686,14 +2034,14 @@ static int count_threads(void)
  {
  	int count = 0;
  
@@ -2719,7 +3087,7 @@ index f4c6472..1969938 100644
  		if (known[i].handle == handle)
  			known[i].handle = 0;
  }
-@@ -1760,19 +2109,49 @@ int __real___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
+@@ -1760,19 +2108,49 @@ int __real___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
  
  /* A library's thread (the GL driver's, the video decoder's) runs on any of
   * the cores, as ours do: libnx starts it on the program's first core alone,
@@ -2771,7 +3139,7 @@ index f4c6472..1969938 100644
  }
  
  int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(void *), void *arg,
-@@ -1787,12 +2166,14 @@ int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
+@@ -1787,12 +2165,14 @@ int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
  	 * base the fault reports give): the driver's threads are among them. */
  	extern char _start[];
  
@@ -2787,7 +3155,7 @@ index f4c6472..1969938 100644
  	ret = __real___syscall_thread_create(thread, library_thread_start, t, stack_addr, stack_size);
  	if (ret)
  		free(t);
-@@ -1852,6 +2233,187 @@ void __wrap_diagAbortWithResult(Result res)
+@@ -1852,6 +2232,187 @@ void __wrap_diagAbortWithResult(Result res)
  	__real_diagAbortWithResult(res);
  }
  
@@ -2975,7 +3343,7 @@ index f4c6472..1969938 100644
  void __real_exit(int code) __attribute__((noreturn));
  void __wrap_exit(int code)
  {
-@@ -1951,6 +2513,14 @@ void host_exit(int code)
+@@ -1951,6 +2512,14 @@ void host_exit(int code)
  	host_log("\ngx: the program exited with code %d. Press + to quit.\n", code);
  	sync_log();
  	finished = 1;
@@ -2990,7 +3358,7 @@ index f4c6472..1969938 100644
  	/* Other guest threads are left alone: Horizon cannot stop them, and
  	 * quitting ends the whole process. */
  	for (;;)
-@@ -1998,8 +2568,11 @@ uint64_t host_now_ns(void) { return armTicksToNs(armGetSystemTick()); }
+@@ -1998,8 +2567,11 @@ uint64_t host_now_ns(void) { return armTicksToNs(armGetSystemTick()); }
  
  uint64_t host_hwcap(int which)
  {
@@ -3004,7 +3372,7 @@ index f4c6472..1969938 100644
  }
  
  /* ---------- host functions for the guest: EGL and GLES ---------- */
-@@ -2166,8 +2739,6 @@ static void *gl_screen(void *dpy, void *config)
+@@ -2166,8 +2738,6 @@ static void *gl_screen(void *dpy, void *config)
  static volatile unsigned gl_gaps50, gl_gaps100;
  static volatile uint64_t gl_gap_max, gl_last_ns;
  
@@ -3013,7 +3381,7 @@ index f4c6472..1969938 100644
  static void gl_presented(void *dpy, void *screen)
  {
  	uint64_t now = host_now_ns(), gap = gl_last_ns ? now - gl_last_ns : 0;
-@@ -2468,15 +3039,18 @@ static void gl_tex_image_2d(GLenum target, GLint level, GLint internal, GLsizei
+@@ -2468,15 +3038,18 @@ static void gl_tex_image_2d(GLenum target, GLint level, GLint internal, GLsizei
  /* ---------- the processor's speed ---------- */
  
  /*
@@ -3037,7 +3405,7 @@ index f4c6472..1969938 100644
  
  /* A page loaded ends the start's boost too: the browser has started. */
  void host_busy(int on)
-@@ -2492,7 +3066,8 @@ static void boost_tick(void)
+@@ -2492,7 +3065,8 @@ static void boost_tick(void)
  {
  	static int boosted, broken;
  	u64 now = host_now_ns();
@@ -3047,15 +3415,15 @@ index f4c6472..1969938 100644
  
  	if (broken || want == boosted)
  		return;
-@@ -2504,13 +3079,91 @@ static void boost_tick(void)
+@@ -2504,13 +3078,91 @@ static void boost_tick(void)
  		return;
  	}
  	boosted = want;
 -	host_log("gx: processor %s\n", want ? "boosted" : "at its usual speed");
 +	host_log("gx: processor %s (it took %lu us)\n", want ? "boosted" : "at its usual speed",
 +		 (unsigned long)((host_now_ns() - now) / 1000));
- }
- 
++}
++
 +/* How fast the processor goes, which the system does not say: additions that
 + * each need the one before take a cycle each. The best of a few, for a thread
 + * may be made to wait. */
@@ -3128,8 +3496,8 @@ index f4c6472..1969938 100644
 +		appletSetMediaPlaybackState(playing);
 +		host_log("gx: %s\n", playing ? "media playing, no sleep" : "no media playing, sleep allowed");
 +	}
-+}
-+
+ }
+ 
 +/* No sleep either until the program has a window and host_tick() decides: the
 + * first start downloads and compiles for minutes without a button pressed. */
  static void booster_start(void)
@@ -3140,7 +3508,7 @@ index f4c6472..1969938 100644
  }
  
  /* What runs now and then without a thread of its own: from host_input(),
-@@ -2527,6 +3180,7 @@ static void host_tick(void)
+@@ -2527,6 +3179,7 @@ static void host_tick(void)
  	if (now - last_boost > 200000000ULL) {
  		last_boost = now;
  		boost_tick();
@@ -3148,7 +3516,7 @@ index f4c6472..1969938 100644
  	}
  }
  
-@@ -2535,9 +3189,9 @@ static void host_tick(void)
+@@ -2535,9 +3188,9 @@ static void host_tick(void)
  /*
   * What the guest's libasound (guest/asound.c) plays goes to the console's
   * audio output: 48000 frames a second of two samples of 16 bits, which is
@@ -3161,7 +3529,7 @@ index f4c6472..1969938 100644
   */
  #define AUDIO_RING 16384                /* frames: a third of a second, each stream */
  #define AUDIO_CHUNK 1024                /* frames: a page of memory, as the system wants */
-@@ -2552,61 +3206,177 @@ static void host_tick(void)
+@@ -2552,61 +3205,177 @@ static void host_tick(void)
  #define AUDIO_STREAMS 8
  
  static Mutex audio_lock;
@@ -3369,7 +3737,7 @@ index f4c6472..1969938 100644
  		/* A whole chunk, or what there is when nothing else is left to
  		 * play (the end of a sound). */
  		if (!out || !(have >= AUDIO_CHUNK || (have && !audio_pending))) {
-@@ -2614,66 +3384,70 @@ static void audio_feed(void *arg)
+@@ -2614,66 +3383,70 @@ static void audio_feed(void *arg)
  			svcSleepThread(2000000ULL);
  			continue;
  		}
@@ -3470,7 +3838,7 @@ index f4c6472..1969938 100644
  		host_log("gx: audio: %ld Hz on %ld channels is not what the console plays\n", rate, channels);
  		return -1;
  	}
-@@ -2694,6 +3468,8 @@ static long gx_audio_stream_open(long rate, long channels)
+@@ -2694,6 +3467,8 @@ static long gx_audio_stream_open(long rate, long channels)
  	for (int s = 0; s < AUDIO_STREAMS && audio_started && id < 0; s++)
  		if (!audio_streams[s].used) {
  			audio_streams[s].used = 1;
@@ -3479,7 +3847,7 @@ index f4c6472..1969938 100644
  			audio_streams[s].written = audio_streams[s].taken = 0;
  			id = s;
  		}
-@@ -2703,12 +3479,13 @@ static long gx_audio_stream_open(long rate, long channels)
+@@ -2703,12 +3478,13 @@ static long gx_audio_stream_open(long rate, long channels)
  	else if (id < 0)
  		host_log("gx: audio: no stream left (%d playing)\n", AUDIO_STREAMS);
  	else
@@ -3495,7 +3863,7 @@ index f4c6472..1969938 100644
  	struct audio_stream *st;
  	u64 room;
  
-@@ -2720,13 +3497,14 @@ static long gx_audio_stream_write(long id, const s16 *frames, long count)
+@@ -2720,13 +3496,14 @@ static long gx_audio_stream_write(long id, const s16 *frames, long count)
  	if ((u64)count > room)
  		count = room;
  	for (long i = 0; i < count; i++)
@@ -3512,7 +3880,7 @@ index f4c6472..1969938 100644
  {
  	long queued;
  
-@@ -2740,7 +3518,7 @@ static long gx_audio_stream_queued(long id)
+@@ -2740,7 +3517,7 @@ static long gx_audio_stream_queued(long id)
  
  /* What is not played yet is not to be: the ring is emptied, the chunks the
   * system has are short enough to let them go. */
@@ -3521,7 +3889,7 @@ index f4c6472..1969938 100644
  {
  	if (id < 0 || id >= AUDIO_STREAMS)
  		return;
-@@ -2749,7 +3527,17 @@ static void gx_audio_stream_drop(long id)
+@@ -2749,7 +3526,17 @@ static void gx_audio_stream_drop(long id)
  	mutexUnlock(&audio_lock);
  }
  
@@ -3540,7 +3908,7 @@ index f4c6472..1969938 100644
  {
  	if (id < 0 || id >= AUDIO_STREAMS)
  		return;
-@@ -2830,6 +3618,10 @@ static void *host_symbol_find(const char *name)
+@@ -2830,6 +3617,10 @@ static void *host_symbol_find(const char *name)
  #endif
  	};
  
@@ -3551,7 +3919,7 @@ index f4c6472..1969938 100644
  	if (!strcmp(name, "gx_audio_stream_open"))
  		return gx_audio_stream_open;
  	if (!strcmp(name, "gx_audio_stream_write"))
-@@ -2838,6 +3630,8 @@ static void *host_symbol_find(const char *name)
+@@ -2838,6 +3629,8 @@ static void *host_symbol_find(const char *name)
  		return gx_audio_stream_queued;
  	if (!strcmp(name, "gx_audio_stream_drop"))
  		return gx_audio_stream_drop;
@@ -3560,7 +3928,7 @@ index f4c6472..1969938 100644
  	if (!strcmp(name, "gx_audio_stream_close"))
  		return gx_audio_stream_close;
  	if (!strcmp(name, "gx_audio_open"))
-@@ -2852,6 +3646,8 @@ static void *host_symbol_find(const char *name)
+@@ -2852,6 +3645,8 @@ static void *host_symbol_find(const char *name)
  		return gx_audio_close;
  	if (!strncmp(name, "gx_video_", 9))
  		return video_symbol(name);
@@ -3569,7 +3937,7 @@ index f4c6472..1969938 100644
  	if (strncmp(name, "egl", 3) && strncmp(name, "gl", 2))
  		return NULL;
  	glwin_init(&gl_host);
-@@ -2937,7 +3733,7 @@ static int net_add(void)
+@@ -2937,7 +3732,7 @@ static int net_add(void)
  	struct lkl_netdev_args args;
  	struct lkl_netdev *nd;
  	static uint8_t mac[6];
@@ -3578,7 +3946,7 @@ index f4c6472..1969938 100644
  
  	{
  		/* More room than libnx asks for by default: the system gives
-@@ -2952,7 +3748,7 @@ static int net_add(void)
+@@ -2952,7 +3747,7 @@ static int net_add(void)
  		config.tcp_tx_buf_size = 0x4000;
  		config.tcp_rx_buf_size = 0x8000;
  		config.tcp_tx_buf_max_size = 0x100000;
@@ -3587,7 +3955,7 @@ index f4c6472..1969938 100644
  		config.sb_efficiency = 8;
  		rc = socketInitialize(&config);
  		if (R_FAILED(rc)) {
-@@ -2968,15 +3764,16 @@ static int net_add(void)
+@@ -2968,15 +3763,16 @@ static int net_add(void)
  		nifmGetCurrentIpConfigInfo(&addr, &mask, &gateway, &dns, &dns2);
  		nifmExit();
  	}
@@ -3607,7 +3975,7 @@ index f4c6472..1969938 100644
  	return id;
  }
  
-@@ -2996,8 +3793,6 @@ static void net_up(int id)
+@@ -2996,8 +3792,6 @@ static void net_up(int id)
  
  /* ---------- crash report ---------- */
  
@@ -3616,7 +3984,7 @@ index f4c6472..1969938 100644
  alignas(16) u8 __nx_exception_stack[0x8000];
  u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
  
-@@ -3124,7 +3919,7 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
+@@ -3124,7 +3918,7 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
  				if (gx_tp_tab[i].guest_tp != ~0UL && gx_tp_tab[i].thread &&
  				    gx_tp_tab[i].thread->host_id == me)
  					name = gx_tp_tab[i].thread->name;
@@ -3625,7 +3993,7 @@ index f4c6472..1969938 100644
  				if (known[i].handle == me && name[0] == 't')
  					name = known[i].what;
  			if (self_thread)
-@@ -3154,24 +3949,27 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
+@@ -3154,24 +3948,27 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
  
  /* ---------- the root filesystem ---------- */
  
@@ -3669,7 +4037,7 @@ index f4c6472..1969938 100644
  static int profile_mounted;
  /* Once the kernel has started: nothing may ask it anything before (the
   * watchdog did, while a first profile was being unpacked, and crashed on the
-@@ -3180,123 +3978,71 @@ static volatile int kernel_running;
+@@ -3180,123 +3977,71 @@ static volatile int kernel_running;
  
  static int image_capacity(struct lkl_disk disk, unsigned long long *res)
  {
@@ -3848,7 +4216,7 @@ index f4c6472..1969938 100644
  static void mount_home(int disk)
  {
  	int err = -1;
-@@ -3313,33 +4059,41 @@ static void mount_home(int disk)
+@@ -3313,33 +4058,41 @@ static void mount_home(int disk)
  		args[3] = dev;
  		if (!err)
  			err = lkl_syscall(__lkl__NR_mknodat, args);
@@ -3901,7 +4269,7 @@ index f4c6472..1969938 100644
  }
  
  /*
-@@ -3451,6 +4205,7 @@ static void populate_root(void)
+@@ -3451,6 +4204,7 @@ static void populate_root(void)
  	lkl_sys_mkdir("/dev/shm", 01777);
  	for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
  		lkl_sys_mknod(nodes[i].path, LKL_S_IFCHR | 0666, 1 << 8 | nodes[i].minor);
@@ -3909,7 +4277,7 @@ index f4c6472..1969938 100644
  }
  
  /* ---------- files out of the guest ---------- */
-@@ -3464,31 +4219,451 @@ static void populate_root(void)
+@@ -3464,31 +4218,451 @@ static void populate_root(void)
   */
  static EGLDisplay screen_display;
  static EGLSurface screen_surface;
@@ -4368,7 +4736,7 @@ index f4c6472..1969938 100644
  
  	screen_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
  	if (!eglInitialize(screen_display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API) ||
-@@ -3496,6 +4671,12 @@ static int screen_open(void)
+@@ -3496,6 +4670,12 @@ static int screen_open(void)
  		host_log("gx: no EGL for the screen (%#x)\n", eglGetError());
  		return -1;
  	}
@@ -4381,7 +4749,7 @@ index f4c6472..1969938 100644
  	screen_surface = eglCreateWindowSurface(screen_display, config, nwindowGetDefault(), NULL);
  	context = eglCreateContext(screen_display, config, EGL_NO_CONTEXT, context_attribs);
  	if (screen_surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT ||
-@@ -3504,54 +4685,209 @@ static int screen_open(void)
+@@ -3504,54 +4684,209 @@ static int screen_open(void)
  		return -1;
  	}
  
@@ -4625,7 +4993,7 @@ index f4c6472..1969938 100644
  }
  
  /* Puts a PNG on the screen in place of the console: the page a headless
-@@ -3573,7 +4909,7 @@ static void show_picture(const char *path)
+@@ -3573,7 +4908,7 @@ static void show_picture(const char *path)
  	}
  	host_log("gx: showing %s (%ux%u); the rest is in the log\n", path, image.width, image.height);
  	sync_log();
@@ -4634,7 +5002,7 @@ index f4c6472..1969938 100644
  	host_log("gx: shown (GL error %#x)\n", glGetError());
  	free(pixels);
  }
-@@ -3629,39 +4965,208 @@ void host_frame(const uint8_t *jpeg, size_t len)
+@@ -3629,39 +4964,208 @@ void host_frame(const uint8_t *jpeg, size_t len)
  		room = width * height * 4;
  		pixels = malloc(room);
  	}
@@ -4869,7 +5237,7 @@ index f4c6472..1969938 100644
  
  /*
   * The user: a finger on the screen is a finger on the page; the sticks
-@@ -3688,10 +5193,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
+@@ -3688,10 +5192,9 @@ static int ask_text(const char *guide, const char *initial, char *out, size_t ro
  	return R_SUCCEEDED(rc) && out[0];
  }
  
@@ -4882,7 +5250,7 @@ index f4c6472..1969938 100644
  static int tv_mode;
  static int start_full_screen;   /* -F */
  static int stay_720p;           /* -l */
-@@ -3739,7 +5243,6 @@ int host_ask_text(char *text, size_t room)
+@@ -3739,7 +5242,6 @@ int host_ask_text(char *text, size_t room)
  #define QUEUED 64
  static struct cdp_input queued[QUEUED];
  static int queue_head, queue_count;
@@ -4890,7 +5258,7 @@ index f4c6472..1969938 100644
  static int to_launcher;   /* and the launcher after (the overlay's Launcher) */
  
  static void push(int type, int x, int y)
-@@ -4426,11 +5929,81 @@ static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
+@@ -4426,11 +5928,81 @@ static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
  	return overlay_cursor(width, height);
  }
  
@@ -4974,7 +5342,7 @@ index f4c6472..1969938 100644
  	HidTouchScreenState touch = { 0 };
  	HidAnalogStickState left, right;
  	u64 down, now = armGetSystemTick();
-@@ -4438,11 +6011,19 @@ static int poll_input(struct cdp_input *in)
+@@ -4438,11 +6010,19 @@ static int poll_input(struct cdp_input *in)
  
  	if (!ready) {
  		padInitializeAny(&pad);
@@ -4995,7 +5363,7 @@ index f4c6472..1969938 100644
  		/* A page wants a file: the picker (overlay.c), over anything. */
  		if (cdp_file_wanted()) {
  			overlay_close();
-@@ -4470,22 +6051,19 @@ static int poll_input(struct cdp_input *in)
+@@ -4470,22 +6050,19 @@ static int poll_input(struct cdp_input *in)
  			xs[i] = touch.touches[i].x;
  			ys[i] = touch.touches[i].y;
  #ifdef __SWITCH2__
@@ -5029,7 +5397,7 @@ index f4c6472..1969938 100644
  			}
  #endif
  			/* Portrait: the picture's top is on the screen's left (gl_screen()). */
-@@ -4555,9 +6133,11 @@ static int poll_input(struct cdp_input *in)
+@@ -4555,9 +6132,11 @@ static int poll_input(struct cdp_input *in)
  		keyboard_poll();
  	padUpdate(&pad);
  	down = padGetButtonsDown(&pad);
@@ -5042,7 +5410,7 @@ index f4c6472..1969938 100644
  	    (overlay_mode() == OVERLAY_CONTROLLER ? gamepad_plus(&pad, down) :!!(down & HidNpadButton_Plus))) {
  		game_release();
  		gamepad_input(&pad, 1);
-@@ -4573,6 +6153,10 @@ static int poll_input(struct cdp_input *in)
+@@ -4573,6 +6152,10 @@ static int poll_input(struct cdp_input *in)
  	if (wayland && overlay_mode() != OVERLAY_CONTROLLER && joycon_mouse(&pad, now))
  		down &= ~(HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR);
  #endif
@@ -5053,7 +5421,7 @@ index f4c6472..1969938 100644
  	if (wayland && overlay_mode() == OVERLAY_KEYBOARD_MOUSE) {
  		game_input(&pad);
  		return 0;
-@@ -4605,6 +6189,10 @@ static int poll_input(struct cdp_input *in)
+@@ -4605,6 +6188,10 @@ static int poll_input(struct cdp_input *in)
  			zr_is_click = 1;
  			cursor_moved = now;
  		}
@@ -5064,7 +5432,7 @@ index f4c6472..1969938 100644
  		if (zr_is_click && (up & HidNpadButton_ZR)) {
  			push(CDP_BUTTON, 0x111, 0);
  			zr_is_click = 0;
-@@ -4612,10 +6200,7 @@ static int poll_input(struct cdp_input *in)
+@@ -4612,10 +6199,7 @@ static int poll_input(struct cdp_input *in)
  		if (down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right))
  			cursor_hide(now);
  	}
@@ -5076,7 +5444,7 @@ index f4c6472..1969938 100644
  		in->type = CDP_BACK;
  	} else if (down & HidNpadButton_X) {
  		in->type = CDP_RELOAD;
-@@ -4628,20 +6213,24 @@ static int poll_input(struct cdp_input *in)
+@@ -4628,20 +6212,24 @@ static int poll_input(struct cdp_input *in)
  		 * pressed, and text gets the keyboard. */
  		in->type = CDP_ACTIVATE;
  	} else if (wayland && (down & HidNpadButton_Y)) {
@@ -5108,7 +5476,7 @@ index f4c6472..1969938 100644
  	} else if (wayland && (down & (HidNpadButton_B | HidNpadButton_X))) {
  		/* Nothing: the window has buttons of its own for those. */
  	} else if (down & HidNpadButton_Y) {
-@@ -4719,7 +6308,7 @@ extern char _start[];
+@@ -4719,7 +6307,7 @@ extern char _start[];
  static void report_kernel_use(void);
  
  /* Only the thread that aborted stops: the others may still say something. */
@@ -5117,7 +5485,7 @@ index f4c6472..1969938 100644
  {
  	report_kernel_use();
  	host_log("This thread stops here. Press + to quit.\n");
-@@ -4734,7 +6323,7 @@ void diagAbortWithResult(Result res)
+@@ -4734,7 +6322,7 @@ void diagAbortWithResult(Result res)
  	/* Not on the screen if it is the console that fails: this very thread
  	 * is the one that would have shown it. */
  	if (res == MAKERESULT(Module_Libnx, LibnxError_BadGfxDequeueBuffer))
@@ -5126,7 +5494,7 @@ index f4c6472..1969938 100644
  	host_log("\ngx: the host aborted with result %#x (module %u, description %u), called from %p"
  		 " (gx is at %p)\n",
  		 res, R_MODULE(res), R_DESCRIPTION(res), __builtin_return_address(0), _start);
-@@ -4803,9 +6392,7 @@ static int import_tree(const char *host, const char *guest)
+@@ -4803,9 +6391,7 @@ static int import_tree(const char *host, const char *guest)
  static char commands[MAX_COMMANDS][4096];
  static const char *root_image_name;   /* @<image>: an ext4 image next to the program as the root */
  static const char *profile_name;      /* =<image>: one that is the guest's /root, and written */
@@ -5136,7 +5504,7 @@ index f4c6472..1969938 100644
  static const char *experiment = "";   /* -x<letters>: b no kernel priority, h the kernel tickless */
  static int command_count;
  static char *guest_argv[MAX_ARGS + 1];
-@@ -4849,13 +6436,15 @@ static void read_commands(void)
+@@ -4849,13 +6435,15 @@ static void read_commands(void)
  static void say_crashed(void)
  {
  	ErrorApplicationConfig c;
@@ -5157,7 +5525,7 @@ index f4c6472..1969938 100644
  		return;
  	errorApplicationShow(&c);
  }
-@@ -4870,7 +6459,7 @@ static int menu(PadState *pad)
+@@ -4870,7 +6458,7 @@ static int menu(PadState *pad)
  
  		if (drawn != choice) {
  			consoleClear();
@@ -5166,7 +5534,7 @@ index f4c6472..1969938 100644
  			for (int i = 0; i < command_count; i++) {
  				/* "[label] command" shows as its label. */
  				char *end = commands[i][0] == '[' ? strchr(commands[i], ']') : NULL;
-@@ -4984,18 +6573,9 @@ static void bench_pingpong(void)
+@@ -4984,18 +6572,9 @@ static void bench_pingpong(void)
  		 (unsigned long)((host_now_ns() - t0) / n / 2));
  }
  
@@ -5186,7 +5554,7 @@ index f4c6472..1969938 100644
  }
  
  static void bench_syscalls(void)
-@@ -5043,20 +6623,62 @@ static void bench_syscalls(void)
+@@ -5043,20 +6622,62 @@ static void bench_syscalls(void)
  	host_in_kernel(0);
  }
  
@@ -5256,7 +5624,7 @@ index f4c6472..1969938 100644
  	host_log("gx: starting the kernel (%s)\n", strchr(experiment, 'h') ? KERNEL_ARGS_NOHZ : KERNEL_ARGS);
  	/* Where LKL's virtio devices tell the kernel they exist. */
  	lkl_host_ops.virtio_devices = lkl_virtio_devs;
-@@ -5074,35 +6696,29 @@ static void run(void *arg)
+@@ -5074,35 +6695,29 @@ static void run(void *arg)
  		char path[512];
  
  		snprintf(path, sizeof(path), GX_DIR "/%s", root_image_name);
@@ -5305,7 +5673,7 @@ index f4c6472..1969938 100644
  			profile_id = lkl_disk_add(&profile_disk);
  		}
  		if (profile_id < 0)
-@@ -5135,7 +6751,7 @@ static void run(void *arg)
+@@ -5135,7 +6750,7 @@ static void run(void *arg)
  		if (!ret)
  			ret = lkl_sys_mkdir(mnt, 0755);
  		if (!ret)
@@ -5314,7 +5682,7 @@ index f4c6472..1969938 100644
  		/* Before the root is the root: its /root is where the profile
  		 * goes, and nothing can be made on a root that is read-only. */
  		if (!ret)
-@@ -5155,25 +6771,26 @@ static void run(void *arg)
+@@ -5155,25 +6770,26 @@ static void run(void *arg)
  			host_exit(1);
  	}
  	populate_root();
@@ -5348,7 +5716,7 @@ index f4c6472..1969938 100644
  	if (cpu_count)
  		gx_set_cpus(cpu_count);
  	if (profiling)
-@@ -5183,7 +6800,7 @@ static void run(void *arg)
+@@ -5183,7 +6799,7 @@ static void run(void *arg)
  	for (int i = 0; i < 3; i++)
  		lkl_sys_open("/tmp/.stdio", LKL_O_RDWR | LKL_O_CREAT, 0644);
  
@@ -5357,7 +5725,7 @@ index f4c6472..1969938 100644
  		host_log("gx: cannot set up the guest address space\n");
  		host_exit(1);
  	}
-@@ -5192,9 +6809,6 @@ static void run(void *arg)
+@@ -5192,9 +6808,6 @@ static void run(void *arg)
  		host_log("gx: cannot set up the pipe to Chromium\n");
  	if (wayland && wl_start())
  		host_log("gx: cannot open the Wayland display\n");
@@ -5367,7 +5735,7 @@ index f4c6472..1969938 100644
  	host_log("gx: running %s\n\n", guest_argv[0]);
  	gx_exec(guest_argv[0], guest_argc, guest_argv, guest_env);
  	host_exit(1);
-@@ -5205,44 +6819,18 @@ static void run(void *arg)
+@@ -5205,44 +6818,18 @@ static void run(void *arg)
   * and things start failing (IPC first) when the store runs dry. */
  static void report_kernel_use(void)
  {
@@ -5416,7 +5784,7 @@ index f4c6472..1969938 100644
  	{
  		/* What the host itself uses of the heap it kept (HEAP_KEPT):
  		 * all in use but the pool and the kernel's memory. */
-@@ -5306,7 +6894,7 @@ static void report_stuck(void)
+@@ -5306,7 +6893,7 @@ static void report_stuck(void)
  	Handle self = threadGetCurHandle();
  
  	host_log("gx: where the threads are (gx is loaded at %p):\n", _start);
@@ -5425,7 +5793,7 @@ index f4c6472..1969938 100644
  		if (known[i].handle && known[i].handle != self)
  			report_where(known[i].handle, known[i].what);
  	host_log("gx: that was all of them\n");
-@@ -5323,7 +6911,7 @@ static void kernel_probe(void *arg)
+@@ -5323,7 +6910,7 @@ static void kernel_probe(void *arg)
  	for (;;) {
  		if (kernel_asked) {
  			if (kernel_running)
@@ -5434,7 +5802,7 @@ index f4c6472..1969938 100644
  			kernel_asked = 0;
  		}
  		if (leaving && !left) {
-@@ -5465,17 +7053,29 @@ static void watchdog(void *arg)
+@@ -5465,17 +7052,29 @@ static void watchdog(void *arg)
  			int stage = print_stage;
  
  			mutexInit(&print_lock);
@@ -5469,7 +5837,7 @@ index f4c6472..1969938 100644
  		if (gl_swaps != swaps) {
  			host_log("gx: gl: %u pictures in 10 s; %u gaps over 50 ms, %u over 100, "
  				 "the longest %lu ms\n", gl_swaps - swaps, gl_gaps50, gl_gaps100,
-@@ -5484,11 +7084,6 @@ static void watchdog(void *arg)
+@@ -5484,11 +7083,6 @@ static void watchdog(void *arg)
  			gl_gaps50 = gl_gaps100 = 0;
  			gl_gap_max = 0;
  		}
@@ -5481,18 +5849,19 @@ index f4c6472..1969938 100644
  		hostfs_nx_flush();   /* what the profile gathered: on the card within 10 s */
  		if (kernel_asked) {
  			host_log("gx: the kernel has not answered for 10 s\n");
-@@ -5526,11 +7121,20 @@ static void beacon(void *arg)
+@@ -5526,11 +7120,21 @@ static void beacon(void *arg)
  static void display(void *arg)
  {
  	for (;;) {
-+		int drawn = 0;
++		int drawn;
 +
  		mutexLock(&screen_lock);
 -		if (console_on)
-+		if (console_on == SCREEN_LOG)
++		drawn = console_on == SCREEN_START && start_ends < 2;
++		if (drawn)
++			start_screen_draw();
++		else if (console_on == SCREEN_LOG)
  			consoleUpdate(NULL);
-+		else if (console_on == SCREEN_START && start_ends < 2)
-+			drawn = start_screen_draw();
  		mutexUnlock(&screen_lock);
 -		svcSleepThread(16666666ULL);
 +#ifdef __SWITCH2__
@@ -5728,7 +6097,7 @@ index f4c6472..1969938 100644
 +
 +static void say_and_wait(PadState *pad, const char *text)
 +{
-+	start_screen_ask(pad, text, START_NO_BAR, "+ Close");
++	start_screen_ask(pad, text, OVERLAY_START_WAITS, "+ Close");
 +}
 +
 +static NX_NORETURN void close_program(void)
@@ -5764,7 +6133,7 @@ index f4c6472..1969938 100644
 +	char text[64];
 +
 +	update_install();
-+	start_screen_set("Connecting", START_BAR_MOVES, "B Stop");
++	start_screen_set("Connecting", OVERLAY_START_WORKS, "B Stop");
 +	for (;;) {
 +		update_status(&s);
 +		if (s.state >= UPDATE_INSTALLED)
@@ -5807,7 +6176,7 @@ index f4c6472..1969938 100644
 +	case UPDATE_DID_NOT_START:
 +		if (start_screen_ask(pad, "Stremio closed soon after the update\n\nTry version " GX_VERSION
 +				     " again, or go back to the version you had before.",
-+				     START_NO_BAR, "A Try again\nB Go back") != 'B')
++				     OVERLAY_START_WAITS, "A Try again\nB Go back") != 'B')
 +			break;
 +		if (update_go_back())
 +			start_again(pad, "The version before is back");
@@ -5816,18 +6185,18 @@ index f4c6472..1969938 100644
 +	case UPDATE_OFFERED:
 +		snprintf(text, sizeof(text), "Version %s is available\n\nYou have " GX_VERSION
 +			 ". The update takes a minute or two, and you stay signed in.", version);
-+		if (start_screen_ask(pad, text, START_NO_BAR, "A Update\nB Not now") != 'A') {
++		if (start_screen_ask(pad, text, OVERLAY_START_WAITS, "A Update\nB Not now") != 'A') {
 +			update_later();
 +			break;
 +		}
 +		while (!(installed = install_update(pad, &why)) && why &&
-+		       start_screen_ask(pad, why, START_NO_BAR, "A Try again\nB Not now") == 'A')
++		       start_screen_ask(pad, why, OVERLAY_START_WAITS, "A Try again\nB Not now") == 'A')
 +			;
 +		if (!installed)
 +			break;
 +		start_again(pad, "The update is installed");
 +	}
-+	start_screen_set("Starting", START_BAR_MOVES, NULL);
++	start_screen_set("Starting", OVERLAY_START_WORKS, NULL);
 +}
 +
 +/* Linux and the programs on it are spread over more addresses than a process
@@ -7389,7 +7758,7 @@ index d8a1c4b..6e4a55c 100644
  		for (int k = 1; k < n; k++) {
  			int i = who[k].index;
 diff --git a/gx/overlay.c b/gx/overlay.c
-index 2e0f2fc..2431503 100644
+index 2e0f2fc..d9b6062 100644
 --- a/gx/overlay.c
 +++ b/gx/overlay.c
 @@ -1,3 +1,4 @@
@@ -7397,16 +7766,42 @@ index 2e0f2fc..2431503 100644
  /*
   * overlay - the panel + opens over the browser.
   *
-@@ -16,6 +17,7 @@
+@@ -16,6 +17,8 @@
  #include <switch.h>
  #include <ft2build.h>
  #include FT_FREETYPE_H
 +#include FT_MODULE_H
++#include FT_OUTLINE_H
  #include <math.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -163,6 +165,31 @@ struct glyph {
- #define GLYPHS 512
+@@ -23,6 +26,7 @@
+ #include <dirent.h>
+ #include <sys/stat.h>
+ #include "overlay.h"
++#include "beam.h"
+ #include "keys.h"
+ #include "wl.h"
+ 
+@@ -151,18 +155,46 @@ static void switch_widget(int x, int y, int on)
+ /* ---------- text ---------- */
+ 
+ static FT_Library ft;
+-static FT_Face face;
++static FT_Face face;         /* the console's own font */
+ static int have_font = -1;   /* not tried yet */
+ 
+ struct glyph {
+-	int size;
++	FT_Face face;
++	int size, part;   /* drawn so many quarters of a pixel further right */
+ 	uint32_t cp;
+-	int w, h, left, top, adv;
++	int w, h, left, top, adv;   /* adv: in 64ths of a pixel */
+ 	unsigned char *bits;
+ };
+-#define GLYPHS 512
++#define GLYPHS 2048
  static struct glyph glyphs[GLYPHS];
  
 +static void *ft_alloc(FT_Memory m, long size) { return malloc(size); }
@@ -7426,6 +7821,8 @@ index 2e0f2fc..2431503 100644
 +		&sfnt_module_class, &ft_smooth_renderer_class,
 +	};
 +
++	if (ft)
++		return 0;
 +	if (FT_New_Library(&memory, &ft))
 +		return -1;
 +	for (int i = 0; i < 6; i++)
@@ -7437,7 +7834,7 @@ index 2e0f2fc..2431503 100644
  static int font(void)
  {
  	PlFontData data;
-@@ -170,7 +197,7 @@ static int font(void)
+@@ -170,38 +202,45 @@ static int font(void)
  	if (have_font < 0)
  		have_font = R_SUCCEEDED(plInitialize(PlServiceType_User)) &&
  			    R_SUCCEEDED(plGetSharedFontByType(&data, PlSharedFontType_Standard)) &&
@@ -7446,17 +7843,181 @@ index 2e0f2fc..2431503 100644
  	return have_font;
  }
  
-@@ -792,6 +819,181 @@ int overlay_touch(int x, int y)
+-static struct glyph *glyph(uint32_t cp, int size)
++/* A letter of the console's font is fitted to the pixels; those of the start
++ * screen's, which has no hints, go where they belong. */
++static struct glyph *glyph(FT_Face from, uint32_t cp, int size, int part)
+ {
+-	unsigned h = (cp * 31 + size * 131) % GLYPHS;
++	unsigned h = (cp * 31 + size * 131 + part * 577) % GLYPHS;
+ 
+-	if (!font())
+-		return NULL;
+ 	for (int i = 0; i < GLYPHS; i++, h = (h + 1) % GLYPHS) {
+ 		struct glyph *g = &glyphs[h];
+ 
+-		if (g->size == size && g->cp == cp)
++		if (g->face == from && g->size == size && g->cp == cp && g->part == part)
+ 			return g;
+ 		if (!g->size) {
+-			FT_Set_Pixel_Sizes(face, 0, size);
+-			if (FT_Load_Char(face, cp, FT_LOAD_RENDER))
++			FT_GlyphSlot made = from->glyph;
++
++			FT_Set_Pixel_Sizes(from, 0, size);
++			if (FT_Load_Char(from, cp, from == face ? FT_LOAD_DEFAULT : FT_LOAD_NO_HINTING))
++				return NULL;
++			if (part)
++				FT_Outline_Translate(&made->outline, part * 16, 0);
++			if (FT_Render_Glyph(made, FT_RENDER_MODE_NORMAL))
+ 				return NULL;
+-			g->bits = malloc(face->glyph->bitmap.width * face->glyph->bitmap.rows + 1);
++			g->bits = malloc(made->bitmap.width * made->bitmap.rows + 1);
+ 			if (!g->bits)
+ 				return NULL;
++			g->face = from;
+ 			g->size = size;
++			g->part = part;
+ 			g->cp = cp;
+-			g->w = face->glyph->bitmap.width;
+-			g->h = face->glyph->bitmap.rows;
+-			g->left = face->glyph->bitmap_left;
+-			g->top = face->glyph->bitmap_top;
+-			g->adv = face->glyph->advance.x >> 6;
++			g->w = made->bitmap.width;
++			g->h = made->bitmap.rows;
++			g->left = made->bitmap_left;
++			g->top = made->bitmap_top;
++			g->adv = from == face ? made->advance.x : made->linearHoriAdvance >> 10;
+ 			for (int y = 0; y < g->h; y++)
+-				memcpy(g->bits + y * g->w, face->glyph->bitmap.buffer + y * face->glyph->bitmap.pitch,
+-				       g->w);
++				memcpy(g->bits + y * g->w, made->bitmap.buffer + y * made->bitmap.pitch, g->w);
+ 			return g;
+ 		}
+ 	}
+@@ -234,11 +273,11 @@ static int text_width_px(const char *s, int size)
+ 	int w = 0;
+ 
+ 	size = px(size);
+-	while (*s) {
+-		struct glyph *g = glyph(next_cp(&s), size);
++	while (font() && *s) {
++		struct glyph *g = glyph(face, next_cp(&s), size, 0);
+ 
+ 		if (g)
+-			w += g->adv;
++			w += g->adv >> 6;
+ 	}
+ 	return w;
+ }
+@@ -249,6 +288,13 @@ static int text_width(const char *s, int size)
+ 	return (int)(text_width_px(s, size) / scale + 0.99f);
+ }
+ 
++static void draw_glyph(const struct glyph *g, int x, int y, uint32_t c)
++{
++	for (int j = 0; j < g->h; j++)
++		for (int i = 0; i < g->w; i++)
++			blend_px(x + g->left + i, y - g->top + j, c, g->bits[j * g->w + i]);
++}
++
+ enum { LEFT, CENTER, RIGHT };
+ 
+ /* y is the baseline; in units, the text made in pixels at its size. */
+@@ -261,15 +307,13 @@ static void text(int x, int y, int size, uint32_t c, int align, const char *s)
+ 	size = px(size);
+ 	if (align != LEFT)
+ 		x -= align == CENTER ? w / 2 : w;
+-	while (*s) {
+-		struct glyph *g = glyph(next_cp(&s), size);
++	while (font() && *s) {
++		struct glyph *g = glyph(face, next_cp(&s), size, 0);
+ 
+ 		if (!g)
+ 			continue;
+-		for (int j = 0; j < g->h; j++)
+-			for (int i = 0; i < g->w; i++)
+-				blend_px(x + g->left + i, y - g->top + j, c, g->bits[j * g->w + i]);
+-		x += g->adv;
++		draw_glyph(g, x, y, c);
++		x += g->adv >> 6;
+ 	}
+ }
+ 
+@@ -792,6 +836,236 @@ int overlay_touch(int x, int y)
  	return OVERLAY_NONE;
  }
  
 +/* ---------- the start screen ---------- */
 +
-+#define START_BACK RGB(0x12, 0x10, 0x20)
-+#define START_COLOUR RGB(0x8A, 0x70, 0xF0)
++/* A projector's light that falls to the left (beam.c), and in it what the
++ * program is doing. How far the light reaches is how far that is. All of it is
++ * in pixels. The text is part of both pictures that the light is mixed of, so
++ * that nothing but the mixing is left to do for a picture on the screen. */
++#define START_W OVERLAY_START_WIDTH
++#define START_H OVERLAY_START_HEIGHT
 +
-+/* As many words of s as fit into width units, but one at least, into line.
-+ * Returns what follows them; a \n ends a line too. */
++static const struct beam start_beam = {
++	.width = START_W, .height = START_H, .scale = 1, .x = 1585, .y = 470, .slope = 0.3153f, .reach = 900, .gain = 2,
++	.glow = 1, .streak = 1, .top = 0x07060C, .bottom = 0x07060C,
++	.colours = { 0xFFFFFF, 0xE3D4FF, 0x9572FF, 0x5B3DF0, 0x2A1FA8 }, .colour_at = { 0, 0.1f, 0.33f, 0.65f, 1 },
++	.colour_length = 620,
++};
++static const uint32_t START_TITLE = RGB(0xFF, 0xFF, 0xFF), START_TEXT = RGB(0xF3, 0xEE, 0xFF), START_MORE = RGB(0xD5, 0xCC, 0xF2),
++		      START_FOOT = RGB(0xA7, 0x9F, 0xC4), START_SIGN = RGB(0x12, 0x0C, 0x26);
++
++/* Where the text is that changes, and the two pictures without it. */
++enum { START_X = 132, SAY_X = 120, SAY_Y = 540, SAY_W = 1000, SAY_H = 440 };
++static uint32_t *start_dark, *start_lit, *start_bare[2];
++
++/* Jost (data.S): the title's weight and the other one. */
++enum { MEDIUM, REGULAR };
++static FT_Face start_font(int weight)
++{
++	extern const unsigned char start_medium[], start_medium_end[], start_regular[], start_regular_end[];
++	static FT_Face faces[2];
++
++	if (!faces[weight] && !start_freetype())
++		FT_New_Memory_Face(ft, weight == MEDIUM ? start_medium : start_regular,
++				   weight == MEDIUM ? start_medium_end - start_medium : start_regular_end - start_regular, 0,
++				   &faces[weight]);
++	return faces[weight];
++}
++
++/* A line of text from x on, y being its baseline, with so much more space after
++ * each letter; or only how wide it is (draw 0). */
++static float start_write(int draw, float x, int y, int weight, int size, int space, uint32_t c, const char *s)
++{
++	FT_Face from = start_font(weight);
++	const float left = x;
++	FT_UInt last = 0;
++
++	while (from && *s) {
++		uint32_t cp = next_cp(&s);
++		FT_UInt index = FT_Get_Char_Index(from, cp);
++		FT_Vector kerning = { 0 };
++		struct glyph *g;
++		int at;
++
++		FT_Set_Pixel_Sizes(from, 0, size);
++		if (last)
++			FT_Get_Kerning(from, last, index, FT_KERNING_UNFITTED, &kerning);
++		last = index;
++		x += kerning.x / 64.0f;
++		at = (int)(x * 4 + 0.5f);
++		g = glyph(from, cp, size, at & 3);
++		if (!g)
++			continue;
++		if (draw)
++			draw_glyph(g, at >> 2, y, c);
++		x += g->adv / 64.0f + space;
++	}
++	return x - left;
++}
++
++/* As many words of s as fit into width, but one at least, into line. Returns
++ * what follows them; a \n ends a line too. */
 +static const char *take_line(const char *s, int size, int width, char line[static 256])
 +{
 +	size_t len = 0;
@@ -7466,7 +8027,7 @@ index 2e0f2fc..2431503 100644
 +			continue;
 +		memcpy(line, s, n);
 +		line[n] = 0;
-+		if (len && text_width(line, size) > width)
++		if (len && start_write(0, 0, 0, REGULAR, size, 0, 0, line) > width)
 +			break;
 +		len = n;
 +		if (s[n] != ' ')
@@ -7486,150 +8047,143 @@ index 2e0f2fc..2431503 100644
 +	return n;
 +}
 +
-+/* s in the middle of the screen, in as few lines as fit into width units, and
-+ * these about equally long. y is the first one's baseline; returns that of
-+ * the line after the last. */
-+static int text_lines(int y, int size, int width, uint32_t c, const char *s)
++/* s in as few lines as fit into width, and these about equally long. y is the
++ * first one's baseline; returns the last one's. */
++static int text_lines(int y, int size, int height, int width, uint32_t c, const char *s)
 +{
 +	int lines = count_lines(s, size, width);
 +	char line[256];
 +
 +	while (lines > 1 && count_lines(s, size, width - 10) == lines)
 +		width -= 10;
-+	while (*s) {
++	for (int i = 0; i < lines; i++) {
 +		s = take_line(s, size, width, line);
-+		text(W / 2, y, size, c, CENTER, line);
-+		y += size * 3 / 2;
++		start_write(1, START_X, y + i * height, REGULAR, size, 0, c, line);
 +	}
-+	return y;
++	return y + (lines - 1) * height;
 +}
 +
-+/* A triangle that points to the right, its corners round: h from its middle
-+ * to its tip. */
-+static void play_sign(float cx, float cy, float h, float round, uint32_t c)
-+{
-+	const float at[3][2] = { { cx - 0.72f * h, cy - h }, { cx + h, cy }, { cx - 0.72f * h, cy + h } };
-+
-+	for (int y = (int)((cy - 2 * h) * scale); y < (cy + 2 * h) * scale; y++)
-+		for (int x = (int)((cx - 2 * h) * scale); x < (cx + 2 * h) * scale; x++) {
-+			float px = (x + 0.5f) / scale, py = (y + 0.5f) / scale, d = 1e9f;
-+			int inside = 1;
-+
-+			for (int i = 0; i < 3; i++) {
-+				const float *a = at[i], *b = at[(i + 1) % 3];
-+				float vx = b[0] - a[0], vy = b[1] - a[1], wx = px - a[0], wy = py - a[1];
-+				float k = fmaxf(0, fminf(1, (wx * vx + wy * vy) / (vx * vx + vy * vy)));
-+
-+				d = fminf(d, hypotf(wx - k * vx, wy - k * vy));
-+				inside &= vx * wy - vy * wx >= 0;
-+			}
-+			blend_px(x, y, c, inside ? 255 : (int)(fmaxf(0, fminf(1, (round - d) * scale + 0.5f)) * 255));
-+		}
-+}
-+
-+/* The program's icon, a TV with a play sign (build/console/icon.py draws the same),
-+ * 96 units wide and 76 high. */
-+static void icon(int x, int y)
-+{
-+	rrect(x, y, 96, 62, 9, START_COLOUR);
-+	rrect(x + 5, y + 5, 86, 52, 5, START_BACK);
-+	rrect(x + 28, y + 71, 40, 5, 2, START_COLOUR);
-+	play_sign(x + 49.5f, y + 31, 14, 2.2f, TEXT);
-+}
-+
-+/* The controller's buttons and what they do, in the middle of the screen: a
-+ * line "A Try again" each. */
++/* The controller's buttons and what they do: a line "A Try again" each. */
 +static void start_buttons(int y, const char *buttons)
 +{
-+	enum { SIZE = 22, ROUND = 26, GAP = 10, BETWEEN = 48 };
-+	char line[256];
-+	int x = W / 2 + BETWEEN / 2;
++	enum { SIZE = 33, ROUND = 42, GAP = 16, BETWEEN = 56 };
++	int x = START_X;
 +
 +	for (const char *s = buttons; *s;) {
-+		s = take_line(s, SIZE, W, line);
-+		x -= (ROUND + GAP + text_width(line + 2, SIZE) + BETWEEN) / 2;
-+	}
-+	for (const char *s = buttons; *s;) {
-+		s = take_line(s, SIZE, W, line);
-+		circle(x + ROUND / 2, y - 8, ROUND / 2, TEXT);
++		char line[256], sign[2] = { 0 };
++
++		s = take_line(s, SIZE, START_W, line);
++		circle(x + ROUND / 2, y - 11, ROUND / 2, START_TEXT);
 +		if (line[0] == '+') {
-+			rrect(x + 6, y - 9, 14, 2, 0, START_BACK);
-+			rrect(x + 12, y - 15, 2, 14, 0, START_BACK);
++			rrect(x + ROUND / 2 - 10, y - 13, 20, 4, 0, START_SIGN);
++			rrect(x + ROUND / 2 - 2, y - 21, 4, 20, 0, START_SIGN);
 +		} else {
-+			text(x + ROUND / 2, y - 1, 19, START_BACK, CENTER, (char[]){ line[0], 0 });
++			sign[0] = line[0];
++			start_write(1, x + (ROUND - start_write(0, 0, 0, MEDIUM, 29, 0, 0, sign)) / 2, y - 1, MEDIUM, 29, 0, START_SIGN,
++				    sign);
 +		}
-+		text(x + ROUND + GAP, y, SIZE, TEXT, LEFT, line + 2);
-+		x += ROUND + GAP + text_width(line + 2, SIZE) + BETWEEN;
++		x += ROUND + GAP;
++		x += start_write(1, x, y, REGULAR, SIZE, 0, START_TEXT, line + 2) + BETWEEN;
 +	}
 +}
 +
-+/* The bar's trough, in units. */
-+enum { BAR_W = 480, BAR_H = 6, BAR_Y = 356 };
-+#define BAR_X ((W - BAR_W) / 2)
-+
-+/* A bar with round ends, its edges as exact as the shades of its pixels: it
-+ * can move by less than one of them. */
-+static void smooth_bar(float left, float right, uint32_t c)
++int overlay_start_open(void)
 +{
-+	float r = BAR_H * scale / 2, y0 = BAR_Y * scale + r;
-+	float from = left * scale + r, to = right * scale - r;
-+
-+	for (int y = (int)(y0 - r); y <= y0 + r; y++)
-+		for (int x = (int)(from - r); x <= to + r; x++) {
-+			float dx = x + 0.5f - fmaxf(from, fminf(to, x + 0.5f)), dy = y + 0.5f - y0;
-+
-+			blend_px(x, y, c, (int)(fmaxf(0, fminf(1, r + 0.5f - sqrtf(dx * dx + dy * dy))) * 255));
-+		}
++	start_dark = malloc(START_W * START_H * 4);
++	start_lit = malloc(START_W * START_H * 4);
++	start_bare[0] = malloc(SAY_W * SAY_H * 4);
++	start_bare[1] = malloc(SAY_W * SAY_H * 4);
++	return start_dark && start_lit && start_bare[0] && start_bare[1] ? 0 : -1;
 +}
 +
-+static void start_picture(uint32_t *picture, int stride, int width, int height)
++void overlay_start_close(void)
 +{
-+	scale = (float)width / W;
-+	pixels = picture;
-+	pw = stride;
-+	ph = height;
++	free(start_dark);
++	free(start_lit);
++	free(start_bare[0]);
++	free(start_bare[1]);
++	start_dark = start_lit = start_bare[0] = start_bare[1] = NULL;
 +}
 +
-+void overlay_start(uint32_t *picture, int stride, int width, int height, const char *what, int has_bar,
-+		   const char *buttons)
++void overlay_start_say(const char *what, const char *buttons)
 +{
++	static int drawn;
 +	const char *more = strstr(what, "\n\n");
 +	char first[256];
-+	int y = BAR_Y + (has_bar ? 50 : 20);
 +
-+	start_picture(picture, stride, width, height);
-+	for (int i = 0; i < stride * height; i++)
-+		picture[i] = START_BACK;
-+	icon((W - 96) / 2, 152);
-+	text(W / 2, 306, 56, TEXT, CENTER, "Stremio");
 +	snprintf(first, sizeof(first), "%.*s", more ? (int)(more - what) : 255, what);
-+	y = text_lines(y, 26, 1000, TEXT, first);
-+	if (more)
-+		y = text_lines(y + 4, 20, 760, TEXT_DIM, more + 2);
-+	if (buttons)
-+		start_buttons(y + 34, buttons);
-+	text(W / 2, H - 36, 16, TEXT_DIM, CENTER, "An unofficial port, not made or supported by Stremio");
++	scale = 1;
++	pw = START_W;
++	ph = START_H;
++	for (int lit = 0; lit < 2; lit++) {
++		int y = 622;
++
++		pixels = lit ? start_lit : start_dark;
++		if (!drawn) {
++			beam_draw(&start_beam, pixels, START_W, lit);
++			start_write(1, START_X - 5, 511, MEDIUM, 116, 26, START_TITLE, "STREMIO");
++			start_write(1, START_X, START_H - 62, REGULAR, 26, 0, START_FOOT,
++				    "An unofficial port, not made or supported by Stremio");
++		}
++		for (int i = 0; i < SAY_H; i++) {
++			uint32_t *row = pixels + (SAY_Y + i) * START_W + SAY_X, *bare = start_bare[lit] + i * SAY_W;
++
++			memcpy(drawn ? row : bare, drawn ? bare : row, SAY_W * 4);
++		}
++		y = text_lines(y, 42, 54, 940, START_TEXT, first);
++		if (more)
++			y = text_lines(y + 58, 32, 44, 760, START_MORE, more + 2);
++		if (buttons)
++			start_buttons(y + 92, buttons);
++	}
++	drawn = 1;
 +}
 +
-+void overlay_start_bar(uint32_t *picture, int stride, int width, int height, float from, float to, int *top,
-+		       int *bottom)
++/* How bright the beam is to be so many pixels from the lens. */
++static float light_at(float far, long done, float seconds)
 +{
-+	start_picture(picture, stride, width, height);
-+	*top = (int)(BAR_Y * scale) - 1;
-+	*bottom = (int)((BAR_Y + BAR_H) * scale) + 2;
-+	for (int y = *top; y < *bottom; y++)
-+		for (int x = 0; x < width; x++)
-+			picture[y * stride + x] = START_BACK;
-+	smooth_bar(BAR_X, BAR_X + BAR_W, RGB(0x2C, 0x29, 0x42));
-+	if ((to - from) * BAR_W >= BAR_H)
-+		smooth_bar(BAR_X + from * BAR_W, BAR_X + to * BAR_W, START_COLOUR);
++	const float all = start_beam.x;
++	/* A wave of light runs along the beam every three seconds. */
++	float wave = (far - (fmodf(seconds, 3) / 3 * (all + 1100) - 550)) / 270;
++	float light;
++
++	wave = expf(-wave * wave);
++	if (done >= 0)
++		light = (0.8f + 0.2f * wave) * (1 - smooth(-280, 0, far - done / 100.0f * (all + 280)) * 0.94f);
++	else if (done == OVERLAY_START_WAITS)
++		light = 0.55f + 0.35f * expf(-far / 400);
++	else
++		light = 0.36f + 0.44f * expf(-far / 400) + 0.64f * wave;
++	/* It leaves the lens when the screen opens. */
++	return fminf(1, light) * (1 - smooth(-600, 0, far - smooth(0.1f, 1.3f, seconds) * (all + 600)));
++}
++
++void overlay_start_draw(uint32_t *picture, int stride, float seconds, long done, int brightness, int whole)
++{
++	static float now[START_W / 4];
++	uint16_t light[START_W / 4];
++
++	/* Whatever changes, the light gets there within a moment. */
++	for (int i = 0; i < START_W / 4; i++) {
++		now[i] += (light_at(fabsf(start_beam.x - i * 4), done, seconds) - now[i]) / 8;
++		light[i] = now[i] * 256 + 0.5f;
++	}
++	for (int y = 0; y < START_H; y++)
++		beam_mix(picture + y * stride, start_dark + y * START_W, start_lit + y * START_W, light, brightness,
++			 whole ? START_W : overlay_start_moves(y), y);
++	beam_dust(&start_beam, picture, stride, light, brightness, seconds);
++}
++
++int overlay_start_moves(int y)
++{
++	return beam_end(&start_beam, y);
 +}
 +
  /* An arrow, white with a black edge, drawn once. */
  #define CURSOR_W 20
  #define CURSOR_H 30
 diff --git a/gx/overlay.h b/gx/overlay.h
-index 28a6087..ade2abe 100644
+index 28a6087..8501682 100644
 --- a/gx/overlay.h
 +++ b/gx/overlay.h
 @@ -1,3 +1,4 @@
@@ -7637,19 +8191,26 @@ index 28a6087..ade2abe 100644
  /*
   * overlay - the panel + opens over the browser: full screen, the way the
   * pad is used, the keyboard, quitting. See overlay.c.
-@@ -54,6 +55,16 @@ void overlay_bindings(const int *keys);
+@@ -54,6 +55,23 @@ void overlay_bindings(const int *keys);
  /* The mouse pointer's picture (an arrow, its tip at the top left corner). */
  const uint32_t *overlay_cursor(int *width, int *height);
  
-+/* The start screen, into a picture of width x height pixels (a row is stride of
-+ * them), without its bar. what: what is being done or went wrong, and after an
-+ * empty line more about it. buttons: "A Try again\n+ Close", or NULL. */
-+void overlay_start(uint32_t *picture, int stride, int width, int height, const char *what, int has_bar,
-+		   const char *buttons);
-+/* The bar, filled between two places from 0 to 1. Only the rows from top to
-+ * before bottom are drawn. */
-+void overlay_start_bar(uint32_t *picture, int stride, int width, int height, float from, float to, int *top,
-+		       int *bottom);
++/* The start screen: a beam of light, and what the program is doing. Always this
++ * large, for the thread that draws it only. overlay_start_open(): -1: no
++ * memory. */
++enum { OVERLAY_START_WIDTH = 1920, OVERLAY_START_HEIGHT = 1080 };
++int overlay_start_open(void);
++void overlay_start_close(void);
++/* what: what is being done or went wrong, and after an empty line more about
++ * it. buttons: "A Try again\n+ Close", or NULL. Before the first picture, and
++ * whenever they change. */
++void overlay_start_say(const char *what, const char *buttons);
++/* The next picture, seconds after the first one. done: how much, 0 to 100, or one
++ * of these. brightness: 0 to 256. Not whole: only what moves has to be drawn, in
++ * row y that is left of overlay_start_moves(y). */
++enum { OVERLAY_START_WORKS = -1, OVERLAY_START_WAITS = -2 };
++void overlay_start_draw(uint32_t *picture, int stride, float seconds, long done, int brightness, int whole);
++int overlay_start_moves(int y);
 +
  /* For glwin.c (struct glwin_host): the picture, while the panel is open. */
  const uint32_t *overlay_picture(int *x, int *y, int *width, int *height, unsigned *serial);
