@@ -11091,10 +11091,10 @@ index 0000000..270e0c2
 +}
 diff --git a/src/api-impl/android/atl/net/https/PartsStream.java b/src/api-impl/android/atl/net/https/PartsStream.java
 new file mode 100644
-index 0000000..a21d4a0
+index 0000000..f3f1e5c
 --- /dev/null
 +++ b/src/api-impl/android/atl/net/https/PartsStream.java
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,414 @@
 +package android.atl.net.https;
 +
 +import android.util.Log;
@@ -11136,9 +11136,11 @@ index 0000000..a21d4a0
 +	private static final int AT_ONCE = 2;
 +	private static final int KEPT = 3;               // parts that are there or on their way: 48 MB
 +	private static final long WORTH_IT = 64 << 20;   // so much has to be left
-+	private static final long WATCHED_NS = 5000000000L;
++	private static final long WATCHED_NS = 3000000000L;   // a film begins with 1 s in ExoPlayer's buffer, so there is little time
++	private static final long BEGINNING_NS = 1000000000L;   // of a connection: says little about its rate
 +	private static final long WATCHED_AGAIN_NS = 1000000000L;   // on a host where two were better: after a jump in a film
 +	private static final long COMPARED_NS = 2000000000L;
++	private static final int COMPARED_WITHIN = 2500; // ms until the first connection comes to the first part, at its rate
 +	private static final long WATCHED_LATER_NS = 60000000000L;  // after a second connection that did not help
 +	private static final long FAST = 12 << 20;       // bytes in a second that are enough for any film
 +
@@ -11355,14 +11357,17 @@ index 0000000..a21d4a0
 +	}
 +
 +	private void watchFrom(long now) {
-+		watchedSince = lateSince = now;
++		watchedSince = now;
++		lateSince = now + BEGINNING_NS;
 +		waited = read = lateRead = 0;
 +	}
 +
 +	/** Whether the only connection is too slow. */
 +	private void watch(long now) {
 +		long time = now - watchedSince;
-+		if (now - lateSince >= COMPARED_NS) {
++		if (now < lateSince) {
++			lateRead = read;
++		} else if (now - lateSince >= COMPARED_NS && watchedNs != WATCHED_AGAIN_NS) {   // the rate that is remembered stays
 +			rate = (read - lateRead) / ((now - lateSince) / 1000000);
 +			lateSince = now;
 +			lateRead = read;
@@ -11371,7 +11376,7 @@ index 0000000..a21d4a0
 +			return;
 +		if (waited > time / 5 * 4 && read / (time / 1000000) * 1000 < FAST && end - position >= WORTH_IT) {
 +			Log.i(TAG, "one connection brought " + (read >> 10) + " KB in " + time / 1000000 + " ms: " + AT_ONCE + " from here");
-+			inEnd = planned = position + PART;
++			inEnd = planned = position + Math.max(PART / 4, Math.min(rate * COMPARED_WITHIN, PART));
 +			plan();
 +		}
 +		watchFrom(now);
@@ -11385,9 +11390,12 @@ index 0000000..a21d4a0
 +		if (part.failure() != null) {
 +			giveUp(part.failure());
 +		} else if (filled == 0) {
++			if (position == inEnd) {
++				Log.i(TAG, "a part had no answer in time: one connection from here");
++				stayWithFirst();
++				watchedNs = WATCHED_LATER_NS;
++			}
 +			watchFrom(now);
-+			if (position == inEnd)
-+				giveUp(new IOException("no answer"));
 +		} else if (!part.isOver() && time >= COMPARED_NS && waited > time / 5 * 4 && (read + filled) / (time / 1000000) < rate / 4 * 5) {
 +			Log.i(TAG, AT_ONCE + " connections brought " + ((read + filled) >> 10) + " KB in " + time / 1000000 + " ms: one from here");
 +			stayWithFirst();
