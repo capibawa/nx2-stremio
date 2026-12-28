@@ -8,7 +8,7 @@
  * the kernel's driver, which holds the kernel's one processor all along: a
  * read from the SD card of a couple of megabytes held every other thread's
  * syscalls for tens of milliseconds (an open() took 12 ms on average while a
- * browser started). A deferred request is taken off the ring at once; it is
+ * program started). A deferred request is taken off the ring at once; it is
  * put in the used ring, and the interrupt raised, whenever it is done, in any
  * order, which the block layer is made for.
  */

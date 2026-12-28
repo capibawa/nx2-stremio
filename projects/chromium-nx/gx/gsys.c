@@ -114,7 +114,7 @@ static struct waiter *waiters;
 
 /*
  * clock_gettime() without the kernel. Linux programs read the clock all the
- * time (Chromium, tens of thousands of times a second) because it costs them
+ * time (some, tens of thousands of times a second) because it costs them
  * nothing there: the kernel answers in the program's own memory, without a
  * syscall. Here every syscall is a real one and they all take turns on the
  * one processor the kernel has. The kernel's clocks are the host's clock plus
@@ -613,7 +613,7 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 	int fd = (int)f->x[0];
 
 	/* The kernel has no MMU to stop it at memory the guest cannot use, and
-	 * programs do probe memory with these (Chromium reads into a page it
+	 * programs do probe memory with these (one reads into a page it
 	 * made read-only). */
 	switch (nr) {
 	case 63: case 67: case 207:        /* read, pread64, recvfrom */
@@ -673,7 +673,7 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 		ret = gmem_mmap(f->x[0], f->x[1], (int)f->x[2], (int)f->x[3], (int)f->x[4], f->x[5]);
 		/* A program that is refused memory seldom says so before it
 		 * stops: the first few refusals are worth a line. (Not those of
-		 * hundreds of gigabytes of addresses: a browser tries sizes.) */
+		 * hundreds of gigabytes of addresses: V8 tries sizes.) */
 		if (ret < 0 && ret > -4096 && ret != -19 && f->x[1] < (1UL << 30) && said < 12 && ++said)
 			host_log("gx: mmap of %lu KB (protection %d, flags %#x, file %d) refused: %ld\n",
 				 (unsigned long)(f->x[1] >> 10), (int)f->x[2], (int)f->x[3], (int)f->x[4], ret);
@@ -1067,7 +1067,7 @@ void gx_report_threads(void)
 
 /*
  * How long each kind of syscall takes, for the ones that should not wait: a
- * syscall here goes through the kernel's one processor, and what a browser
+ * syscall here goes through the kernel's one processor, and what a program
  * does between two pictures is mostly made of them. Those that wait for
  * something (futex, poll, epoll, nanosleep, reads of pipes and sockets) are
  * counted but say nothing about cost.

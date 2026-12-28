@@ -14,8 +14,8 @@
 // gx: this is libnx's nx/source/runtime/exception.s (ISC license, copyright
 // the libnx authors), with one addition at the top of the entry: reads of the
 // virtual counter are emulated. Horizon lets programs read the physical
-// counter (cntpct_el0) but traps cntvct_el0, which Linux programs read freely;
-// Chromium does for its clocks. The two count the same thing here.
+// counter (cntpct_el0) but traps cntvct_el0, which Linux programs read freely.
+// The two count the same thing here.
 
 // Called by crt0 when the args at the time of entry indicate an exception occured.
 

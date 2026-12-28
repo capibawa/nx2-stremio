@@ -29,7 +29,7 @@
 #include "nat.h"
 #include "gx.h"
 
-/* Says what went wrong, the first few times of each kind: a page that does
+/* Says what went wrong, the first few times of each kind: a stream that does
  * not load leaves nothing else to tell why. */
 #define COMPLAIN(...)                                \
 	do {                                         \
@@ -42,7 +42,7 @@
 #define MSG_NOSIGNAL 0
 #endif
 
-/* A browser keeps a hundred connections open and asks for names by the dozen,
+/* A program may keep a hundred connections open and ask for names by the dozen,
  * each question from a port of its own. */
 #define MAX_TCP 160
 #define MAX_UDP 64
@@ -319,7 +319,7 @@ static struct tcp_conn *tcp_find(struct nat *nat, uint16_t gport, uint32_t remot
 
 /* The host has no socket left to give (Horizon has a couple of dozen for a
  * program): the connection nothing has gone through for longest is closed to
- * make room, if it has been quiet for a while. A browser keeps connections
+ * make room, if it has been quiet for a while. A program keeps connections
  * open in case it needs them again and opens another when one is gone. */
 #define QUIET_MS 4000
 

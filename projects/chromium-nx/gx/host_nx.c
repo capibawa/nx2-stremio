@@ -44,7 +44,6 @@
 #include <sys/iosupport.h>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
-#include <png.h>
 #include <zlib.h>
 #include <lkl.h>
 #include <lkl_host.h>
@@ -74,21 +73,16 @@
 	"=stremio-data.ext4 /usr/bin/stremio-start " \
 	"/usr/bin/android-translation-layer /root/stremio/stremio-tv.apk -X -Xmx" STR(JAVA_HEAP_MB) "m -X -Xusejit:false " \
 	"-X -Xnoimage-dex2oat -X -XX:DisableHSpaceCompactForOOM -X -XX:HeapMaxFree=8m -w " STR(WL_SCREEN_WIDTH) " -h " STR(WL_SCREEN_HEIGHT)
-/* The kernel's memory holds every file that is not on the root image (its
- * /tmp, a browser's profile and cache) and its network buffers: a browser on
- * a busy site went through 192 MB and the kernel panicked. With a profile
- * on a disk of its own and the page cache dropped when little is free
- * (gsys.c), 400 of 512 MB stayed free while a browser played videos. At
- * 384 MB, 200 to 300 stayed free, most of the rest a cache it can drop, while
- * the guest ran out of its 1.6 GB (a game of a page, then another site). At
- * 256, 130 stayed free and 40 to 60 could not be dropped (/tmp and shared
- * memory files): 192, and the guest has the difference.
+/* The kernel's memory holds every file that is not on an image (/tmp, shared
+ * memory files) and its network buffers; the page cache is dropped when little
+ * is free (gsys.c). Of 256 MB 130 stayed free and 40 to 60 could not be
+ * dropped: 192, and the guest has the difference.
  *
  * nohz=off: the kernel's tick keeps going when it has nothing to do. Without
  * it, each time it went idle and back (several times a syscall when threads
  * take turns) it stopped and restarted its tick, each a wake of the host
  * thread that is its timer: two threads making syscalls at once paid 55 us a
- * call and 35 with it, and a page animating 400 boxes went from 27 to 38
+ * call and 35 with it, and an animation went from 27 to 38
  * pictures a second. */
 #define KERNEL_MEM_MB 192
 #define STR_(x) #x
@@ -98,11 +92,9 @@ static const size_t kernel_mem = (size_t)KERNEL_MEM_MB << 20;
 static size_t peak_host_heap;
 /* Left to malloc for stacks (a megabyte a thread, eighty threads), libnx, the
  * GPU driver and the video decoder, whose pictures are here too: with 256 MB a
- * third 1080p video in a row left no stack for a new thread, and a game of a
- * page (WebGL) then a video had the host use 320 MB and its shaders fail at
- * 300. YouTube, going from page to page with a video decoder open (60 MB
- * each) and a preview opening another, went to 470 MB and lost the GPU at
- * 448. Less when the homebrew runs as an applet and the whole heap is a few
+ * third 1080p video in a row left no stack for a new thread, at 300
+ * shaders failed, and with several video decoders open (60 MB each) the host
+ * went to 470 MB and lost the GPU at 448. Less when the homebrew runs as an applet and the whole heap is a few
  * hundred megabytes. */
 #define HEAP_KEPT (512UL << 20)
 #define HEAP_KEPT_SMALL (48UL << 20)
@@ -142,7 +134,7 @@ static FILE *log_file;
 static volatile int finished;
 static int quit_wanted;   /* Quit, chosen in the overlay, or the program ended */
 /* Something died that the guest cannot go on without: the main thread then
- * says so on the screen, where the browser's last picture would otherwise
+ * says so on the screen, where the app's last picture would otherwise
  * stay as if it had frozen, and ends the program. ran_out: memory was
  * refused before it, the likely reason. */
 static int profiling;   /* -p: diagnostics in the log, see watchdog() and profiler() */
@@ -387,7 +379,7 @@ static volatile int print_stage;
  * The log as it is written, for whoever reads it on the network (port
  * LOG_PORT, log_server()): the last LOG_RING bytes, then what comes, as it
  * comes. The card has it only a quarter of a second later, and only once
- * the program is left; this is the way to watch a browser running, and to
+ * the program is left; this is the way to watch the app running, and to
  * see its last lines when it dies without a word (the Switch 2's way).
  */
 #define LOG_PORT 6100
@@ -405,8 +397,8 @@ static void log_ring_add(const void *buf, size_t len)
 }
 
 /* Without a thread of its own (log_tick(), from host_input()): the process
- * may have so many, and the Switch's limit (0x10801) had a browser of four
- * tabs refused one, and end. */
+ * may have so many, and the Switch's limit (0x10801) had a program
+ * refused one, and end. */
 static int log_listener = -1, log_client = -1;
 static u64 log_sent;
 
@@ -761,7 +753,7 @@ static Result ro_call3(u32 cmd, u64 a, u64 b, u64 c)
  * Homebrew Loader that asks for 39 bits (64 GB otherwise), but the kernel puts
  * the regions it keeps for the heap, the stacks and its aliases anywhere in
  * it, and things are mapped here and there: no single free run is sure to be
- * large enough for a program like Chromium. So the arena is a window of the
+ * large enough for a program like this. So the arena is a window of the
  * address space, the one with the most free addresses in it, and what is not
  * free in the window is reported to the core as holes.
  */
@@ -865,8 +857,8 @@ static __attribute__((unused)) void choose_window(u64 len)
 	host_log("gx: %lu GB of addresses free in %d runs, between %#lx and %#lx\n",
 		 (unsigned long)(total >> 30), span_count, (unsigned long)window_start,
 		 (unsigned long)window_end);
-	/* Each: a guest wants some large ones in one piece (Chromium's heaps,
-	 * 16 to 32 GB, aligned). */
+	/* Each: a guest wants some large ones in one piece (the heaps of
+	 * V8, which Node.js runs on, are gigabytes, aligned). */
 	for (int i = 0; i < span_count; i++)
 		host_log("gx:   run %d: %#lx, %lu MB\n", i, (unsigned long)spans[i].start,
 			 (unsigned long)((spans[i].end - spans[i].start) >> 20));
@@ -909,7 +901,7 @@ static size_t pool_take(size_t n, size_t *first)
 	}
 	/* A small piece: the lowest run that holds all of it. Taking whatever
 	 * came first, a page here and three there, made one mapping of every
-	 * crumb: a browser had 1300 of them after a while, two records each. */
+	 * crumb: a program had 1300 of them after a while, two records each. */
 	while (pool_hint < pool_pages && pool_used[pool_hint])
 		pool_hint++;
 	for (size_t p = pool_hint; p + n <= pool_pages;) {
@@ -1508,7 +1500,7 @@ int host_decommit(void *addr, size_t len)
 static Handle shared_handles[MAX_SHARED_HANDLES];
 
 /* The kernel has 80 shared memory objects for the whole console, and the
- * system uses some: Chromium alone makes fifty small ones. */
+ * system uses some: one program can make fifty small ones. */
 size_t host_shared_chunk(void) { return 16UL << 20; }
 
 int host_shared_new(size_t len)
@@ -1642,8 +1634,8 @@ struct start {
 };
 
 /* A thread cannot give back its own stack and its record in the kernel; the
- * ones that ended wait here for another thread to do it. A browser playing a
- * video goes through hundreds of short-lived threads, a megabyte of stack
+ * ones that ended wait here for another thread to do it. A program playing
+ * videos goes through hundreds of short-lived threads, a megabyte of stack
  * each, and the kernel counts the threads a process may have. */
 static struct start *ended;
 static Mutex ended_lock;
@@ -1733,8 +1725,8 @@ static int start_thread(void (*fn)(void *), void *arg, size_t stack)
 	s->fn = fn;
 	s->arg = arg;
 	rc = threadCreate(&s->thread, thread_start, s, NULL, stack, GUEST_PRIO, core);
-	/* Horizon has 96 threads for the whole process, and a browser of
-	 * a few tabs with Discord's workers went past them: refused, its
+	/* Horizon has 96 threads for the whole process, and a program
+	 * with many workers went past them: refused, its
 	 * pthread_create() failed and it ended. Its pools give back the
 	 * threads they no longer use: one of them is waited for, a while. */
 	for (int tries = 0; rc == 0x10801 /* the kernel's LimitReached */ && tries < 100; tries++) {
@@ -1749,7 +1741,7 @@ static int start_thread(void (*fn)(void *), void *arg, size_t stack)
 	if (R_SUCCEEDED(rc)) {
 		/* It starts on its core but may run on any of the three: a thread
 		 * tied to one core waits for the others tied to it, a time slice
-		 * at a time, while the other cores sit idle (Chromium ran at 28
+		 * at a time, while the other cores sit idle (the picture ran at 28
 		 * frames a second with no thread above 40% of a processor). */
 		svcSetThreadCoreMask(s->thread.handle, core, cores);
 		know_thread(s->thread.handle, "ours");
@@ -2111,7 +2103,7 @@ void host_yield(void) { svcSleepThread(YieldType_WithCoreMigration); }
  * processor, which threads hand to each other through semaphores; a guest
  * thread woken to take it had to wait for its core, busy with guest threads
  * of the same priority as itself, and a syscall took half a millisecond when
- * a browser was busy. And one of our threads below the kernel's priority
+ * the guest was busy. And one of our threads below the kernel's priority
  * that held that processor was kept off its core by those that wanted it.
  */
 #define KERNEL_PRIO 0x2C
@@ -2133,8 +2125,7 @@ long __wrap_lkl_syscall(long no, long *params)
 }
 
 /* What the guest asks of a thread's priority (gsys.c): 0 as the others, 1
- * before them (Chromium's display, input and I/O threads ask for that, with a
- * nice value below 0), 2 before those too (real time: audio). Horizon only
+ * before them (threads that ask for it with a nice value below 0), 2 before those too (real time: audio). Horizon only
  * time-slices GUEST_PRIO, so a thread above it runs until it waits: only
  * threads that wait often are put there. Syscalls still run at KERNEL_PRIO
  * (__wrap_lkl_syscall() restores what was there). */
@@ -2351,7 +2342,7 @@ static void booster_start(void)
 }
 
 /* What runs now and then without a thread of its own: from host_input(),
- * which the browser's loop calls every few milliseconds. */
+ * which the compositor's loop calls every few milliseconds. */
 static void host_tick(void)
 {
 	static u64 last_log, last_boost;
@@ -2373,7 +2364,7 @@ static void host_tick(void)
 /*
  * What the guest's libasound (guest/asound.c) plays goes to the console's
  * audio output: 48000 frames a second of two samples of 16 bits, which is
- * also what a browser asks for, or of six (a film's 5.1). The guest's thread
+ * also what a program asks for, or of six (a film's 5.1). The guest's thread
  * leaves the frames in a ring; a thread of ours hands them to the system a
  * chunk at a time, keeping a couple of chunks ahead of what is being played.
  */
@@ -2382,10 +2373,8 @@ static void host_tick(void)
 #define AUDIO_CHUNKS 4
 #define AUDIO_AHEAD 3
 /*
- * Streams played at once, mixed here: a browser opens one for a page's
- * WebAudio and others for its <audio> and <video>, each its own. With one
- * only, the second was refused, and Chromium played nothing of it (a voice
- * message on Discord, whose page holds an AudioContext).
+ * Streams played at once, mixed here: a program may open several, and with
+ * one only the second was refused.
  */
 #define AUDIO_STREAMS 8
 
@@ -2770,7 +2759,7 @@ static int net_add(void)
 	{
 		/* More room than libnx asks for by default: the system gives
 		 * out sockets from a store whose size comes from these numbers,
-		 * and a browser wants a hundred where the default gave about
+		 * and a guest can want a hundred where the default gave about
 		 * twenty (ENOBUFS after that). Small buffers for each socket to
 		 * start with, which the NAT's own make up for, and a store
 		 * sized for large ones. */
@@ -2784,7 +2773,7 @@ static int net_add(void)
 		config.sb_efficiency = 8;
 		rc = socketInitialize(&config);
 		if (R_FAILED(rc)) {
-			host_log("gx: no sockets with room for a browser (%#x): the usual ones\n", rc);
+			host_log("gx: no sockets with room for many connections (%#x): the usual ones\n", rc);
 			rc = socketInitializeDefault();
 		}
 		if (R_FAILED(rc)) {
@@ -2853,7 +2842,7 @@ static void report_address(const char *label, uint64_t addr)
  * when the kernel changes how a range is mapped it may first take away the
  * whole larger block around it, as the processor requires). Seen on hardware
  * as a crash at a page the kernel then said was executable, once in code just
- * compiled and once in the browser's own. The thread waits for the page to be
+ * compiled and once in the program's own. The thread waits for the page to be
  * back and tries again; a fault that keeps coming back at the same place is a
  * real one.
  */
@@ -3167,7 +3156,7 @@ static void populate_root(void)
  */
 static EGLDisplay screen_display;
 static EGLSurface screen_surface;
-static GLint screen_blue_first, screen_see_through, screen_enlarged;
+static GLint screen_see_through, screen_enlarged;
 static GLuint screen_program;
 static GLuint screen_textures[3];   /* the window, and the video's Y and UV */
 static EGLint window_width = 1280, window_height = 720;
@@ -3587,9 +3576,9 @@ static int screen_open(void)
 	/* b is 1 for pixels that come blue first (a Wayland client's), o if what
 	 * is behind them is to be seen. */
 	static const char fragment_source[] =
-		"precision highp float; uniform sampler2D s; uniform float b, o; uniform vec2 z; varying vec2 t;\n"
+		"precision highp float; uniform sampler2D s; uniform float o; uniform vec2 z; varying vec2 t;\n"
 		ENLARGE
-		"void main() { vec4 c = look(s, t, z); gl_FragColor = vec4(mix(c.rgb, c.bgr, b), mix(1.0, c.a, o)); }\n";
+		"void main() { vec4 c = look(s, t, z); gl_FragColor = vec4(c.bgr, mix(1.0, c.a, o)); }\n";
 	static const GLfloat corners[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
 	static const EGLint config_attribs[] = {
 		EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
@@ -3625,7 +3614,6 @@ static int screen_open(void)
 	video_shader(0, 0);
 	screen_program = screen_link("", vertex_source, fragment_source);
 	glUseProgram(screen_program);
-	screen_blue_first = glGetUniformLocation(screen_program, "b");
 	screen_see_through = glGetUniformLocation(screen_program, "o");
 	screen_enlarged = glGetUniformLocation(screen_program, "z");
 	glGenTextures(3, screen_textures);
@@ -3752,13 +3740,11 @@ static void draw_video(const struct picture *v, int window_texture_width, int wi
 	glBindTexture(GL_TEXTURE_2D, screen_textures[0]);
 }
 
-/* Shows pixels of four bytes, red first or blue first (NULL: those of last
- * time), over a video if there is one; twice when the picture is to stay
- * (there are two buffers, and the screen shows either), and not yet if passes
- * is 0. Of a picture as large
- * as the last only the rows from top to before bottom are taken. The time that
- * took, in nanoseconds. */
-static u64 screen_show(const u8 *pixels, int width, int height, int top, int bottom, int blue_first, int passes,
+/* Shows pixels of four bytes, blue first (NULL: those of last time), over a
+ * video if there is one; not yet if now is 0. Of a picture as large as the
+ * last only the rows from top to before bottom are taken. The time that took,
+ * in nanoseconds. */
+static u64 screen_show(const u8 *pixels, int width, int height, int top, int bottom, int now,
 		       const struct picture *video)
 {
 	static int texture_width, texture_height;
@@ -3775,11 +3761,10 @@ static u64 screen_show(const u8 *pixels, int width, int height, int top, int bot
 		screen_ready = 1;
 		update_watch();
 	}
-	if (passes > 0)   /* else the film comes with the next picture */
+	if (now)   /* else the film comes with the next picture */
 		choose_light(video);
 	glUseProgram(screen_program);
 	glBindTexture(GL_TEXTURE_2D, screen_textures[0]);
-	glUniform1f(screen_blue_first, blue_first ? 1.0f : 0.0f);
 	glUniform1f(screen_see_through, video ? 1.0f : 0.0f);
 	if (pixels) {
 		u64 start = host_now_ns();
@@ -3793,23 +3778,21 @@ static u64 screen_show(const u8 *pixels, int width, int height, int top, int bot
 		texture_height = height;
 		copying = host_now_ns() - start;
 	}
-	while (passes > 0) {
-		float light;
-
+	if (!now)
+		return copying;
+	for (;;) {
 		glClearColor(0, 0, 0, screen_hdr ? 192 / 255.0f : 1);   /* with HDR blue has the other bits */
 		glClear(GL_COLOR_BUFFER_BIT);
 		fill_window();
-		if (!picture_fits()) {
-			eglSwapBuffers(screen_display, screen_surface);
-			continue;
-		}
-		if (video)
-			draw_video(video, texture_width, texture_height);
-		if (screen_hdr) {
-			eglSwapBuffers(screen_display, screen_surface);
-			passes--;
-			continue;
-		}
+		if (picture_fits())
+			break;
+		eglSwapBuffers(screen_display, screen_surface);
+	}
+	if (video)
+		draw_video(video, texture_width, texture_height);
+	if (!screen_hdr) {   /* else the window went with the video */
+		float light;
+
 		if (video) {
 			glEnable(GL_BLEND);
 			glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -3821,34 +3804,9 @@ static u64 screen_show(const u8 *pixels, int width, int height, int top, int bot
 		set_enlarged(screen_enlarged, texture_width, texture_height, window_width);
 		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 		glDisable(GL_BLEND);
-		eglSwapBuffers(screen_display, screen_surface);
-		passes--;
 	}
+	eglSwapBuffers(screen_display, screen_surface);
 	return copying;
-}
-
-/* Puts a PNG on the screen in place of the console: the page a headless
- * Chromium drew when it was asked for a picture. The text that follows only
- * goes to the log. */
-static void show_picture(const char *path)
-{
-	png_image image = { .version = PNG_IMAGE_VERSION };
-	u8 *pixels;
-
-	if (!png_image_begin_read_from_file(&image, path))
-		return;
-	image.format = PNG_FORMAT_RGBA;
-	pixels = malloc(PNG_IMAGE_SIZE(image));
-	if (!pixels || !png_image_finish_read(&image, NULL, pixels, 0, NULL)) {
-		png_image_free(&image);
-		free(pixels);
-		return;
-	}
-	host_log("gx: showing %s (%ux%u); the rest is in the log\n", path, image.width, image.height);
-	sync_log();
-	screen_show(pixels, image.width, image.height, 0, image.height, 0, 2, NULL);
-	host_log("gx: shown (GL error %#x)\n", glGetError());
-	free(pixels);
 }
 
 /* ---------- a screen and a user ---------- */
@@ -3885,7 +3843,7 @@ uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, 
 			memcpy(packed + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
 		pixels = packed;
 	}
-	return screen_show(pixels, width, height, top, bottom, 1, now ? 1 : 0, video);
+	return screen_show(pixels, width, height, top, bottom, now, video);
 }
 
 /*
@@ -4160,7 +4118,7 @@ static void keyboard_poll(void)
  * reports a Joy-Con as a pointer even in the hand, so the mouse is in use
  * once it has really moved (MOUSE_START units), and until it has done
  * nothing for MOUSE_IDLE_NS; meanwhile L, R, ZL and ZR are its buttons and
- * not the browser's keys. Positions are in the window's units (wl.h).
+ * not the app's keys. Positions are in the window's units (wl.h).
  */
 #define MOUSE_START 6
 #define MOUSE_IDLE_NS 3000000000ULL
@@ -4449,8 +4407,6 @@ static void export_file(void)
 	if (out)
 		fclose(out);
 	host_log("gx: %s copied to %s\n", export_path, host);
-	if (strlen(host) > 4 && !strcmp(host + strlen(host) - 4, ".png"))
-		show_picture(host);
 }
 
 /* ---------- aborts ---------- */
@@ -4523,7 +4479,7 @@ static void read_commands(void)
 	}
 }
 
-/* The system's error dialog, over the browser's last picture. */
+/* The system's error dialog, over the app's last picture. */
 static void say_crashed(void)
 {
 	ErrorApplicationConfig c;
@@ -4810,7 +4766,7 @@ static void run(void *arg)
 	/* The kernel's messages go where ours do. The function nx_host.c has
 	 * for them writes to the console whether there is one or not, and the
 	 * console's memory is gone once a program has the screen: a kernel
-	 * warning in the middle of a web page then stopped everything. */
+	 * warning in the middle of a program then stopped everything. */
 	lkl_host_ops.print = kernel_print;
 	kernel_thread_create = lkl_host_ops.thread_create;
 	lkl_host_ops.thread_create = create_kernel_thread;
@@ -5179,7 +5135,7 @@ static void display(void *arg)
 	}
 }
 
-/* Ends the process. An application (Chromium NX installed as a forwarder) has
+/* Ends the process. An application (this program installed as a forwarder) has
  * to tell AM it is leaving, as the Homebrew Loader does when a program
  * returns: ended with svcExitProcess() alone, the HOME menu says "the
  * software was closed because an error occurred". AM then ends us. */

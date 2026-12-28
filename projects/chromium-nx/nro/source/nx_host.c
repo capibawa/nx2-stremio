@@ -170,7 +170,7 @@ static lkl_thread_t nx_thread_create(void (*f)(void *), void *arg)
 	rc = threadCreate(t, f, arg, NULL, NX_THREAD_STACK, NX_THREAD_PRIO,
 			  NX_THREAD_CORE);
 	/* gx: Horizon's 96 threads for the process may all be taken (a
-	 * browser of many tabs): a kernel thread refused so failed its
+	 * program with many workers): a kernel thread refused so failed its
 	 * creation, whose way back then crashed (nx_thread_join()). One is
 	 * waited for, a while, as for the guest's (host_nx.c, start_thread()). */
 	for (int tries = 0; rc == 0x10801 /* LimitReached */ && tries < 100; tries++) {

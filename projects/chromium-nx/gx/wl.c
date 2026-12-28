@@ -36,7 +36,6 @@ enum {
 	T_REGION, T_SEAT, T_TOUCH, T_POINTER, T_KEYBOARD, T_OUTPUT, T_SUBCOMPOSITOR,
 	T_SUBSURFACE, T_WM_BASE, T_POSITIONER, T_XDG_SURFACE, T_TOPLEVEL, T_POPUP,
 	T_DECORATION_MANAGER, T_DECORATION, T_DATA_MANAGER, T_DATA_SOURCE, T_DATA_DEVICE,
-	T_RELATIVE_MANAGER, T_RELATIVE_POINTER, T_CONSTRAINTS, T_LOCKED, T_CONFINED,
 };
 
 static const char *const type_names[] = {
@@ -45,8 +44,6 @@ static const char *const type_names[] = {
 	"wl_subcompositor", "wl_subsurface", "xdg_wm_base", "xdg_positioner", "xdg_surface",
 	"xdg_toplevel", "xdg_popup", "zxdg_decoration_manager_v1", "zxdg_toplevel_decoration_v1",
 	"wl_data_device_manager", "wl_data_source", "wl_data_device",
-	"zwp_relative_pointer_manager_v1", "zwp_relative_pointer_v1", "zwp_pointer_constraints_v1",
-	"zwp_locked_pointer_v1", "zwp_confined_pointer_v1",
 };
 
 /* What the registry announces; the name of a global is its place here + 1. */
@@ -66,11 +63,6 @@ static const struct {
 	{ "zxdg_decoration_manager_v1", 1, T_DECORATION_MANAGER },
 	/* The clipboard, which GTK wants there to be. Nothing reads it. */
 	{ "wl_data_device_manager", 3, T_DATA_MANAGER },
-	/* A pointer that stays where it is and says how far it would have
-	 * moved: what a page gets with requestPointerLock() (a game that looks
-	 * around with the mouse). The pad moves it in game mode. */
-	{ "zwp_relative_pointer_manager_v1", 1, T_RELATIVE_MANAGER },
-	{ "zwp_pointer_constraints_v1", 1, T_CONSTRAINTS },
 };
 
 struct object {
@@ -98,9 +90,6 @@ static int shown_others;
 static uint32_t serial = 1;
 static uint32_t main_surface, output_id, touch_id, pointer_id, pointer_inside;
 static uint32_t keyboard_id, keyboard_inside;   /* the inside ones: the surface it is on */
-/* The pointer lock: the relative pointer told of moves, and the lock that is
- * on (0: none); where the pointer is when it is not locked. */
-static uint32_t relative_id, locked_id;
 static int pointer_x = WL_SCREEN_WIDTH / 2, pointer_y = WL_SCREEN_HEIGHT / 2;
 static int has_keymap;
 /* The wl_data_source the client last set as the selection. */
@@ -492,8 +481,8 @@ static void window_opens(uint32_t id)
 }
 
 /* The window is the screen, whatever it asks to be: maximized (1), which is
- * what makes a browser drop the margin it draws its shadow in, and active
- * (4); full-screen (2) when it asks for that, which is a page that wants the
+ * what makes a program drop the margin it draws its shadow in, and active
+ * (4); full-screen (2) when it asks for that, which is one that wants the
  * whole screen for a video. */
 static void configure_window(struct object *surface)
 {
@@ -549,7 +538,7 @@ static void flush_with_fd(int fd)
 	out_len = 0;
 }
 
-/* The window has the keyboard as soon as there are both: Chromium only takes
+/* The window has the keyboard as soon as there are both: a program only takes
  * keys for a window that has it. */
 static void keyboard_focus(void)
 {
@@ -561,8 +550,8 @@ static void keyboard_focus(void)
 		event(keyboard_id, 2, "uu", serial++, keyboard_inside);   /* leave */
 	keyboard_inside = main_surface;
 	/* enter, then "modifiers" as a real keyboard would send, unless there
-	 * is no key map: Chromium then has no keyboard state to put them in,
-	 * and crashes on it. */
+	 * is no key map: a program may have no keyboard state to put them
+	 * in then. */
 	event(keyboard_id, 1, "uua", serial++, main_surface, none, 0);
 	if (has_keymap)
 		event(keyboard_id, 4, "uuuuu", serial++, 0, 0, 0, 0);
@@ -583,9 +572,9 @@ static void frame_tick(uint64_t now)
 	callback_count = 0;
 }
 
-/* Leaving: see wl_close(). A browser run as one process closes its window at
- * once and then takes seconds to write things down, without ever ending:
- * with 2.5 s after the window was gone its cookies were not on the disk yet,
+/* Leaving: see wl_close(). A program may close its window at
+ * once and then take seconds to write things down, without ever ending:
+ * with 2.5 s after the window was gone one's files were not on the disk yet,
  * with 8 s in all they were. */
 #define CLOSE_NS 8000000000ULL
 
@@ -667,8 +656,8 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 	case T_SUBCOMPOSITOR:
 		if (opcode == 1) {            /* get_subsurface(new id, surface, parent) */
 			/* A surface that goes with another, at a place the client
-			 * gives outright: what a browser draws the list under its
-			 * address in. It is laid over the window like a popup. */
+			 * gives outright: what a program may draw a
+			 * list in. It is laid over the window like a popup. */
 			struct popup *p = NULL;
 
 			create(w[0], T_SUBSURFACE, 1)->surface = w[1];
@@ -917,9 +906,9 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			   objects[o->surface].configured) {
 			/* set and unset maximized, set and unset full-screen: it
 			 * is told what it is, which it waits for. Full-screen
-			 * until it is undone: a browser going full-screen asks to
-			 * be maximized no more, and was told it was not full-screen
-			 * either, and gave up on it two seconds later. */
+			 * until it is undone: a program going full-screen may ask to
+			 * be maximized no more, and one told that it was not
+			 * full-screen either gave up on it two seconds later. */
 			static int said;
 			static const char *const names[] = { "maximized", "not maximized",
 							     "full-screen", "not full-screen" };
@@ -994,50 +983,14 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 				event(objects[o->surface].xdg, 0, "u", serial++);
 		}
 		break;
-	case T_RELATIVE_MANAGER:
-		if (opcode == 0) {
-			delete_id(id);
-		} else if (opcode == 1) {     /* get_relative_pointer */
-			create(w[0], T_RELATIVE_POINTER, 1);
-			relative_id = w[0];
-		}
-		break;
-	case T_RELATIVE_POINTER:
-		if (opcode == 0) {
-			if (id == relative_id)
-				relative_id = 0;
-			delete_id(id);
-		}
-		break;
-	case T_CONSTRAINTS:
-		if (opcode == 0) {
-			delete_id(id);
-		} else if (opcode == 1) {     /* lock_pointer: granted at once */
-			create(w[0], T_LOCKED, 1);
-			locked_id = w[0];
-			event(w[0], 0, "");       /* locked */
-		} else if (opcode == 2) {     /* confine_pointer: it cannot leave the screen anyway */
-			create(w[0], T_CONFINED, 1);
-			event(w[0], 0, "");       /* confined */
-		}
-		break;
-	case T_LOCKED:
-	case T_CONFINED:
-		if (opcode == 0) {
-			if (id == locked_id)
-				locked_id = 0;
-			delete_id(id);
-		}
-		break;
 	}
 }
 
 /* ---------- what the user does ---------- */
 
 /*
- * Text reaches the client as the keys of a keyboard, because chromium-shell
- * takes it no other way: it replaces its input method with a dummy, so the
- * text-input protocols an on-screen keyboard would use go unanswered. The key
+ * Text reaches the client as the keys of a keyboard, which every
+ * program takes: there are no text-input protocols here. The key
  * map we hand out is the standard US one, which is what turns these numbers
  * (Linux's own for each key) back into characters. Characters that keyboard
  * does not have are dropped.
@@ -1107,8 +1060,8 @@ static void pointer_frame(void)
 
 static void input(const struct input *in, uint32_t ms)
 {
-	/* Each finger is its own touch point: two make a pinch, which Chromium
-	 * zooms the page with. */
+	/* Each finger is its own touch point: two make a pinch, which a
+	 * program may zoom with. */
 	int f = in->finger >= 0 && in->finger < WL_FINGERS ? in->finger : 0;
 
 	if (!main_surface)
@@ -1184,18 +1137,11 @@ static void input(const struct input *in, uint32_t ms)
 		if (!pointer_id)
 			break;
 		pointer_enter();
-		if (locked_id && relative_id) {
-			uint64_t us = host_now_ns() / 1000;
-
-			event(relative_id, 0, "uuffff", (uint32_t)(us >> 32), (uint32_t)us, in->x, in->y,
-			      in->x, in->y);
-		} else {
-			pointer_x += in->x;
-			pointer_y += in->y;
-			pointer_x = pointer_x < 0 ? 0 : pointer_x >= WL_SCREEN_WIDTH ? WL_SCREEN_WIDTH - 1 : pointer_x;
-			pointer_y = pointer_y < 0 ? 0 : pointer_y >= WL_SCREEN_HEIGHT ? WL_SCREEN_HEIGHT - 1 : pointer_y;
-			event(pointer_id, 2, "uff", ms, pointer_x, pointer_y);
-		}
+		pointer_x += in->x;
+		pointer_y += in->y;
+		pointer_x = pointer_x < 0 ? 0 : pointer_x >= WL_SCREEN_WIDTH ? WL_SCREEN_WIDTH - 1 : pointer_x;
+		pointer_y = pointer_y < 0 ? 0 : pointer_y >= WL_SCREEN_HEIGHT ? WL_SCREEN_HEIGHT - 1 : pointer_y;
+		event(pointer_id, 2, "uff", ms, pointer_x, pointer_y);
 		pointer_frame();
 		break;
 	case INPUT_KEY:
@@ -1209,8 +1155,7 @@ static void input(const struct input *in, uint32_t ms)
 
 /*
  * Leaving. The window is asked to close, as a click on its cross would: a
- * browser then writes what it had not got round to writing (its cookies, a
- * page's storage, where it was) and ends by itself. It is given a while, and
+ * program then writes what it had not got round to writing and ends by itself. It is given a while, and
  * the program is ended without it if it does not.
  */
 static int close_wanted, client_gone;

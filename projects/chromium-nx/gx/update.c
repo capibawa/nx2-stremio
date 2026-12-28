@@ -1,6 +1,6 @@
 /*
  * update - new versions of this program from its releases on GitHub. After
- * launcher/update.c, which does it for Chromium NX.
+ * chromium-nx's launcher/update.c.
  *
  * A release has the zip that people download, too: nx2-stremio-1.0.1.zip in
  * the release with the tag v1.0.1. GitHub sends releases/latest to the page of

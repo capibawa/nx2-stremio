@@ -29,7 +29,7 @@
 #include "gx.h"
 
 /* How much address space the guest gets. Reserving costs nothing, and some
- * programs reserve a lot (Chromium's allocators take tens of gigabytes). */
+ * programs reserve a lot (V8's allocators take tens of gigabytes). */
 #ifndef GX_ARENA_SIZE
 #define GX_ARENA_SIZE (4UL << 30)
 #endif
@@ -51,7 +51,7 @@
 /* What data is committed by, inside reservations. Large, because a host may
  * pay for every piece it is asked to map whatever its size: Horizon keeps two
  * records per piece, never merged with their neighbours, and has room for
- * about ten thousand in all; a browser with a gigabyte of data in pieces of
+ * about ten thousand in all; a program with a gigabyte of data in pieces of
  * 256 KB went through them. */
 #define DATA_UNIT (1UL << 20)
 #define DATA_PROT (GX_PROT_READ | GX_PROT_WRITE)
@@ -268,7 +268,7 @@ static uint64_t counter_reads_patched;   /* cntvct_el0 made cntpct_el0 (patch_sy
 
 /* Where the committed memory is, when there is a lot of it: the largest runs
  * of committed pages and the 4 GB pieces of the arena they are in (each of
- * Chromium's allocators has its own: V8's cage, PartitionAlloc's pools). Said
+ * a program's allocators may have its own, as V8's cage). Said
  * again each time it grew by 128 MB. */
 static uint64_t madv_calls[3];   /* MADV_DONTNEED of < 64 KB, < 1 MB, more */
 static uint64_t advice_calls[32], advice_pages[32];   /* every advice, by number */
@@ -364,7 +364,7 @@ static uint64_t swept_pages, sweeps;
  * When the host has no memory left: gives back the data units that are all
  * inaccessible to the guest and all zeroes. Allocators make what they let go
  * inaccessible and discard it (gmem_madvise() clears it), but in small pieces,
- * so that the units of it are left committed; a browser had half a gigabyte
+ * so that the units of it are left committed; a program had half a gigabyte
  * of them when it ran out. Such a unit can go without the guest knowing: it
  * can only touch it after making it accessible, which commits it anew, and it
  * would find zeroes there either way. Called with the lock held, which
@@ -950,7 +950,7 @@ static void load_shared(const struct shared *s, int fd, const struct lkl_stat *s
 			return;
 		/* That page alone: nothing else is. Every hole read is a page
 		 * the kernel gives the file for good, and read whole, the
-		 * shared memory Discord's login page makes (dozens of 2 MB,
+		 * shared memory a program makes (dozens of 2 MB,
 		 * each a page in it) filled the kernel's 192 MB: it panicked.
 		 * (Not with RWF_NOWAIT, which the memory filesystem refuses,
 		 * nor page by page: its read-ahead makes the holes pages.) If
@@ -1067,7 +1067,7 @@ static uint64_t kernel_free(void)
  * table until half are left. A small file of the memory filesystem that was
  * written stays a copy of ours, though, while the kernel is short: given
  * back, its contents would be the kernel's, every page of it (the memory
- * filesystem drops none), and a page that loads many at once (GitHub's) had
+ * filesystem drops none), and a program that loads many at once had
  * half of them given back together, which filled the kernel's 188 MB in three
  * seconds; it panicked. Our memory has room. Not so the host's shared memory
  * objects, which large files take one each: those go back all the same, and
@@ -1096,7 +1096,7 @@ static void collect_shared(void)
 /* The last view of a shared file is gone. The copy stays for a while: shared
  * memory is often unmapped by who filled it before who reads it maps it, and
  * writing it to the file and reading it back each time is most of the cost
- * of a picture going from one thread of Chromium to another. */
+ * of a picture going from one thread to another. */
 static void retire_shared(struct shared *s)
 {
 	if ((!s->chunk && !keep_unshared(s)) || !s->own) {
@@ -1235,7 +1235,7 @@ static long map_shared(uint64_t len, int prot, int fd, uint64_t off)
 		} else {
 			/* No such memory on this host, or no more of it: one
 			 * plain copy, which every view will be. Programs that
-			 * tell their mappings apart by address (Chromium) do
+			 * tell their mappings apart by address do
 			 * not survive it for long. */
 			static int warned;
 
@@ -1378,7 +1378,7 @@ static long do_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, ui
 		uint64_t t0 = host_now_ns();
 		/* Read in large pieces, then let go of the kernel's copy: what
 		 * is mapped is a copy of ours, and the kernel's memory is small
-		 * (a browser's 300 MB of code filled it and it had to fight for
+		 * (a program's 300 MB of code filled it and it had to fight for
 		 * every page it needed after). */
 		long advice[6] = { fd, (long)off, (long)len, 2 /* POSIX_FADV_SEQUENTIAL */ };
 
@@ -1386,7 +1386,7 @@ static long do_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, ui
 		 * already, committed, and its address not given yet; with the
 		 * lock, every other thread's mmap, mprotect and turn of a page
 		 * of compiled code waited for the read (88 ms seen, seconds
-		 * for the browser's own code at start). */
+		 * for a large program's own code at start). */
 		host_lock_release(lock);
 		if (len >= (1UL << 20))
 			lkl_syscall(__lkl__NR_fadvise64, advice);

@@ -92,8 +92,8 @@ uint64_t video_large_at(void)
 	return __atomic_load_n(&large_at, __ATOMIC_RELAXED);
 }
 
-/* Decoders open, and what the host's heap had when one opened or closed: a
- * browser's heap was seen to grow with every video it opened. */
+/* Decoders open, and what the host's heap had when one opened or closed: it
+ * was seen to grow with every video. */
 static int live_decoders;
 
 static void say_decoders(const char *what, long handle)
@@ -158,7 +158,7 @@ long gx_video_available(void)
 static int open_ffmpeg(struct decoder *d)
 {
 	/* On the processor, a picture of 1080p took 26 to 30 ms on one core
-	 * while a page's scripts ran beside it: a 30 frames a second video
+	 * while the app ran beside it: a 30 frames a second video
 	 * fell behind. Pictures decoded on several at once (a few pictures'
 	 * delay, which the queue of waiting pictures takes up). Not with the
 	 * hardware (the Switch 1's): it needs none, they are four threads of
