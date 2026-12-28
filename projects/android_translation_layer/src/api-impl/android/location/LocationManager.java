@@ -2,9 +2,6 @@ package android.location;
 
 import android.atl.annotation.Export;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import java.lang.Runnable;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -14,10 +11,6 @@ import java.util.Set;
 public class LocationManager {
 
 	static Set<LocationListener> listeners = new HashSet<>();
-
-	public String getBestProvider(Criteria criteria, boolean enabledOnly) {
-		return "xdgportal";
-	}
 
 	public Location getLastKnownLocation(String provider) {
 		return null;
@@ -47,13 +40,6 @@ public class LocationManager {
 		return true;
 	}
 
-	public GpsStatus getGpsStatus(GpsStatus status) {
-		if (status == null) {
-			status = new GpsStatus();
-		}
-		return status;
-	}
-
 	public void removeUpdates(LocationListener listener) {
 	}
 
@@ -66,19 +52,6 @@ public class LocationManager {
 
 	public List<String> getProviders(boolean enabledOnly) {
 		return getAllProviders();
-	}
-
-	public boolean registerGnssStatusCallback(GnssStatus.Callback callback, Handler handler) {
-		new Handler(Looper.getMainLooper()).post(new Runnable() {
-			@Override
-			public void run() {
-				callback.onSatelliteStatusChanged(new GnssStatus());
-			}
-		});
-		return true;
-	}
-
-	public void unregisterGnssStatusCallback(GnssStatus.Callback callback) {
 	}
 
 	public boolean isProviderEnabled(String provider) {

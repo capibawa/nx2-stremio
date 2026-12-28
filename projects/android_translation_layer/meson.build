@@ -44,16 +44,6 @@ unifiedpush_connector = gnome.gdbus_codegen('unifiedpush-connector',
                                             'src/api-impl-jni/content/org.unifiedpush.Connector1.xml',
                                             interface_prefix: 'org.unifiedpush')
 
-extra_deps = []
-extra_jni_srcs = []
-
-layer_shell_dep = dependency('gtk4-layer-shell-0', required : false)
-if layer_shell_dep.found()
-  extra_deps = [ layer_shell_dep ]
-  extra_jni_srcs = [ 'src/api-impl-jni/app/android_atl_ATLKeyboardDialog.c' ]
-  add_project_arguments('-DATL_HAS_OSK', language: 'c')
-endif
-
 # framework-res.apk, first: aapt writes R.java, too
 subdir('res/framework-res')
 
@@ -141,7 +131,6 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	'src/api-impl-jni/android_content_res_AssetManager.c',
                                                                   	'src/api-impl-jni/android_opengl_GLES20.c',
                                                                   	'src/api-impl-jni/android_os_Environment.c',
-                                                                  	'src/api-impl-jni/android_os_MemoryFile.c',
                                                                   	'src/api-impl-jni/android_os_MessageQueue.c',
                                                                   	'src/api-impl-jni/android_os_SystemClock.c',
                                                                   	'src/api-impl-jni/android_os_Vibrator.c',
@@ -157,7 +146,6 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	'src/api-impl-jni/audio/android_media_AudioTrack.c',
                                                                   	'src/api-impl-jni/audio/audio.c',
                                                                   	'src/api-impl-jni/com_google_android_gles_jni_GLImpl.c',
-                                                                  	'src/api-impl-jni/content/android_atl_ATLMediaContentProvider.c',
                                                                   	'src/api-impl-jni/content/android_content_ClipboardManager.c',
                                                                   	'src/api-impl-jni/content/android_content_ContentResolver.c',
                                                                   	'src/api-impl-jni/content/android_content_Context.c',
@@ -220,14 +208,12 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	unifiedpush_connector,
                                                                         wl_proto_headers,
                                                                         wl_proto_sources,
-                                                                        extra_jni_srcs,
                                                                   ] + marshal_files,
                                                                   include_directories: shared_includes_dir,
                                                                   install: true,
                                                                   install_dir : get_option('libdir') / 'java/dex/android_translation_layer/natives',
                                                                   install_rpath: '$ORIGIN/:' + get_option('prefix') / get_option('libdir') / 'art',
                                                                   dependencies: [
-                                                                        extra_deps,
                                                                   	dependency('gtk4', version: '>=4.14'), dependency('gl'), dependency('egl'), dependency('wayland-client'), dependency('jni'),
                                                                   	dependency('libportal'), dependency('sqlite3'), dependency('libavcodec', version: '>=59'), dependency('libdrm'),
                                                                   	dependency('gudev-1.0'), dependency('libswscale'), dependency('libsecret-1'), dependency('fontconfig'), dependency('pangoft2'), dependency('libwebp'), dependency('libjpeg'),

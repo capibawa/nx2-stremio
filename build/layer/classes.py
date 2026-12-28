@@ -45,9 +45,8 @@ def real(c):
     if c not in R: R[c]=parse(z.read(c+'.class'))
     return R[c]
 want=set()
-SKIP={'android/widget/ResourceCursorAdapter','android/widget/SimpleCursorAdapter'}   # the layer's CursorAdapter leaves them more to do
 def need(c):
-    if c in SKIP or c in want or c in have or c not in names or not c.startswith('android'): return
+    if c in want or c in have or c not in names or not c.startswith('android'): return
     want.add(c); fl,su,its,_,_=real(c)
     if '$' in c: need(c.rsplit('$',1)[0])
     for x in [su,*its]:

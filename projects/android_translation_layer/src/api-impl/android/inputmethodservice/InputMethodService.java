@@ -1,7 +1,6 @@
 package android.inputmethodservice;
 
 import android.app.Dialog;
-import android.atl.ATLKeyboardDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -11,14 +10,12 @@ import android.os.IBinder;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
-import android.view.ViewGroup.LayoutParams;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.CompletionInfo;
 import android.view.inputmethod.CorrectionInfo;
 import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputBinding;
 import android.view.inputmethod.InputConnection;
 import android.widget.LinearLayout;
 
@@ -100,49 +97,6 @@ public class InputMethodService extends AbstractInputMethodService {
 
 	public InputMethodService() {}
 
-	public void launch_keyboard(boolean is_layershell) {
-		if (is_layershell)
-			kb_dialog = new ATLKeyboardDialog(this);
-		else
-			kb_dialog = new Dialog(this);
-
-		View decorview = kb_dialog.getWindow().getDecorView();
-		decorview.setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-		onCreate();
-
-		AbstractInputMethodImpl impl = onCreateInputMethodInterface();
-		impl.createSession(null);
-
-		// to force portrait version:
-		getResources().getConfiguration().orientation = Configuration.ORIENTATION_PORTRAIT;
-
-		onConfigurationChanged(getResources().getConfiguration());
-
-		onBindInput();
-		onStartInput(new EditorInfo(), false);
-
-		kb_box = new LinearLayout(this);
-		kb_box.setLayoutParams(new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-		kb_box.setOrientation(LinearLayout.VERTICAL);
-
-		candidates_view = onCreateCandidatesView();
-		kb_view = onCreateInputView();
-
-		if (candidates_view != null)
-			kb_box.addView(candidates_view);
-		kb_box.addView(kb_view);
-
-		kb_dialog.setContentView(kb_box);
-		kb_dialog.show();
-
-		onConfigureWindow(kb_dialog.getWindow(), false, false);
-
-		onComputeInsets(new Insets());
-
-		onStartInputView(new EditorInfo(), false);
-	}
-
 	public void sendKeyChar(char c) {
 		System.out.println("softkeyboard preview: sendKeyChar('" + c + "')");
 	}
@@ -153,10 +107,6 @@ public class InputMethodService extends AbstractInputMethodService {
 
 	public void setCandidatesView(View view) {
 		candidates_view = view;
-	}
-
-	public InputBinding getCurrentInputBinding() {
-		return new InputBinding(input_connection, null, 0, 0);
 	}
 
 	public IBinder onBind(Intent intent) {

@@ -480,29 +480,6 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
 	}
 
 	/**
-	 * @hide Please use createPipe() or ContentProvider.openPipeHelper().
-	 * Gets a file descriptor for a read-only copy of the given data.
-	 *
-	 * @param data Data to copy.
-	 * @param name Name for the shared memory area that may back the file descriptor.
-	 *        This is purely informative and may be {@code null}.
-	 * @return A ParcelFileDescriptor.
-	 * @throws IOException if there is an error while creating the shared memory area.
-	 */
-	@Deprecated
-	public static ParcelFileDescriptor fromData(byte[] data, String name) throws IOException {
-		if (data == null)
-			return null;
-		MemoryFile file = new MemoryFile(name, data.length);
-		if (data.length > 0) {
-			file.writeBytes(data, 0, 0, data.length);
-		}
-		file.deactivate();
-		FileDescriptor fd = file.getFileDescriptor();
-		return fd != null ? new ParcelFileDescriptor(fd) : null;
-	}
-
-	/**
 	 * Converts a string representing a file mode, such as "rw", into a bitmask suitable for use
 	 * with {@link #open}.
 	 * <p>

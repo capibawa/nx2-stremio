@@ -206,24 +206,6 @@ public class PackageParser {
 		}
 	}
 
-	/* Light weight package info.
-	 * @hide
-	 */
-	public static class PackageLite {
-		public final String packageName;
-		public final int versionCode;
-		public final int installLocation;
-		public final VerifierInfo[] verifiers;
-
-		public PackageLite(String packageName, int versionCode,
-		                   int installLocation, List<VerifierInfo> verifiers) {
-			this.packageName = packageName;
-			this.versionCode = versionCode;
-			this.installLocation = installLocation;
-			this.verifiers = verifiers.toArray(new VerifierInfo[verifiers.size()]);
-		}
-	}
-
 	private ParsePackageItemArgs mParseInstrumentationArgs;
 	private ParseComponentArgs mParseActivityArgs;
 	private ParseComponentArgs mParseActivityAliasArgs;
@@ -747,60 +729,6 @@ public class PackageParser {
 		return true;
 	}
 
-	/*
-	 * Utility method that retrieves just the package name and install
-	 * location from the apk location at the given file path.
-	 * @param packageFilePath file location of the apk
-	 * @param flags Special parse flags
-	 * @return PackageLite object with package information or null on failure.
-	 */
-	public static PackageLite parsePackageLite(String packageFilePath, int flags) { /*
-	     AssetManager assmgr = null;
-	     final XmlResourceParser parser;
-	     final Resources res;
-	     try {
-		 assmgr = new AssetManager();
-		 assmgr.setConfiguration(0, 0, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			 Build.VERSION.RESOURCES_SDK_INT);
-
-		 int cookie = assmgr.addAssetPath(packageFilePath);
-		 if (cookie == 0) {
-		     return null;
-		 }
-
-		 final DisplayMetrics metrics = new DisplayMetrics();
-		 metrics.setToDefaults();
-		 res = new Resources(assmgr, metrics, null);
-		 parser = assmgr.openXmlResourceParser(cookie, ANDROID_MANIFEST_FILENAME);
-	     } catch (Exception e) {
-		 if (assmgr != null) assmgr.close();
-		 Slog.w(TAG, "Unable to read AndroidManifest.xml of "
-			 + packageFilePath, e);
-		 return null;
-	     }
-
-	     final AttributeSet attrs = parser;
-	     final String errors[] = new String[1];
-	     PackageLite packageLite = null;
-	     try {
-		 packageLite = parsePackageLite(res, parser, attrs, flags, errors);
-	     } catch (IOException e) {
-		 Slog.w(TAG, packageFilePath, e);
-	     } catch (XmlPullParserException e) {
-		 Slog.w(TAG, packageFilePath, e);
-	     } finally {
-		 if (parser != null) parser.close();
-		 if (assmgr != null) assmgr.close();
-	     }
-	     if (packageLite == null) {
-		 Slog.e(TAG, "parsePackageLite error: " + errors[0]);
-		 return null;
-	     }
-	     return packageLite;
-	 */
-		return null;
-	}
-
 	private static String validateName(String name, boolean requiresSeparator) {
 		final int N = name.length();
 		boolean hasSep = false;
@@ -859,73 +787,6 @@ public class PackageParser {
 		}
 
 		return pkgName.intern();
-	}
-
-	private static PackageLite parsePackageLite(Resources res, XmlPullParser parser,
-	                                            AttributeSet attrs, int flags, String[] outError) throws IOException,
-													     XmlPullParserException {
-
-		int type;
-		while ((type = parser.next()) != XmlPullParser.START_TAG && type != XmlPullParser.END_DOCUMENT) {
-			;
-		}
-
-		if (type != XmlPullParser.START_TAG) {
-			outError[0] = "No start tag found";
-			return null;
-		}
-		if (DEBUG_PARSER)
-			Slog.v(TAG, "Root element name: '" + parser.getName() + "'");
-		if (!parser.getName().equals("manifest")) {
-			outError[0] = "No <manifest> tag";
-			return null;
-		}
-		String pkgName = attrs.getAttributeValue(null, "package");
-		if (pkgName == null || pkgName.length() == 0) {
-			outError[0] = "<manifest> does not specify package";
-			return null;
-		}
-		String nameError = validateName(pkgName, true);
-		if (nameError != null && !"android".equals(pkgName)) {
-			outError[0] = "<manifest> specifies bad package name \"" + pkgName + "\": " + nameError;
-			return null;
-		}
-		int installLocation = PARSE_DEFAULT_INSTALL_LOCATION;
-		int versionCode = 0;
-		int numFound = 0;
-		for (int i = 0; i < attrs.getAttributeCount(); i++) {
-			String attr = attrs.getAttributeName(i);
-			if (attr.equals("installLocation")) {
-				installLocation = attrs.getAttributeIntValue(i,
-				                                             PARSE_DEFAULT_INSTALL_LOCATION);
-				numFound++;
-			} else if (attr.equals("versionCode")) {
-				versionCode = attrs.getAttributeIntValue(i, 0);
-				numFound++;
-			}
-			if (numFound >= 2) {
-				break;
-			}
-		}
-
-		// Only search the tree when the tag is directly below <manifest>
-		final int searchDepth = parser.getDepth() + 1;
-
-		final List<VerifierInfo> verifiers = new ArrayList<VerifierInfo>();
-		while ((type = parser.next()) != XmlPullParser.END_DOCUMENT && (type != XmlPullParser.END_TAG || parser.getDepth() >= searchDepth)) {
-			if (type == XmlPullParser.END_TAG || type == XmlPullParser.TEXT) {
-				continue;
-			}
-
-			if (parser.getDepth() == searchDepth && "package-verifier".equals(parser.getName())) {
-				final VerifierInfo verifier = parseVerifier(res, parser, attrs, flags, outError);
-				if (verifier != null) {
-					verifiers.add(verifier);
-				}
-			}
-		}
-
-		return new PackageLite(pkgName.intern(), versionCode, installLocation, verifiers);
 	}
 
 	/**
@@ -3192,35 +3053,6 @@ public class PackageParser {
 		XmlUtils.skipCurrentTag(parser);
 
 		return data;
-	}
-
-	private static VerifierInfo parseVerifier(Resources res, XmlPullParser parser,
-	                                          AttributeSet attrs, int flags, String[] outError) throws XmlPullParserException,
-													   IOException {
-		final TypedArray sa = res.obtainAttributes(attrs,
-		                                           com.android.internal.R.styleable.AndroidManifestPackageVerifier);
-
-		final String packageName = sa.getNonResourceString(
-		    com.android.internal.R.styleable.AndroidManifestPackageVerifier_name);
-
-		final String encodedPublicKey = sa.getNonResourceString(
-		    com.android.internal.R.styleable.AndroidManifestPackageVerifier_publicKey);
-
-		sa.recycle();
-
-		if (packageName == null || packageName.length() == 0) {
-			Slog.i(TAG, "verifier package name was null; skipping");
-			return null;
-		} else if (encodedPublicKey == null) {
-			Slog.i(TAG, "verifier " + packageName + " public key was null; skipping");
-		}
-
-		PublicKey publicKey = parsePublicKey(encodedPublicKey);
-		if (publicKey != null) {
-			return new VerifierInfo(packageName, publicKey);
-		}
-
-		return null;
 	}
 
 	public static final PublicKey parsePublicKey(String encodedPublicKey) {

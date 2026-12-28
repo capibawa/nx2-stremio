@@ -15,7 +15,6 @@
  */
 package android.graphics;
 import java.io.PrintWriter;
-// import android.util.FloatMath;
 // import com.android.internal.util.FastMath;
 /**
  * RectF holds four float coordinates for a rectangle. The rectangle is

@@ -34,15 +34,10 @@ struct {
 	guint serial;
 } osk = {0};
 
-/* android_atl_ATLKeyboardDialog.c */
-#ifdef ATL_HAS_OSK
-extern void atlosk_set_visible(gboolean new_visible);
-#else
 static void atlosk_set_visible(gboolean new_visible)
 {
 	DEBUG("=%d\n", new_visible);
 }
-#endif
 
 /*
  * input-method-unstable-v2

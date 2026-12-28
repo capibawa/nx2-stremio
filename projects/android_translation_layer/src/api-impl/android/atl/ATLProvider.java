@@ -20,14 +20,6 @@ public final class ATLProvider {
 		this.triedLoading = false;
 	}
 
-	public ATLProvider(ContentProvider contentProvider) {
-		Objects.requireNonNull(contentProvider);
-		this.atlLoadedApp = null;
-		this.provider = null;
-		this.contentProvider = contentProvider;
-		this.triedLoading = true;
-	}
-
 	public ContentProvider getContentProvider() {
 		if (this.triedLoading) {
 			return this.contentProvider;
