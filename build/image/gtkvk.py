@@ -1,4 +1,4 @@
-# gtkvk.py LIBGTK: zeros in place of GTK's shaders for Vulkan (1.7 MB), whose library is an empty one here (glstub.py)
+# gtkvk.py LIBGTK: zeros in place of GTK's shaders for Vulkan (1.7 MB), whose library is an empty one here (libraries.py)
 import subprocess,sys,tempfile
 f=sys.argv[1]; b=new=open(f,'rb').read(); t=tempfile.NamedTemporaryFile()
 subprocess.run(['llvm-objcopy','-O','binary','--only-section=.gresource.gsk',f,t.name],check=True)

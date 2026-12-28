@@ -9,7 +9,8 @@ EMPTY='''libEGL.so.1 libGL.so.1 libGLESv2.so.2 libcups.so.2 libsecret-1.so.0 lib
 libtiff.so.6 libgstplay-1.0.so.0 libgstvideo-1.0.so.0 libgstreamer-1.0.so.0 libgstgl-1.0.so.0 libgstallocators-1.0.so.0
 libX11.so.6 libXext.so.6 libXrender.so.1 libXi.so.6 libXcursor.so.1 libXdamage.so.1 libXfixes.so.3 libXrandr.so.2 libXinerama.so.1 libxcb.so.1 libxcb-render.so.0 libxcb-shm.so.0
 libportal.so.1 libgudev-1.0.so.0 libasound.so.2 libcrypto.so.3 libelf.so.1 liblzma.so.5 libbz2.so.1 libbrotlidec.so.1 libgraphite2.so.3'''.split()
-GONE='''static long gone(const char *name)
+GONE='''static const char mark[] __attribute__((used)) = "empty library called:";   // also where nothing can be: release/licences.py looks for it
+static long gone(const char *name)
 {
 	register long x8 __asm__("x8") = 64 /* write */, x0 __asm__("x0") = 2, x1 __asm__("x1") = (long)name, x2 __asm__("x2") = 0;
 	while (name[x2]) x2++;

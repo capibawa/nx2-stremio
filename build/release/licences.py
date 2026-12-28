@@ -3,7 +3,7 @@ import os,subprocess,sys
 ours={'art_standalone','android-translation-layer','libopensles-standalone'}   # what this repository makes in place of these has their files' names
 
 def real(path):
-    # neither missing nor one of the empty libraries that glstub.py makes
+    # neither missing nor one of the empty libraries that build/image/libraries.py makes
     return os.path.islink(path) or os.path.isfile(path) and b'empty library called:' not in open(path,'rb').read()
 
 def shipped(installed,image):
