@@ -42,7 +42,7 @@ $L/libc: $L/container-tools build/libc.sh $(call files,src/libc); $(call in,tool
 $L/wolfssl: $L/downloads build/wolfssl.sh $(call files,$(ART)/external/wolfssljni); $(call in,tools,bash build/wolfssl.sh)
 $L/start: $L/wolfssl build/start.sh src/start.c $(GX)/gxhost.h $(GX)/guest/gxhost.c; $(call in,tools,bash build/start.sh)
 $L/art: $L/downloads build/art.sh $(filter-out %.java,$(call files,$(addprefix $(ART)/,art bionic bionic_translation external/fdlibm incfs libandroidfw libbase libcore libnativehelper libziparchive system))); $(call in,tools,bash build/art.sh)
-$L/corejava: $L/container-tools build/corejava.sh $(filter-out %.c %.cpp %.h %.S,$(call files,$(ART)/libcore $(ART)/external)); $(call in,tools,bash build/corejava.sh)
+$L/corejava: $L/downloads build/corejava.sh $(filter-out %.c %.cpp %.h %.S,$(call files,$(ART)/libcore $(ART)/external)); $(call in,tools,bash build/corejava.sh)
 $L/ffmpeg-console: $L/container-console build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,console,bash build/ffmpeg.sh console)
 $L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,tests,bash build/ffmpeg.sh pc)
 

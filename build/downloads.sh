@@ -1,5 +1,5 @@
-# downloads.sh: out/downloads/: Stremio's app, what the Java is compiled with (Android's own interfaces are under Google's SDK licence), the sources of
-# wolfSSL and of ART's assembler, a font; and the kernel's in out/gx/linux
+# downloads.sh: out/downloads/: Stremio's app, what the Java is compiled with (Android's own interfaces are under Google's SDK licence), the
+# sources of wolfSSL and of ART's assembler, a font; and the kernel's in out/gx/linux
 set -eE -o pipefail; mkdir -p out/downloads; cd out/downloads
 get() { # ADDRESS FILE SHA-256: only a whole file gets its name
 	! echo "$3  $2" | sha256sum -c --status 2> /dev/null || return 0
@@ -12,6 +12,7 @@ read -r url size sum < ../../image/app; get $url stremio.apk $sum
 get $M/org/ow2/asm/asm/9.7/asm-9.7.jar asm.jar adf46d5e34940bdf148ecdd26a9ee8eea94496a72034ff7141066b3eea5c4e9d
 get $M/org/ow2/asm/asm-tree/9.7/asm-tree-9.7.jar asm-tree.jar 62f4b3bc436045c1acb5c3ba2d8ec556ec3369093d7f5d06c747eb04b56d52b1
 get $M/gnu/getopt/java-getopt/1.0.13/java-getopt-1.0.13.jar getopt.jar f09dc6369ffc4fe4362cbd49b6ac6c4a7471375ac5d884c71b0a625a889c38c4
+get https://dl.google.com/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar r8.jar 1b6a1ae2e088c7821256c71e1e5df7b0d0b1e4ed397bede779bfe116754895ac
 get $G/platform-34-ext7_r03.zip android-34.zip 16fdb74c55e59ae3ef52def135aec713508467bd56d7dabcd8c9be31fa8b20f3
 get $G/platform-24_r02.zip android-24.zip f268f5945c6ece7ea95c1c252067280854d2a20da924e22ae4720287df8bdbc9
 unzip -p android-34.zip android-34/android.jar > android-34.jar; unzip -p android-24.zip '*/android.jar' > android-24.jar

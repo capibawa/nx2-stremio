@@ -16,11 +16,10 @@ libdl_bio_dep = [
 libc_bio_dep = [
 	cc.find_library('c_bio')
 ]
-bootclasspath_dir = libart_dep.get_variable(pkgconfig: 'libdir') / 'java'
-
 art_incdir_dep = declare_dependency(include_directories: libart_dep.get_variable(pkgconfig: 'includedir'))
 
-bootclasspath = bootclasspath_dir / 'core-all_classes.jar' + ':' + bootclasspath_dir / 'core-junit_classes.jar' + ':' + bootclasspath_dir / 'junit-runner_classes.jar'
+bootclasspath = get_option('core_jar_path')
+d8 = [find_program('java', native: true), '-cp', get_option('r8_jar_path'), 'com.android.tools.r8.D8', '--release', '--min-api', '26', '--lib', bootclasspath]
 
 marshal_files = gnome.genmarshal('marshal',
 	sources: 'src/api-impl-jni/widgets/marshal.list',
@@ -54,7 +53,7 @@ subdir('src/api-impl')
 custom_target('api-impl.jar', build_by_default: true, input: [hax_jar], output: ['api-impl.jar'],
               install: true,
               install_dir : get_option('libdir') / 'java/dex/android_translation_layer',
-              command: ['dx', '--dex', '--no-locals', '--output='+join_paths(builddir_base, 'api-impl.jar'), hax_jar.full_path()])
+              command: [d8, '--output', join_paths(builddir_base, 'api-impl.jar'), hax_jar.full_path()])
 
 # gstub.jar
 subdir('src/gstub')
@@ -62,7 +61,7 @@ subdir('src/gstub')
 custom_target('gstub.jar', build_by_default: true, input: [gstub_jar], output: ['gstub.jar'],
               install: true,
               install_dir : get_option('libdir') / 'java/dex/android_translation_layer',
-              command: ['dx', '--dex', '--output='+join_paths(builddir_base, 'gstub.jar'), gstub_jar.full_path()])
+              command: [d8, '--classpath', hax_jar.full_path(), '--output', join_paths(builddir_base, 'gstub.jar'), gstub_jar.full_path()])
 
 # ghax.jar
 subdir('src/ghax')
@@ -70,7 +69,7 @@ subdir('src/ghax')
 custom_target('ghax.jar', build_by_default: true, input: [ghax_jar], output: ['ghax.jar'],
               install: true,
               install_dir : get_option('libdir') / 'java/dex/android_translation_layer',
-              command: ['dx', '--dex', '--output='+join_paths(builddir_base, 'ghax.jar'), ghax_jar.full_path()])
+              command: [d8, '--classpath', hax_jar.full_path(), '--output', join_paths(builddir_base, 'ghax.jar'), ghax_jar.full_path()])
 
 #tools
 subdir('tools/jni_upcall_gen')
