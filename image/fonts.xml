@@ -13,7 +13,7 @@
 	<alias name="helvetica" to="sans-serif" />
 	<alias name="tahoma" to="sans-serif" />
 	<alias name="verdana" to="sans-serif" />
-	<family lang="und-Arab"><font weight="400" style="normal">NotoNaskhArabic-Regular.ttf</font></family>
+	<family lang="und-Arab"><font weight="400" style="normal">NotoNaskhArabicUI-Regular.ttf</font></family>
 	<family lang="und-Ethi"><font weight="400" style="normal">NotoSansEthiopic-Regular.ttf</font></family>
 	<family lang="und-Hebr"><font weight="400" style="normal">NotoSansHebrew-Regular.ttf</font></family>
 	<family lang="und-Thai"><font weight="400" style="normal">NotoSansThai-Regular.ttf</font></family>

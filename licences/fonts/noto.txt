@@ -1,5 +1,5 @@
 NotoColorEmoji.ttf: Copyright 2022 Google Inc.
-NotoNaskhArabic-Regular.ttf: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
+NotoNaskhArabicUI-Regular.ttf: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
 NotoSansBengali-Regular.ttf: Copyright 2025 The Noto Project Authors (https://github.com/notofonts/bengali)
 NotoSansDevanagari-Regular.ttf: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/devanagari)
 NotoSansEthiopic-Regular.ttf: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/ethiopic)
