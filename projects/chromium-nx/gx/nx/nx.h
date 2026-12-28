@@ -40,8 +40,7 @@ extern Mutex nx_print_lock;
 extern volatile int nx_print_stage;
 void nx_log_server_start(void);
 void nx_log_tick(void);
-void nx_log_writer(void *arg);
-ssize_t nx_stderr_to_log(struct _reent *r, void *fd, const char *ptr, size_t len);
+void nx_log_open(void);
 void nx_sync_log(void);
 int nx_trial_failed(const char *name);
 void nx_kernel_print(const char *str, int len);
@@ -92,6 +91,7 @@ void nx_in_kernel(int in);
 void nx_free_cores(Handle thread);
 void nx_know_thread(Handle handle, const char *what);
 void nx_kernel_thread(Handle thread, const char *what);
+Result nx_thread_helper(const char *what, void (*run)(void *), size_t stack, int priority);
 
 /* ---------- speed.c ---------- */
 
@@ -156,9 +156,7 @@ void nx_report_address(const char *label, uint64_t addr);
 extern volatile int nx_crashed;
 extern volatile int nx_ran_out;
 extern volatile int nx_finished;
-extern s32 nx_main_core;
-extern s32 nx_main_priority;
-extern u64 nx_main_cores;
+void nx_main_thread_was(void);   /* called first: how the loader had it */
 extern int nx_quit_wanted;
 void NX_NORETURN nx_leave(void);
 void nx_hand_back(void);

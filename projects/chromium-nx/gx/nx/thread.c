@@ -354,3 +354,18 @@ void nx_kernel_thread(Handle thread, const char *what)
 	nx_free_cores(thread);
 	nx_know_thread(thread, what);
 }
+
+/* A thread of ours that lasts as long as the program. */
+Result nx_thread_helper(const char *what, void (*run)(void *), size_t stack, int priority)
+{
+	Thread *thread = calloc(1, sizeof(*thread));   /* it needs this for as long */
+	Result rc = thread ? threadCreate(thread, run, NULL, NULL, stack, priority, -2)
+			   : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
+
+	if (R_FAILED(rc)) {
+		free(thread);
+		return rc;
+	}
+	nx_kernel_thread(thread->handle, what);
+	return threadStart(thread);
+}

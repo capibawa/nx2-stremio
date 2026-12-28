@@ -9,11 +9,10 @@
  *   log.txt               everything gx and the guest print
  *   programs.txt          other command lines, one a line, for the debug menu,
  *                         under the name in brackets if one starts with it.
- *                         What can come before the program: see main()
+ *                         What can come before the program: see read_options()
  */
 #include <stdlib.h>
 #include <string.h>
-#include <sys/iosupport.h>
 #include <sys/stat.h>
 #include <time.h>
 #include "nx.h"
@@ -66,24 +65,19 @@ uint64_t host_hwcap(int which)
 
 void *host_symbol(const char *name)
 {
-	if (!strcmp(name, "gx_start_say"))
-		return gx_start_say;
-	if (!strcmp(name, "gx_start_ask"))
-		return gx_start_ask;
-	if (!strcmp(name, "gx_card_app"))
-		return gx_card_app;
-	if (!strcmp(name, "gx_audio_stream_open"))
-		return gx_audio_stream_open;
-	if (!strcmp(name, "gx_audio_stream_write"))
-		return gx_audio_stream_write;
-	if (!strcmp(name, "gx_audio_stream_queued"))
-		return gx_audio_stream_queued;
-	if (!strcmp(name, "gx_audio_stream_drop"))
-		return gx_audio_stream_drop;
-	if (!strcmp(name, "gx_audio_stream_pause"))
-		return gx_audio_stream_pause;
-	if (!strcmp(name, "gx_audio_stream_close"))
-		return gx_audio_stream_close;
+#define F(name) { #name, name }
+	static const struct {
+		const char *name;
+		void *function;
+	} ours[] = {
+		F(gx_start_say), F(gx_start_ask), F(gx_card_app), F(gx_audio_stream_open), F(gx_audio_stream_write),
+		F(gx_audio_stream_queued), F(gx_audio_stream_drop), F(gx_audio_stream_pause), F(gx_audio_stream_close),
+	};
+#undef F
+
+	for (size_t i = 0; i < sizeof(ours) / sizeof(ours[0]); i++)
+		if (!strcmp(name, ours[i].name))
+			return ours[i].function;
 	if (!strncmp(name, "gx_video_", 9))
 		return video_symbol(name);
 	if (!strncmp(name, "gx_picture_", 11))
@@ -115,6 +109,33 @@ static void read_commands(void)
 	if (!command_count) {
 		strcpy(commands[0], DEFAULT_COMMAND);
 		command_count = 1;
+	}
+}
+
+/* A line of programs.txt: a name in brackets, if any, then options and then the
+ * program:
+ *   @img / =img   the root image / the data image, next to the NRO
+ *   -p            diagnostics in the log; -t traces every syscall
+ *   ><file>       a guest file to copy out at the end */
+static void read_options(char *command)
+{
+	if (command[0] == '[' && strchr(command, ']'))
+		command = strchr(command, ']') + 1;
+	for (char *word = strtok(command, " "); word && guest_argc < MAX_ARGS; word = strtok(NULL, " ")) {
+		if (guest_argc || !strchr("-@=>", word[0]))
+			guest_argv[guest_argc++] = word;
+		else if (!strcmp(word, "-t"))
+			gx_trace = 1;
+		else if (!strcmp(word, "-p"))
+			nx_profiling = 1;
+		else if (word[0] == '@')
+			nx_root_name = word + 1;
+		else if (word[0] == '=')
+			nx_profile_name = word + 1;
+		else if (word[0] == '>')
+			nx_export_path = word + 1;
+		else
+			host_log("gx: there is no option %s any more\n", word);
 	}
 }
 
@@ -304,7 +325,6 @@ static void run(void *arg)
  * waits with it. */
 int main(int argc, char **argv)
 {
-	static Thread display_thread, watchdog_thread, probe_thread;
 	u64 begun = host_now_ns(), opened;
 	PadState pad;
 	int choice = 0;
@@ -314,8 +334,7 @@ int main(int argc, char **argv)
 	nx_cores_init();
 	/* Before any thread: their stacks go anywhere in the stack region. */
 	nx_images_reserve();
-	svcGetThreadPriority(&nx_main_priority, CUR_THREAD_HANDLE);
-	svcGetThreadCoreMask(&nx_main_core, &nx_main_cores, CUR_THREAD_HANDLE);
+	nx_main_thread_was();
 	/* Any number of players, so that Joy-Con taken off, put back or paired
 	 * while we run are let in (with one, only the HOME menu takes them);
 	 * all of them read as one pad. */
@@ -335,64 +354,14 @@ int main(int argc, char **argv)
 	/* Before all that takes time: the screen is black until then. */
 	r = nx_start_screen_open();
 	opened = host_now_ns();
-	if (R_SUCCEEDED(threadCreate(&display_thread, nx_display, NULL, NULL, 0x8000, 0x2C, -2))) {
-		nx_free_cores(display_thread.handle);
-		nx_know_thread(display_thread.handle, "display");
-		threadStart(&display_thread);
-	}
+	nx_thread_helper("display", nx_display, 0x8000, 0x2C);
 	if (!nx_enough_addresses(&pad))
 		nx_close_program();
-	nx_log_file = fopen(GX_DIR "/log.txt", "w");
-	if (nx_log_file) {
-		static Thread writer;
-
-		setvbuf(nx_log_file, NULL, _IOFBF, 64 << 10);
-		if (R_SUCCEEDED(threadCreate(&writer, nx_log_writer, NULL, NULL, 0x8000, 0x2C, -2))) {
-			nx_free_cores(writer.handle);
-			nx_know_thread(writer.handle, "log");
-			threadStart(&writer);
-		} else {
-			host_log("gx: no thread for the log: it is written once it is full or synced\n");
-		}
-	}
+	nx_log_open();
 	nx_booster_start();   /* its thread logs: once there is a log */
 	host_log("gx: the screen was open %lu ms after the program began (%#x)\n", (opened - begun) / 1000000, r);
 	host_log("gx: %d cores (mask %#lx)\n", nx_core_count, (unsigned long)nx_cores);
-	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
-	 * with its EGL messages in full, while EGL on the Switch 2 is new. */
-	{
-		static const devoptab_t dotab_log = { .name = "log", .write_r = nx_stderr_to_log };
-
-		devoptab_list[STD_ERR] = &dotab_log;
-		setenv("EGL_LOG_LEVEL", "debug", 1);
-		/* NVK's own errors, with the stage the GPU failed to open at. */
-		setenv("NVK_DEBUG", "errors", 1);
-	}
-
-	if (commands[choice][0] == '[' && strchr(commands[choice], ']'))
-		memmove(commands[choice], strchr(commands[choice], ']') + 1,
-			strlen(strchr(commands[choice], ']')));
-	/* The options, before the program:
-	 *   @img / =img   the root image / the data image, next to the NRO
-	 *   -p            diagnostics in the log; -t traces every syscall
-	 *   ><file>       a guest file to copy out at the end */
-	for (char *word = strtok(commands[choice], " "); word && guest_argc < MAX_ARGS;
-	     word = strtok(NULL, " ")) {
-		if (!guest_argc && !strcmp(word, "-t"))
-			gx_trace = 1;
-		else if (!guest_argc && !strcmp(word, "-p"))
-			nx_profiling = 1;
-		else if (!guest_argc && word[0] == '@')
-			nx_root_name = word + 1;
-		else if (!guest_argc && word[0] == '=')
-			nx_profile_name = word + 1;
-		else if (!guest_argc && word[0] == '>')
-			nx_export_path = word + 1;
-		else if (!guest_argc && word[0] == '-')
-			host_log("gx: there is no option %s any more\n", word);
-		else
-			guest_argv[guest_argc++] = word;
-	}
+	read_options(commands[choice]);
 	if (!guest_argc) {
 		host_log("gx: no program in the command\n");
 		nx_close_program();
@@ -408,26 +377,10 @@ int main(int argc, char **argv)
 	 * seconds (asking the kernel about every block of memory, writing the
 	 * log to the card) took the processor from the guest's threads for as
 	 * long, and a video being played stopped for a moment each time. */
-	if (R_SUCCEEDED(threadCreate(&watchdog_thread, nx_watchdog, NULL, NULL, 0x10000, GUEST_PRIO, -2))) {
-		nx_free_cores(watchdog_thread.handle);
-		nx_know_thread(watchdog_thread.handle, "watchdog");
-		threadStart(&watchdog_thread);
-	}
-	if (R_SUCCEEDED(threadCreate(&probe_thread, kernel_probe, NULL, NULL, 0x10000, GUEST_PRIO, -2))) {
-		nx_free_cores(probe_thread.handle);
-		nx_know_thread(probe_thread.handle, "probe");
-		threadStart(&probe_thread);
-	}
-	if (nx_profiling) {
-		static Thread profiler_thread;
-
-		/* Above the guest, to catch it where it is. */
-		if (R_SUCCEEDED(threadCreate(&profiler_thread, nx_profiler, NULL, NULL, 0x10000, 0x2C, -2))) {
-			nx_free_cores(profiler_thread.handle);
-			nx_know_thread(profiler_thread.handle, "profiler");
-			threadStart(&profiler_thread);
-		}
-	}
+	nx_thread_helper("watchdog", nx_watchdog, 0x10000, GUEST_PRIO);
+	nx_thread_helper("probe", kernel_probe, 0x10000, GUEST_PRIO);
+	if (nx_profiling)   /* above the guest, to catch it where it is */
+		nx_thread_helper("profiler", nx_profiler, 0x10000, 0x2C);
 	if (nx_thread_start(run, NULL, MAIN_STACK)) {
 		host_log("gx: cannot start\n");
 		nx_crashed = 1;

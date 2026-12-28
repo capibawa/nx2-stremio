@@ -255,7 +255,6 @@ static void audio_feed(void *arg)
 /* A stream, by its number (gx_audio_stream_open()'s), or -1. */
 long gx_audio_stream_open(long rate, long channels)
 {
-	static Thread thread;
 	Result rc = 0;
 	long id = -1;
 
@@ -269,12 +268,7 @@ long gx_audio_stream_open(long rate, long channels)
 		if (R_SUCCEEDED(rc))
 			rc = audoutStartAudioOut();
 		if (R_SUCCEEDED(rc))
-			rc = threadCreate(&thread, audio_feed, NULL, NULL, 0x8000, 0x2B, -2);
-		if (R_SUCCEEDED(rc)) {
-			svcSetThreadCoreMask(thread.handle, -3, nx_cores);
-			nx_know_thread(thread.handle, "audio");
-			rc = threadStart(&thread);
-		}
+			rc = nx_thread_helper("audio", audio_feed, 0x8000, 0x2B);
 		audio_started = R_SUCCEEDED(rc);
 	}
 	for (int s = 0; s < AUDIO_STREAMS && audio_started && id < 0; s++)

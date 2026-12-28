@@ -340,8 +340,14 @@ void _threadReleaseExited(void);
 void NX_NORETURN __nx_exit(Result rc, LoaderReturnFn retaddr);
 
 static volatile int handed_back;
-s32 nx_main_priority, nx_main_core;   /* the main thread's, as the loader had them */
-u64 nx_main_cores;
+static s32 main_priority, main_core;   /* the main thread's, as the loader had them */
+static u64 main_cores;
+
+void nx_main_thread_was(void)
+{
+	svcGetThreadPriority(&main_priority, CUR_THREAD_HANDLE);
+	svcGetThreadCoreMask(&main_core, &main_cores, CUR_THREAD_HANDLE);
+}
 
 /* A lock that a thread ended with, or a service that does not answer: the
  * process ends then, as it always did. The log is told where, unless its own
@@ -482,7 +488,7 @@ void nx_hand_back(void)
 		nx_sync_log();
 		return;
 	}
-	svcSetThreadPriority(CUR_THREAD_HANDLE, nx_main_priority);
-	svcSetThreadCoreMask(CUR_THREAD_HANDLE, nx_main_core, nx_main_cores);
+	svcSetThreadPriority(CUR_THREAD_HANDLE, main_priority);
+	svcSetThreadCoreMask(CUR_THREAD_HANDLE, main_core, main_cores);
 	__nx_exit(0, envGetExitFuncPtr());
 }

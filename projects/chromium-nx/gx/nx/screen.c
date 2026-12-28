@@ -802,7 +802,6 @@ Result __wrap_vi2PresentLayer(Vi2Layer *layer, u8 slot, u32 image, const Vi2Pres
 {
 	static enum { NOT_YET, ASKED, WATCHING, FAILED } state;
 	static Vi2Dependency before;
-	static Thread thread;
 	int film = picture_time() && host_now_ns() - picture_time() < 1000000000ULL;
 	u32 hz = __atomic_load_n(&screen_hz, __ATOMIC_RELAXED);
 	Vi2PresentOptions soon = *options;
@@ -838,13 +837,8 @@ Result __wrap_vi2PresentLayer(Vi2Layer *layer, u8 slot, u32 image, const Vi2Pres
 	}
 	if (state != FAILED && film) {
 		if (state == ASKED) {
-			Result made = threadCreate(&thread, watch_screen, NULL, NULL, 0x8000, 0x2B, -2);
+			Result made = nx_thread_helper("screen", watch_screen, 0x8000, 0x2B);
 
-			if (R_SUCCEEDED(made)) {
-				svcSetThreadCoreMask(thread.handle, -3, nx_cores);
-				nx_know_thread(thread.handle, "screen");
-				made = threadStart(&thread);
-			}
 			if (R_FAILED(made))
 				host_log("gx: screen: no thread to watch it (%#x)\n", made);
 			state = R_SUCCEEDED(made) ? WATCHING : FAILED;

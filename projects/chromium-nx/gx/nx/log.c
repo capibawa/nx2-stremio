@@ -10,6 +10,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/iosupport.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -109,7 +110,7 @@ void nx_log_tick(void)
 }
 
 /*
- * What the card has yet to be given. Only nx_log_writer() waits for the card: a
+ * What the card has yet to be given. Only log_writer() waits for the card: a
  * line in every twentieth of a second did it before, 25 ms of whichever thread
  * said it (over a second of a start that loads 190 libraries).
  */
@@ -154,7 +155,7 @@ static size_t write_log(int commit)
 /* Often: a program that is ended by a fault loses what was not written yet, and
  * its last lines are what tells where. The network has every line at once
  * (log_ring). */
-void nx_log_writer(void *arg)
+static void log_writer(void *arg)
 {
 	u64 started = armGetSystemTick(), committed = started;
 	int uncommitted = 0;
@@ -212,10 +213,28 @@ void host_console_write(int fd, const void *buf, size_t len)
 	mutexUnlock(&nx_print_lock);
 }
 
-ssize_t nx_stderr_to_log(struct _reent *r, void *fd, const char *ptr, size_t len)
+static ssize_t stderr_to_log(struct _reent *r, void *fd, const char *ptr, size_t len)
 {
 	host_console_write(2, ptr, len);
 	return len;
+}
+
+void nx_log_open(void)
+{
+	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
+	 * with its EGL messages in full, while EGL on the Switch 2 is new. */
+	static const devoptab_t dotab_log = { .name = "log", .write_r = stderr_to_log };
+
+	nx_log_file = fopen(GX_DIR "/log.txt", "w");
+	if (nx_log_file) {
+		setvbuf(nx_log_file, NULL, _IOFBF, 64 << 10);
+		if (R_FAILED(nx_thread_helper("log", log_writer, 0x8000, 0x2C)))
+			host_log("gx: no thread for the log: it is written once it is full or synced\n");
+	}
+	devoptab_list[STD_ERR] = &dotab_log;
+	setenv("EGL_LOG_LEVEL", "debug", 1);
+	/* NVK's own errors, with the stage the GPU failed to open at. */
+	setenv("NVK_DEBUG", "errors", 1);
 }
 
 void nx_sync_log(void)
