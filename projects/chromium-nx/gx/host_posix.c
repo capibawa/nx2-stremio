@@ -247,7 +247,6 @@ int host_thread_start(void (*fn)(void *), void *arg)
 void host_thread_exit(void) { pthread_exit(NULL); }
 void host_yield(void) { sched_yield(); }
 
-void host_in_kernel(int in) { (void)in; }
 int host_thread_priority(uint64_t thread, int level) { (void)thread; (void)level; return 0; }
 
 uint64_t host_thread_self(void) { return (uint64_t)pthread_self(); }
@@ -348,11 +347,6 @@ void host_log(const char *fmt, ...)
 	if (n > (int)sizeof(buf) - 1)
 		n = sizeof(buf) - 1;
 	host_console_write(2, buf, n);
-}
-
-void host_busy(int on)
-{
-	(void)on;   /* a PC goes as fast as it can anyway */
 }
 
 void host_random(void *buf, size_t len)
@@ -564,13 +558,6 @@ static void *audio_symbol(const char *name)
 		if (!strcmp(name, ours[i].name))
 			return ours[i].fn;
 	return NULL;
-}
-
-/* The tracing of host calls (tramp.S) is the Switch's (host_nx.c): never on here. */
-volatile int gx_hostcall_tracing;
-void gx_hostcall_trace(void *fn)
-{
-	(void)fn;
 }
 
 /* There is no start screen here: its words go into the log. */

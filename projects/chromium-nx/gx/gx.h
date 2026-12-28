@@ -208,17 +208,11 @@ void host_shared_free(int handle);
 int host_thread_start(void (*fn)(void *), void *arg);
 void host_thread_exit(void) __attribute__((noreturn));
 void host_yield(void);
-/* Makes the calling thread one of the kernel's for as long as it is in a
- * syscall of the kernel (1), or one of the guest's again (0). */
-void host_in_kernel(int in);
 /* 0: as every guest thread; 1: before them; 2: before those too. */
 int host_thread_priority(uint64_t thread, int level);
 /* Folders of the SD card as filesystems of the kernel (hostfs_nx.c): before
  * the kernel starts, then "hostfs" mounts with a path of the card. */
 int hostfs_nx_init(void);
-int hostfs_nx_mkdirs(const char *path);
-int hostfs_nx_exists(const char *path);
-int hostfs_nx_remove_tree(const char *path);
 void hostfs_nx_report(void);   /* every 10 s, from the watchdog */
 void hostfs_nx_flush(void);    /* what was gathered for writing, to the card */
 /* -xp in programs.txt: what the guest asks of priorities is not done. */
@@ -239,17 +233,13 @@ uint64_t host_hwcap(int which);
 #define GX_HWCAP_A78C (GX_HWCAP_A57 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12 | 1 << 15 | 1 << 20)
 uint64_t host_now_ns(void);   /* a clock that only goes forward */
 void host_random(void *buf, size_t len);
-/* A host function the guest may call through gx_hostcall (EGL, GLES), or NULL. */
+/* A host function the guest may call through gx_hostcall, or NULL. */
 void *host_symbol(const char *name);
 void host_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 /* Around something that may end the program: 0 if this build began it before
  * and never got to the end. That stays so until the file is deleted. */
 int host_trial_begin(const char *name);
 void host_trial_end(const char *name);
-/* A page is loading (1) or done (0): a host that can make the processor go
- * faster for a while does, then. */
-void host_busy(int on);
-
 struct host_lock;
 struct host_cond;
 struct host_lock *host_lock_new(void);

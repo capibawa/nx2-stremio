@@ -20,44 +20,6 @@
 #define NX_THREAD_PRIO   0x2C
 #define NX_THREAD_CORE   (-2)
 
-/*
- * Distribuicao de core (v13): todas as threads do kernel em core -2/mesma prio
- * nunca preemptavam umas as outras no escalonador do Horizon — quem roda so cede
- * o core ao BLOQUEAR. O fflush do oplog (I/O real no SD) forcava esse bloqueio;
- * sem ele, uma thread monopolizava o unico core (starvation → boot trava).
- * Espalhar por 3 cores permite paralelismo real. Round-robin atomico.
- */
-static int nx_next_core;
-
-static int nx_pick_core(void)
-{
-	return __atomic_fetch_add(&nx_next_core, 1, __ATOMIC_RELAXED) % 3;
-}
-
-/* ---------- oplog: ring buffer de operacoes despejado no SD a cada 1s ----------
- * ponytail: instrumentacao de debug do boot; remover quando o kernel subir */
-
-#define OPLOG_MAX 4000
-
-static unsigned long long oplog_ctr;
-static Mutex oplog_mutex;
-static FILE *oplog_file;
-
-/* v13: oplog DESLIGADO. Testa a hipotese pura de starvation de core — se bootar
- * so com a distribuicao de cores (sem I/O de debug), e a correcao definitiva. */
-static const int oplog_enabled;
-
-static void oplog(const char *op, void *p)
-{
-	if (!oplog_enabled)
-		return;
-	mutexLock(&oplog_mutex);
-	oplog_ctr++;
-	mutexUnlock(&oplog_mutex);
-	(void)op;
-	(void)p;
-}
-
 /* ---------- print / panic ---------- */
 
 /*
@@ -88,7 +50,6 @@ static void nx_panic(void)
 {
 	const char msg[] = "\n*** LKL KERNEL PANIC (aperte HOME para sair) ***\n";
 
-	oplog("PANIC", NULL);
 	nx_print(msg, sizeof(msg) - 1);
 	/* a thread de display continua fazendo o flush; so dormimos aqui */
 	while (1)
@@ -123,19 +84,16 @@ static struct lkl_sem *nx_sem_alloc(int count)
 	mutexInit(&s->m);
 	condvarInit(&s->cv);
 	s->count = count;
-	oplog("sem_alloc", s);
 	return s;
 }
 
 static void nx_sem_free(struct lkl_sem *s)
 {
-	oplog("sem_free", s);
 	free(s);
 }
 
 static void nx_sem_up(struct lkl_sem *s)
 {
-	oplog("sem_up", s);
 	COUNT(0);
 	mutexLock(&s->m);
 	s->count++;
@@ -145,7 +103,6 @@ static void nx_sem_up(struct lkl_sem *s)
 
 static void nx_sem_down(struct lkl_sem *s)
 {
-	oplog("sem_down>", s);
 	COUNT(1);
 	mutexLock(&s->m);
 	if (s->count == 0)
@@ -154,7 +111,6 @@ static void nx_sem_down(struct lkl_sem *s)
 		condvarWait(&s->cv, &s->m);
 	s->count--;
 	mutexUnlock(&s->m);
-	oplog("sem_down<", s);
 }
 
 /* ---------- mutex ---------- */
@@ -176,30 +132,25 @@ static struct lkl_mutex *nx_mutex_alloc(int recursive)
 		rmutexInit(&mx->rm);
 	else
 		mutexInit(&mx->m);
-	oplog("mutex_alloc", mx);
 	return mx;
 }
 
 static void nx_mutex_free(struct lkl_mutex *mx)
 {
-	oplog("mutex_free", mx);
 	free(mx);
 }
 
 static void nx_mutex_lock(struct lkl_mutex *mx)
 {
-	oplog("mutex_lock>", mx);
 	COUNT(4);
 	if (mx->recursive)
 		rmutexLock(&mx->rm);
 	else
 		mutexLock(&mx->m);
-	oplog("mutex_lock<", mx);
 }
 
 static void nx_mutex_unlock(struct lkl_mutex *mx)
 {
-	oplog("mutex_unlock", mx);
 	if (mx->recursive)
 		rmutexUnlock(&mx->rm);
 	else
@@ -228,18 +179,15 @@ static lkl_thread_t nx_thread_create(void (*f)(void *), void *arg)
 				  NX_THREAD_CORE);
 	}
 	if (R_FAILED(rc)) {
-		oplog("thread_create FAIL rc", (void *)(uintptr_t)rc);
 		free(t);
 		return 0;
 	}
 	rc = threadStart(t);
 	if (R_FAILED(rc)) {
-		oplog("thread_start FAIL rc", (void *)(uintptr_t)rc);
 		threadClose(t);
 		free(t);
 		return 0;
 	}
-	oplog("thread_create", t);
 	return (lkl_thread_t)t;
 }
 
@@ -247,12 +195,10 @@ static void nx_thread_detach(void)
 {
 	/* ponytail: sem detach no Horizon; Thread structs de threads
 	 * não-joinadas vazam (poucos KB, threads do kernel vivem até o fim) */
-	oplog("thread_detach", NULL);
 }
 
 static void nx_thread_exit(void)
 {
-	oplog("thread_exit", NULL);
 	threadExit();
 }
 
@@ -265,12 +211,10 @@ static int nx_thread_join(lkl_thread_t tid)
 	 * on no handle crashed. */
 	if (!t)
 		return -1;
-	oplog("thread_join>", t);
 	if (R_FAILED(threadWaitForExit(t)))
 		return -1;
 	threadClose(t);
 	free(t);
-	oplog("thread_join<", t);
 	return 0;
 }
 
@@ -308,7 +252,6 @@ static struct lkl_tls_key *nx_tls_alloc(void (*destructor)(void *))
 	if (!k)
 		return NULL;
 	k->slot = threadTlsAlloc(destructor);
-	oplog("tls_alloc", (void *)(intptr_t)k->slot);
 	if (k->slot < 0) {
 		free(k);
 		return NULL;
@@ -318,7 +261,6 @@ static struct lkl_tls_key *nx_tls_alloc(void (*destructor)(void *))
 
 static void nx_tls_free(struct lkl_tls_key *k)
 {
-	oplog("tls_free", (void *)(intptr_t)k->slot);
 	threadTlsFree(k->slot);
 	free(k);
 }
@@ -340,7 +282,6 @@ static void *nx_mem_alloc(unsigned long size)
 {
 	void *p = malloc(size);
 
-	oplog("mem_alloc", (void *)size);
 	return p;
 }
 
@@ -353,7 +294,6 @@ static void *nx_page_alloc(unsigned long size)
 {
 	void *p = memalign(0x1000, size);
 
-	oplog("page_alloc", (void *)size);
 	return p;
 }
 
@@ -396,7 +336,6 @@ static void nx_timer_thread(void *arg)
 		if (R_FAILED(condvarWaitTimeout(&t->cv, &t->m, t->delta_ns)) &&
 		    !t->stop && !t->armed) {
 			mutexUnlock(&t->m);
-			oplog("timer_fire", t);
 			t->fn();
 			mutexLock(&t->m);
 		}
@@ -439,7 +378,6 @@ static void *nx_timer_alloc(void (*fn)(void))
 		free(t);
 		return NULL;
 	}
-	oplog("timer_alloc", t);
 	return t;
 }
 
@@ -447,7 +385,6 @@ static int nx_timer_set_oneshot(void *timer, unsigned long delta)
 {
 	struct nx_timer *t = timer;
 
-	oplog("timer_set", (void *)delta);
 	COUNT(3);
 	mutexLock(&t->m);
 	t->delta_ns = delta;
@@ -461,7 +398,6 @@ static void nx_timer_free(void *timer)
 {
 	struct nx_timer *t = timer;
 
-	oplog("timer_free", t);
 	mutexLock(&t->m);
 	t->stop = 1;
 	condvarWakeAll(&t->cv);
@@ -471,17 +407,15 @@ static void nx_timer_free(void *timer)
 	free(t);
 }
 
-/* ---------- jmp_buf (com oplog) ---------- */
+/* ---------- jmp_buf ---------- */
 
 static void nx_jmp_buf_set(struct lkl_jmp_buf *jmpb, void (*f)(void))
 {
-	oplog("jmp_set", jmpb);
 	jmp_buf_set(jmpb, f);
 }
 
 static void nx_jmp_buf_longjmp(struct lkl_jmp_buf *jmpb, int val)
 {
-	oplog("jmp_longjmp", jmpb);
 	jmp_buf_longjmp(jmpb, val);
 }
 

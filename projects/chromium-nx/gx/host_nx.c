@@ -2154,7 +2154,7 @@ int host_thread_priority(uint64_t thread, int level)
 	return R_FAILED(svcSetThreadPriority((Handle)thread, prio[level])) ? -1 : 0;
 }
 
-void host_in_kernel(int in)
+static void host_in_kernel(int in)
 {
 	svcSetThreadPriority(CUR_THREAD_HANDLE, in ? KERNEL_PRIO : GUEST_PRIO);
 }
@@ -2240,26 +2240,16 @@ uint64_t host_hwcap(int which)
 
 /*
  * The console's processor goes faster in its boost mode (the system's "fast
- * load"), which throttles the GPU meanwhile: while the browser starts
- * (STARTUP_BOOST_NS at most), while a page loads (PAGE_BOOST_NS at most a
- * page), while a button is held and for a while after it, and while it has a
- * video of 4K to decode, which is mostly work for the processor, and not
- * otherwise.
+ * load"), which throttles the GPU meanwhile: while the program starts
+ * (STARTUP_BOOST_NS at most), while a button is held and for a while after it,
+ * and while it has a video of 4K to decode, which is mostly work for the
+ * processor, and not otherwise.
  */
 #define STARTUP_BOOST_NS 40000000000ULL
-#define PAGE_BOOST_NS 20000000000ULL
 #define BUTTON_BOOST_NS 10000000000ULL
 #define VIDEO_BOOST_NS 2000000000ULL
 
-static volatile u64 startup_until, page_until, button_until;   /* host_now_ns() */
-
-/* A page loaded ends the start's boost too: the browser has started. */
-void host_busy(int on)
-{
-	page_until = on ? host_now_ns() + PAGE_BOOST_NS : 0;
-	if (!on)
-		startup_until = 0;
-}
+static volatile u64 startup_until, button_until;   /* host_now_ns() */
 
 /* The boost as it should be now: from host_tick(), without a thread of its
  * own (the process's threads run out, see log_tick()). */
@@ -2267,7 +2257,7 @@ static void boost_tick(void)
 {
 	static int boosted, broken;
 	u64 now = host_now_ns();
-	int want = now < startup_until || now < page_until || now < button_until ||
+	int want = now < startup_until || now < button_until ||
 		   now < video_large_at() + VIDEO_BOOST_NS;
 
 	if (broken || want == boosted)
@@ -2745,39 +2735,7 @@ void gx_audio_stream_close(long id)
 	host_log("gx: audio: stream %ld closed\n", id);
 }
 
-/* The one stream of a guest libasound from before there were several. */
-static long audio_legacy = -1;
-
-static long gx_audio_open(long rate, long channels)
-{
-	if (audio_legacy < 0)
-		audio_legacy = gx_audio_stream_open(rate, channels);
-	return audio_legacy < 0 ? -1 : 0;
-}
-
-static long gx_audio_write(const s16 *frames, long count)
-{
-	return gx_audio_stream_write(audio_legacy, frames, count);
-}
-
-static long gx_audio_queued(void)
-{
-	return gx_audio_stream_queued(audio_legacy);
-}
-
-static void gx_audio_drop(void)
-{
-	gx_audio_stream_drop(audio_legacy);
-}
-
-static void gx_audio_close(void)
-{
-	/* The old libasound closes at each snd_pcm_close() and opens again
-	 * with its next stream: the stream stays, emptied. */
-	gx_audio_stream_drop(audio_legacy);
-}
-
-static void *host_symbol_find(const char *name)
+void *host_symbol(const char *name)
 {
 	if (!strcmp(name, "gx_start_say"))
 		return gx_start_say;
@@ -2795,76 +2753,11 @@ static void *host_symbol_find(const char *name)
 		return gx_audio_stream_pause;
 	if (!strcmp(name, "gx_audio_stream_close"))
 		return gx_audio_stream_close;
-	if (!strcmp(name, "gx_audio_open"))
-		return gx_audio_open;
-	if (!strcmp(name, "gx_audio_write"))
-		return gx_audio_write;
-	if (!strcmp(name, "gx_audio_queued"))
-		return gx_audio_queued;
-	if (!strcmp(name, "gx_audio_drop"))
-		return gx_audio_drop;
-	if (!strcmp(name, "gx_audio_close"))
-		return gx_audio_close;
 	if (!strncmp(name, "gx_video_", 9))
 		return video_symbol(name);
 	if (!strncmp(name, "gx_picture_", 11))
 		return picture_symbol(name);
 	return NULL;
-}
-
-/*
- * Calls named in the log as the guest makes them, while gx_hostcall_tracing
- * is set (tramp.S calls gx_hostcall_trace() before each): on the Switch 2 a
- * fault ends the process without a word, and the last line says what it was
- * in. The names are those of what host_symbol() handed out.
- */
-volatile int gx_hostcall_tracing;
-static struct {
-	void *fn;
-	char *name;
-} handed[3072];
-static int handed_count;
-static Mutex handed_lock;
-
-void *host_symbol(const char *name)
-{
-	void *fn = host_symbol_find(name);
-
-	if (fn) {
-		mutexLock(&handed_lock);
-		if (handed_count < (int)(sizeof(handed) / sizeof(handed[0])) &&
-		    (handed[handed_count].name = strdup(name)))
-			handed[handed_count++].fn = fn;
-		mutexUnlock(&handed_lock);
-	}
-	return fn;
-}
-
-void gx_hostcall_trace(void *fn)
-{
-	static void *last;
-	static unsigned repeated, lines;
-	const char *name = "?";
-
-	if (fn == last) {
-		repeated++;
-		return;
-	}
-	for (int i = 0; i < handed_count; i++)
-		if (handed[i].fn == fn) {
-			name = handed[i].name;
-			break;
-		}
-	host_log("gx: call %s (%p) on %p, after %u more of the one before\n", name, fn,
-		 (void *)threadGetSelf(), repeated);
-	sync_log();
-	last = fn;
-	repeated = 0;
-	/* Enough to see where it stops, not a whole session's worth. */
-	if (++lines > 6000) {
-		gx_hostcall_tracing = 0;
-		host_log("gx: no more calls traced\n");
-	}
 }
 
 /* ---------- network ---------- */
@@ -5315,24 +5208,6 @@ static void watchdog(void *arg)
 	}
 }
 
-/* On the Switch 2 a fault ends the process without a word, and the browser
- * was seen to end about 13 s in, whatever it was doing: from 10 s to 30 s,
- * where every guest thread is, twice a second, so that the last of these
- * in the log is from just before. */
-static void beacon(void *arg)
-{
-	u64 start = armGetSystemTick();
-
-	svcSleepThread(10000000000ULL);
-	while (!finished && armTicksToNs(armGetSystemTick() - start) < 30000000000ULL) {
-		host_log("gx: beacon at %lu ms\n",
-			 (unsigned long)(armTicksToNs(armGetSystemTick() - start) / 1000000));
-		gx_report_threads();
-		sync_log();
-		svcSleepThread(500000000ULL);
-	}
-}
-
 /* The only thread that draws: consoleUpdate() is not thread-safe, and the
  * console may stop for good in there (see console_off()). */
 static void display(void *arg)
@@ -5888,18 +5763,6 @@ int main(int argc, char **argv)
 		free_cores(probe_thread.handle);
 		know_thread(probe_thread.handle, "probe");
 		threadStart(&probe_thread);
-	}
-	{
-		static Thread beacon_thread;
-
-		/* Above the guest's threads, to be heard when they are busy. Only
-		 * with GX_BEACON in the environment of gx: it is slow. */
-		if (getenv("GX_BEACON") &&
-		    R_SUCCEEDED(threadCreate(&beacon_thread, beacon, NULL, NULL, 0x10000, 0x2C, -2))) {
-			free_cores(beacon_thread.handle);
-			know_thread(beacon_thread.handle, "beacon");
-			threadStart(&beacon_thread);
-		}
 	}
 	if (profiling) {
 		static Thread profiler_thread;

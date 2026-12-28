@@ -975,11 +975,6 @@ static int hfs_rename2(char *in_from, char *in_to, unsigned int flags)
 	return R_FAILED(rc) ? error_of(rc) : 0;
 }
 
-static int hfs_rename(char *from, char *to)
-{
-	return hfs_rename2(from, to, 0);
-}
-
 static int hfs_statfs(char *root, long *bsize_out, long long *blocks_out, long long *bfree_out,
 		      long long *bavail_out, long long *files_out, long long *ffree_out,
 		      void *fsid_out, int fsid_size, long *namelen_out)
@@ -1133,50 +1128,5 @@ int hostfs_nx_init(void)
 		t_hfs_fsync, t_hfs_create, t_hfs_set_attr, hfs_symlink, t_hfs_unlink, hfs_mkdir,
 		hfs_rmdir, hfs_readlink, t_hfs_rename, t_hfs_rename2, hfs_statfs,
 	};
-	return 0;
-}
-
-/* Whether a folder of the card is there. */
-int hostfs_nx_exists(const char *path)
-{
-	FsDirEntryType type;
-
-	return sd && R_SUCCEEDED(fsFsGetEntryType(sd, path, &type)) && type == FsDirEntryType_Dir;
-}
-
-/* A folder of the card and all in it; links listed under it go too. */
-int hostfs_nx_remove_tree(const char *path)
-{
-	int changed = 0;
-
-	if (!sd)
-		return -1;
-	mutexLock(&lock);
-	for (int i = 0; i < link_count;)
-		if (under(links[i].path, path)) {
-			drop_link(&links[i]);
-			changed = 1;
-		} else {
-			i++;
-		}
-	if (changed)
-		save_links();
-	mutexUnlock(&lock);
-	return R_FAILED(fsFsDeleteDirectoryRecursively(sd, path)) ? -1 : 0;
-}
-
-/* A folder of the card, made if it is not there. */
-int hostfs_nx_mkdirs(const char *path)
-{
-	char part[PATH_LEN];
-
-	for (const char *p = path + 1;; p++) {
-		if (*p == '/' || !*p) {
-			snprintf(part, sizeof(part), "%.*s", (int)(p - path), path);
-			fsFsCreateDirectory(sd, part);
-			if (!*p)
-				break;
-		}
-	}
 	return 0;
 }
