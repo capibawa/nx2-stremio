@@ -11126,7 +11126,7 @@ index 0000000..2be166d
 +
 +#endif
 diff --git a/gx/wl.c b/gx/wl.c
-index cc4daeb..8968c34 100644
+index cc4daeb..f35da33 100644
 --- a/gx/wl.c
 +++ b/gx/wl.c
 @@ -1,3 +1,4 @@
@@ -11685,7 +11685,7 @@ index cc4daeb..8968c34 100644
  			break;
  		now = host_now_ns();
  		while (host_input(&in))
-@@ -1628,6 +1838,14 @@ static void wl_thread(void *arg)
+@@ -1628,9 +1838,19 @@ static void wl_thread(void *arg)
  			break;
  		}
  		edit_step(now);
@@ -11699,8 +11699,14 @@ index cc4daeb..8968c34 100644
 +		}
  		frame_tick(now);
  		if (__atomic_load_n(&close_wanted, __ATOMIC_SEQ_CST) && !closing_since) {
- 			struct object *window = &objects[main_surface < MAX_OBJECTS ? main_surface : 0];
-@@ -1656,6 +1874,8 @@ int wl_start(void)
+-			struct object *window = &objects[main_surface < MAX_OBJECTS ? main_surface : 0];
++			/* The last one behind: a dialog in front of it would only close itself. */
++			uint32_t id = behind_count ? behind[0].surface : main_surface;
++			struct object *window = &objects[id < MAX_OBJECTS ? id : 0];
+ 
+ 			closing_since = now ? now : 1;
+ 			if (window->toplevel)
+@@ -1656,6 +1876,8 @@ int wl_start(void)
  	} address = { 1 /* AF_UNIX */, SOCKET_PATH };
  	long params[6] = { 1, 1 /* SOCK_STREAM */, 0 };
  

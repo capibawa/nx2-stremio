@@ -11,6 +11,7 @@ for walk in "$@"; do W=${walk%:*} EACH=${walk#$W}; EACH=${EACH#:}; R=out/test/$W
 	if [ $(dmesg | grep -c 'Out of memory: Killed') != $killed ]; then result="not valid: the PC ran out of memory"
 	elif [ $status != $ends ]; then result="ended with $status in place of $ends"
 	elif [ $faults != 0 ]; then result="$faults faults"
+	elif grep -a -q 'did not close by itself' $R/log; then result="stayed open when asked to close"
 	elif [ $n = 0 ]; then result="no pictures"
 	else result=; fi
 	[ -z "$result" ] || bad=1
