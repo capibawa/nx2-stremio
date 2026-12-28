@@ -26,7 +26,7 @@ ART := projects/art_standalone
 all: nx2-stremio.nro nx2-stremio.img
 nx2-stremio.nro: $L/console; cp out/gx/gx-nx2/$@ $@
 nx2-stremio.img: $L/image; cp out/$@ $@
-test: $L/test-gx $L/test-image $L/test-libc; bash build/in.sh tests 'bash test/all.sh $(only)'
+test: $L/test-gx $L/test-image $L/test-libc $L/test-java; bash build/in.sh tests 'bash test/all.sh $(only)'
 release: all; bash build/in.sh tools 'bash build/release.sh'
 .PHONY: all test release
 
@@ -56,7 +56,8 @@ $L/compile-layer: $L/compile-core $L/layer-java; $(call in,tools,bash build/comp
 $L/console: $(wildcard $L/commit) $L/ffmpeg-console $L/downloads build/console.sh build/disk.sh $(call files,build/console $(GX)); $(call in,console,bash build/console.sh)
 $L/image: $L/fonts $L/icu $L/libc $L/start $L/layer-c $L/compile-layer $(GX)/version.h build/image.sh $(call files,image build/image); $(call in,tools,bash build/image.sh)
 
-# what the tests get, and the one that needs Alpine's C library
+# what the tests get, and the two that need Alpine's C library or its compiler
+$L/test-java: $L/image $(call files,test/java); $(call in,tools,bash test/java/run.sh)
 $L/test-libc: $L/libc $(call files,test/libc); $(call in,tools,bash test/libc/run.sh)
 $L/test-gx: $L/ffmpeg-pc $L/downloads build/pc.sh $(call files,$(GX)); $(call in,tests,bash build/pc.sh)
 $L/compile-app: $L/compile-layer image/compiler; $(call in,tools,bash build/compile.sh app)
