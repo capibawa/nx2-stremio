@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 .macro CODE_BEGIN name
     .section .text.\name, "ax", %progbits
     .global \name

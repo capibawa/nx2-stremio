@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* report.c - what the log gets to find out what is slow or stuck (-p), and the watchdog. */
 #include <malloc.h>
 #include <stdlib.h>

@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* exit.c - the end: what stops the program, and how it leaves nothing behind. */
 #include <malloc.h>
 #include <stdlib.h>

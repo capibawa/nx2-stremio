@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * log.c - what gx and the guest print: into log.txt, onto the console while it
  * has the screen, and to whoever reads it on the network. And the trials: what

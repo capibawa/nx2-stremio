@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* speed.c - the processor's speed. */
 #include <malloc.h>
 #include <string.h>

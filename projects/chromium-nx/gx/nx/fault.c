@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* fault.c - faults: those that pass, those the guest is told of, and what the log gets of the rest. */
 #include <stdlib.h>
 #include <string.h>

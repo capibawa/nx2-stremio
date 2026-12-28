@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * memory.c - guest memory. Horizon has no mmap: the only way to put memory at an
  * address of our choosing, and the only memory that can be made executable, is

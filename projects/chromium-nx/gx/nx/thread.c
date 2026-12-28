@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* thread.c - threads, locks and the cores they run on. */
 #include <errno.h>
 #include <malloc.h>

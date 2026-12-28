@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * main.c - the program on the console (Horizon, libnx): what it runs, the kernel's
  * start, and the way there. The other files of this folder are the rest of what

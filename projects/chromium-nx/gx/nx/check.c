@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* check.c - before the app starts: updates, and whether what it needs is there. */
 #include <errno.h>
 #include <stdlib.h>

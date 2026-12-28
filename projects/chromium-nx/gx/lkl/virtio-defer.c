@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 
 /*
  * gx: appended to LKL's tools/lkl/lib/virtio.c by build-nx.sh, for the block

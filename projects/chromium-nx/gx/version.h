@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * The version of this program: what it compares with the releases on GitHub
  * (update.c) and with the image's (src/start.c), the NRO's own

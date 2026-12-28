@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* disk.c - the images on the SD card, as disks of the kernel, and the root made of them. */
 #include <errno.h>
 #include <malloc.h>

@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * nx.h - what the console's files share. A name starts with host_ if gx asks it
  * of the console and of the PC alike (gx.h), and with nx_ if it is only here.

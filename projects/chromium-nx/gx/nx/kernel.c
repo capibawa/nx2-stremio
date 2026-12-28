@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * kernel.c - what LKL, the Linux kernel, asks of the console: threads, locks,
  * time and memory, with libnx's. main.c starts the kernel with it.

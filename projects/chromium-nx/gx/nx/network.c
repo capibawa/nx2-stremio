@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* network.c - the console's network, for the kernel's network card (nat.c). */
 #include <arpa/inet.h>
 #include <string.h>

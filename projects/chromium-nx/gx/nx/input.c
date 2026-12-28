@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* input.c - touch, controllers, Joy-Con mice, keyboards and the system's keyboard. */
 #include <math.h>
 #include <stdlib.h>

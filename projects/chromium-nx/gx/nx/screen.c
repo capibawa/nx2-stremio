@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /* screen.c - the window and its video on the screen, with GLES. */
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>

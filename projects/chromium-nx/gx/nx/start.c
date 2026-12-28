@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * start.c - the screen until the guest's window has a picture (host_present()): the
  * start screen, its questions, and the text console of the debug menu. Then text
