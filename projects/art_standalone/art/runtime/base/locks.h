@@ -89,7 +89,6 @@ enum LockLevel : uint8_t {
   kArenaPoolLock,
   kInternTableLock,
   kOatFileSecondaryLookupLock,
-  kHostDlOpenHandlesLock,
   kVerifierDepsLock,
   kOatFileManagerLock,
   kTracingUniqueMethodsLock,
@@ -289,11 +288,8 @@ class Locks {
   // Guards extra string entries for VerifierDeps.
   static ReaderWriterMutex* verifier_deps_lock_ ACQUIRED_AFTER(oat_file_manager_lock_);
 
-  // Guards dlopen_handles_ in DlOpenOatFile.
-  static Mutex* host_dlopen_handles_lock_ ACQUIRED_AFTER(verifier_deps_lock_);
-
   // Guards intern table.
-  static Mutex* intern_table_lock_ ACQUIRED_AFTER(host_dlopen_handles_lock_);
+  static Mutex* intern_table_lock_ ACQUIRED_AFTER(verifier_deps_lock_);
 
   // Guards reference processor.
   static Mutex* reference_processor_lock_ ACQUIRED_AFTER(intern_table_lock_);

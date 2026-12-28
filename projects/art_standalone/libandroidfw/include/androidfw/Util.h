@@ -24,7 +24,6 @@
 #include <memory>
 #include <vector>
 
-#include "androidfw/BigBuffer.h"
 #include "androidfw/ResourceTypes.h"
 #include "androidfw/StringPiece.h"
 #include "utils/ByteOrder.h"
@@ -113,9 +112,6 @@ android::StringPiece16 GetString16(const android::ResStringPool& pool, size_t id
 // the conversion from UTF-16 to UTF-8 does not happen in ResStringPool and is done by this method,
 // which maintains no state or cache. This means we must return an std::string copy.
 std::string GetString(const android::ResStringPool& pool, size_t idx);
-
-// Copies the entire BigBuffer into a single buffer.
-std::unique_ptr<uint8_t[]> Copy(const android::BigBuffer& buffer);
 
 }  // namespace util
 }  // namespace android

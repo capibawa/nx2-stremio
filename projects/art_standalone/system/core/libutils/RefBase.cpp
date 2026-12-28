@@ -46,27 +46,10 @@
 
 // folder where stack traces are saved when DEBUG_REFS is enabled
 // this folder needs to exist and be writable
-#ifdef __ANDROID__
-#define DEBUG_REFS_CALLSTACK_PATH "/data/debug"
-#else
 #define DEBUG_REFS_CALLSTACK_PATH "."
-#endif
 
 // log all reference counting operations
 #define PRINT_REFS 0
-
-#if !defined(ANDROID_UTILS_CALLSTACK_ENABLED)
-#if defined(__linux__)
-// CallStack is only supported on linux type platforms.
-#define ANDROID_UTILS_CALLSTACK_ENABLED 1
-#else
-#define ANDROID_UTILS_CALLSTACK_ENABLED 0
-#endif  // defined(__linux__)
-#endif  // !defined(ANDROID_UTILS_CALLSTACK_ENABLED)
-
-#if ANDROID_UTILS_CALLSTACK_ENABLED
-#include "../include/utils/CallStack.h"
-#endif
 
 // ---------------------------------------------------------------------------
 
@@ -232,9 +215,6 @@ public:
             while (refs) {
                 char inc = refs->ref >= 0 ? '+' : '-';
                 ALOGD("\t%c ID %p (ref %d):", inc, refs->id, refs->ref);
-#if DEBUG_REFS_CALLSTACK_ENABLED && ANDROID_UTILS_CALLSTACK_ENABLED
-                CallStack::logStack(LOG_TAG, refs->stack.get());
-#endif
                 refs = refs->next;
             }
         }
@@ -246,17 +226,11 @@ public:
             while (refs) {
                 char inc = refs->ref >= 0 ? '+' : '-';
                 ALOGD("\t%c ID %p (ref %d):", inc, refs->id, refs->ref);
-#if DEBUG_REFS_CALLSTACK_ENABLED && ANDROID_UTILS_CALLSTACK_ENABLED
-                CallStack::logStack(LOG_TAG, refs->stack.get());
-#endif
                 refs = refs->next;
             }
         }
         if (dumpStack) {
             ALOGE("above errors at:");
-#if ANDROID_UTILS_CALLSTACK_ENABLED
-            CallStack::logStack(LOG_TAG);
-#endif
         }
     }
 
@@ -343,9 +317,6 @@ private:
     {
         ref_entry* next;
         const void* id;
-#if DEBUG_REFS_CALLSTACK_ENABLED && ANDROID_UTILS_CALLSTACK_ENABLED
-        CallStack::CallStackUPtr stack;
-#endif
         int32_t ref;
     };
 
@@ -360,9 +331,6 @@ private:
             // decrement the reference count.
             ref->ref = mRef;
             ref->id = id;
-#if DEBUG_REFS_CALLSTACK_ENABLED && ANDROID_UTILS_CALLSTACK_ENABLED
-            ref->stack = CallStack::getCurrent(2);
-#endif
             ref->next = *refs;
             *refs = ref;
         }
@@ -396,9 +364,6 @@ private:
                 ref = ref->next;
             }
 
-#if ANDROID_UTILS_CALLSTACK_ENABLED
-            CallStack::logStack(LOG_TAG);
-#endif
         }
     }
 
@@ -424,11 +389,7 @@ private:
             snprintf(buf, sizeof(buf), "\t%c ID %p (ref %d):\n",
                      inc, refs->id, refs->ref);
             out->append(buf);
-#if DEBUG_REFS_CALLSTACK_ENABLED && ANDROID_UTILS_CALLSTACK_ENABLED
-            out->append(CallStack::stackToString("\t\t", refs->stack.get()));
-#else
             out->append("\t\t(call stacks disabled)");
-#endif
             refs = refs->next;
         }
     }
@@ -796,9 +757,6 @@ RefBase::~RefBase()
                   "object. Note - if weak count is 0, this leaks mRefs (weakref_impl).",
                   mRefs->mWeak.load(), this);
 
-#if ANDROID_UTILS_CALLSTACK_ENABLED
-            CallStack::logStack(LOG_TAG);
-#endif
         } else if (strongs != 0) {
             LOG_ALWAYS_FATAL("RefBase: object %p with strong count %d deleted. Double owned?", this,
                              strongs);

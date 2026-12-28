@@ -21,9 +21,7 @@
 #include <sys/types.h>
 #include <time.h>
 
-#if !defined(_WIN32)
 # include <pthread.h>
-#endif
 
 #include <utils/Errors.h>
 #include <utils/Timers.h>
@@ -147,17 +145,10 @@ class CAPABILITY("mutex") Mutex {
     Mutex(const Mutex&);
     Mutex& operator=(const Mutex&);
 
-#if !defined(_WIN32)
     pthread_mutex_t mMutex;
-#else
-    void _init();
-    void* mState;
-#endif
 };
 
 // ---------------------------------------------------------------------------
-
-#if !defined(_WIN32)
 
 inline Mutex::Mutex() {
     pthread_mutex_init(&mMutex, nullptr);
@@ -198,8 +189,6 @@ inline status_t Mutex::timedLock(nsecs_t timeoutNs) {
     return -pthread_mutex_timedlock(&mMutex, &ts);
 }
 #endif
-
-#endif // !defined(_WIN32)
 
 // ---------------------------------------------------------------------------
 

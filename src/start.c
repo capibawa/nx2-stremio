@@ -546,9 +546,8 @@ int main(int argc, char **argv)
 		gx_start_ask(problem->text, problem->again);
 		return 0;
 	}
-	/* Not for this program, but for those after it: before libc_bio, some of whose functions it replaces (src/libc/shim.c), and before
-	 * the runtime (src/artcore.cc). */
-	setenv("LD_PRELOAD", "/usr/lib/libcshim.so.0:/usr/lib/art/libartcore.so", 0);
+	/* Not for this program, but for those after it: before libc_bio, some of whose functions it replaces (src/libc/shim.c) */
+	setenv("LD_PRELOAD", "/usr/lib/libcshim.so.0", 0);
 	failed = result ? compiled(result) : 0;
 	for (;;) {
 		if (!failed && (!same(APP, HOME_DIR "/app") || access(HOME_DIR "/" FONT, F_OK)))   /* the first builds of 1.0.0 did not take it out */

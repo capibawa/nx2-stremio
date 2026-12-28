@@ -23,11 +23,7 @@ namespace android {
 namespace base {
 
 extern "C" int posix_strerror_r(int errnum, char* buf, size_t buflen) {
-#ifdef _WIN32
-  return strerror_s(buf, buflen, errnum);
-#else
   return strerror_r(errnum, buf, buflen);
-#endif
 }
 
 }  // namespace base

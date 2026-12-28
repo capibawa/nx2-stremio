@@ -23,21 +23,14 @@
 
 #include "base/macros.h"
 
-class BacktraceMap;
-
 namespace art {
 
-class ArtMethod;
+// Where the functions of the calling thread's native stack return to, by their frame pointers, the last call first: from
+// here, or from where a signal has interrupted the thread. Returns how many.
+size_t CollectNativeStack(uintptr_t* pcs, size_t max, const void* ucontext = nullptr);
 
-// Dumps the native stack for thread 'tid' to 'os'.
-void DumpNativeStack(std::ostream& os,
-                     pid_t tid,
-                     BacktraceMap* map = nullptr,
-                     const char* prefix = "",
-                     ArtMethod* current_method = nullptr,
-                     void* ucontext = nullptr,
-                     bool skip_frames = true)
-    NO_THREAD_SAFETY_ANALYSIS;
+// Dumps the native stack of thread 'tid' to 'os', if that is the calling thread.
+void DumpNativeStack(std::ostream& os, pid_t tid, const char* prefix = "", void* ucontext = nullptr);
 
 // Dumps the kernel stack for thread 'tid' to 'os'. Note that this is only available on linux-x86.
 void DumpKernelStack(std::ostream& os,

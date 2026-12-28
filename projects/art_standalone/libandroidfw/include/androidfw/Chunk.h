@@ -21,12 +21,6 @@
 #include "android-base/macros.h"
 #include "utils/ByteOrder.h"
 
-#ifdef _WIN32
-#ifdef ERROR
-#undef ERROR
-#endif
-#endif
-
 #include "androidfw/ResourceTypes.h"
 
 namespace android {

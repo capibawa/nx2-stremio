@@ -63,11 +63,6 @@
 
 namespace android {
 
-#ifdef __APPLE__
-template <typename T>
-void UNUSED(const T&) {}
-#endif
-
 static bool elf_not_native(const char *lib_path) {
   FILE *elf_file = fopen(lib_path, "rb");
   if (!elf_file) {
@@ -348,7 +343,6 @@ bool NeedsNativeBridge(const char* instruction_set) {
   return strncmp(instruction_set, ABI_STRING, strlen(ABI_STRING) + 1) != 0;
 }
 
-#ifndef __APPLE__
 static bool MountCpuinfo(const char* cpuinfo_path) {
   // If the file does not exist, the mount command will fail,
   // so we save the extra file existence check.
@@ -362,7 +356,6 @@ static bool MountCpuinfo(const char* cpuinfo_path) {
   }
   return true;
 }
-#endif
 
 static void MountCpuinfoForInstructionSet(const char* instruction_set) {
   if (instruction_set == nullptr) {
@@ -379,10 +372,7 @@ static void MountCpuinfoForInstructionSet(const char* instruction_set) {
     return;
   }
 
-#if defined(__APPLE__)
-  ALOGW("Mac OS does not support bind-mounting. Host simulation of native bridge impossible.");
-
-#elif !defined(__ANDROID__)
+#if   !defined(__ANDROID__)
   // To be able to test on the host, we hardwire a relative path.
   MountCpuinfo("./cpuinfo");
 

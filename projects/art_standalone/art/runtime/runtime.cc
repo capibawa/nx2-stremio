@@ -24,6 +24,7 @@
 #endif
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <sys/syscall.h>
 
@@ -37,9 +38,6 @@
 #include <thread>
 #include <vector>
 
-// for dladdr
-#define _GNU_SOURCE
-#include <dlfcn.h>
 
 #include "android-base/strings.h"
 
@@ -504,8 +502,6 @@ Runtime::~Runtime() {
   // instance. We rely on a small initialization order issue in Runtime::Start() that requires
   // elements of WellKnownClasses to be null, see b/65500943.
   WellKnownClasses::Clear();
-
-  JniShutdownNativeCallerCheck();
 }
 
 struct AbortState {
@@ -519,7 +515,7 @@ struct AbortState {
     os << "Runtime aborting...\n";
     if (Runtime::Current() == nullptr) {
       os << "(Runtime does not yet exist!)\n";
-      DumpNativeStack(os, GetTid(), nullptr, "  native: ", nullptr);
+      DumpNativeStack(os, GetTid(), "  native: ");
       return;
     }
     Thread* self = Thread::Current();
@@ -532,7 +528,7 @@ struct AbortState {
     if (self == nullptr) {
       os << "(Aborting thread was not attached to runtime!)\n";
       DumpKernelStack(os, GetTid(), "  kernel: ", false);
-      DumpNativeStack(os, GetTid(), nullptr, "  native: ", nullptr);
+      DumpNativeStack(os, GetTid(), "  native: ");
     } else {
       os << "Aborting thread:\n";
       if (Locks::mutator_lock_->IsExclusiveHeld(self) || Locks::mutator_lock_->IsSharedHeld(self)) {
@@ -1060,6 +1056,64 @@ void Runtime::StartDaemonThreads() {
   VLOG(startup) << "Runtime::StartDaemonThreads exiting";
 }
 
+// The compiled core library: all its jars in one file, as compile/core.sh makes it. Null while that is being made.
+static const OatFile* CoreOatFile() {
+  static const OatFile* core = []() -> const OatFile* {
+    const std::string name =
+        std::string(kCoreLibraryFolder) + "oat/" + GetInstructionSetString(kRuntimeISA) + "/core.odex";
+    if (!OS::FileExists(name.c_str())) return nullptr;
+    std::string error;
+    const OatFile* file = OatFile::Open(/* zip_fd= */ -1, name, name, /* executable= */ true, /* low_4gb= */ false,
+                                        /* abs_dex_location= */ nullptr, /* reservation= */ nullptr, &error);
+    CHECK(file != nullptr) << name << ": " << error;
+    return file;
+  }();
+  return core;
+}
+
+// Its dex files without the instructions that the compiler replaced in them: those need a runtime that has started.
+static const VdexFile& CoreVdexFile() {
+  static const VdexFile* core = [] {
+    const std::string name = GetVdexFilename(CoreOatFile()->GetLocation());
+    std::string error;
+    // Opened here: by its name it would be opened for writing, too, and it is on a disk that is only read.
+    const int fd = open(name.c_str(), O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    CHECK(fd >= 0 && fstat(fd, &st) == 0) << name << ": " << strerror(errno);
+    std::unique_ptr<VdexFile> file = VdexFile::Open(fd, st.st_size, name, /* writable= */ true, /* low_4gb= */ false,
+                                                    /* unquicken= */ true, &error);
+    close(fd);
+    CHECK(file != nullptr) << name << ": " << error;
+    return file.release();
+  }();
+  return *core;
+}
+
+// Without a boot image the runtime opens the jars of the core library itself and interprets them, even if they were compiled. This takes
+// their dex files from the compiled file instead, which know their code: on the console the jars hold none (image.sh). dex2oat, which
+// compiles the app there, gets the dex files as they were in the jars. Returns whether that file has the jar.
+static bool OpenCompiledBootDexFiles(const std::string& location, std::vector<std::unique_ptr<const DexFile>>* dex_files) {
+  const OatFile* core = CoreOatFile();
+  if (core == nullptr) return false;
+  const bool compiler = Runtime::Current()->IsAotCompiler();
+  const uint8_t* plain = nullptr;
+  bool found = false;
+  for (const OatDexFile* dex : core->GetOatDexFiles()) {
+    if (compiler) plain = CoreVdexFile().GetNextDexFileData(plain);
+    if (DexFileLoader::GetBaseLocation(dex->GetDexFileLocation()) != location) continue;
+    std::string error;
+    std::unique_ptr<const DexFile> opened =
+        compiler ? ArtDexFileLoader().Open(plain, reinterpret_cast<const DexFile::Header*>(plain)->file_size_,
+                                           dex->GetDexFileLocation(), dex->GetDexFileLocationChecksum(),
+                                           /* oat_dex_file= */ nullptr, /* verify= */ false, /* verify_checksum= */ false, &error)
+                 : dex->OpenDexFile(&error);
+    CHECK(opened != nullptr) << location << ": " << error;
+    dex_files->push_back(std::move(opened));
+    found = true;
+  }
+  return found;
+}
+
 static size_t OpenBootDexFiles(ArrayRef<const std::string> dex_filenames,
                                ArrayRef<const std::string> dex_locations,
                                std::vector<std::unique_ptr<const DexFile>>* dex_files) {
@@ -1071,6 +1125,7 @@ static size_t OpenBootDexFiles(ArrayRef<const std::string> dex_filenames,
     const char* dex_location = dex_locations[i].c_str();
     static constexpr bool kVerifyChecksum = true;
     std::string error_msg;
+    if (OpenCompiledBootDexFiles(dex_location, dex_files)) continue;
     if (!OS::FileExists(dex_filename)) {
       LOG(WARNING) << "Skipping non-existent dex file '" << dex_filename << "'";
       continue;
@@ -1835,68 +1890,16 @@ void Runtime::InitNativeMethods() {
   // Then set up libjavacore / libopenjdk, which are just a regular JNI libraries with
   // a regular JNI_OnLoad. Most JNI libraries can just use System.loadLibrary, but
   // libcore can't because it's the library that implements System.loadLibrary!
-  {
+  for (const char* name : {"libjavacore.so", kIsDebugBuild ? "libopenjdkd.so" : "libopenjdk.so"}) {
     std::string error_msg;
-    std::string error_msg2;
-    if (!java_vm_->LoadNativeLibrary(
-          env, "libjavacore.so", nullptr, WellKnownClasses::java_lang_Object, &error_msg)) {
-      // if the above didn't work, try loading from the install path
-      Dl_info libart_so_dl_info;
-      // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-      dladdr(art_sigsegv_fault, &libart_so_dl_info);
-      // make sure we didn't get NULL
-      if(libart_so_dl_info.dli_fname) {
-        // it's simpler if we can modify the string, so strdup it
-        char *libart_so_full_path = strdup(libart_so_dl_info.dli_fname);
-        *strrchr(libart_so_full_path, '/') = '\0'; // now we should have something like /usr/lib64/art
-        std::string bootclasspath_prefix = (std::string)libart_so_full_path + "/../java/dex/art/";
-        free(libart_so_full_path);
-        if (!java_vm_->LoadNativeLibrary(env, bootclasspath_prefix+"natives/libjavacore.so", nullptr, WellKnownClasses::java_lang_Object, &error_msg2)) {
-          LOG(FATAL) << "LoadNativeLibrary failed for \"libjavacore.so\": " << error_msg << "\n"
-                        "also failed to load from install path: " << error_msg2;
-        }
-      } else {
-        LOG(FATAL) << "LoadNativeLibrary failed for \"libjavacore.so\": " << error_msg << "\n"
-                      "also failed to load from install path - failed to determine the full path to libart.so";
-      }
-    }
-  }
-  {
-    constexpr const char* kOpenJdkLibrary = kIsDebugBuild
-                                                ? "libopenjdkd.so"
-                                                : "libopenjdk.so";
-    std::string error_msg;
-    std::string error_msg2;
-    if (!java_vm_->LoadNativeLibrary(
-          env, kOpenJdkLibrary, nullptr, WellKnownClasses::java_lang_Object, &error_msg)) {
-      // if the above didn't work, try loading from the install path
-      Dl_info libart_so_dl_info;
-      // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-      dladdr(art_sigsegv_fault, &libart_so_dl_info);
-      // make sure we didn't get NULL
-      if(libart_so_dl_info.dli_fname) {
-        // it's simpler if we can modify the string, so strdup it
-        char *libart_so_full_path = strdup(libart_so_dl_info.dli_fname);
-        *strrchr(libart_so_full_path, '/') = '\0'; // now we should have something like /usr/lib64/art
-        std::string bootclasspath_prefix = (std::string)libart_so_full_path + "/../java/dex/art/";
-        free(libart_so_full_path);
-        if (!java_vm_->LoadNativeLibrary(env, bootclasspath_prefix+"natives/" + kOpenJdkLibrary, nullptr, WellKnownClasses::java_lang_Object, &error_msg2)) {
-          LOG(FATAL) << "LoadNativeLibrary failed for \"" << kOpenJdkLibrary << "\": " << error_msg << "\n"
-                        "also failed to load from install path: " << error_msg2;
-        }
-      } else {
-        LOG(FATAL) << "LoadNativeLibrary failed for \"" << kOpenJdkLibrary << "\": " << error_msg << "\n"
-                      "also failed to load from install path - failed to determine the full path to libart.so";
-      }
+    if (!java_vm_->LoadNativeLibrary(env, std::string(kCoreLibraryFolder) + "natives/" + name, nullptr,
+                                     WellKnownClasses::java_lang_Object, &error_msg)) {
+      LOG(FATAL) << "LoadNativeLibrary failed for \"" << name << "\": " << error_msg;
     }
   }
 
   // Initialize well known classes that may invoke runtime native methods.
   WellKnownClasses::LateInit(env);
-
-  // Having loaded native libraries for Managed Core library, enable field and
-  // method resolution checks via JNI from native code.
-  JniInitializeNativeCallerCheck();
 
   VLOG(startup) << "Runtime::InitNativeMethods exiting";
 }

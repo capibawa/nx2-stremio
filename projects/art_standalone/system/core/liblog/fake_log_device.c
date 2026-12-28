@@ -27,19 +27,13 @@
 #include <errno.h>
 #include <fcntl.h>
 
-#ifdef HAVE_PTHREADS
 #include <pthread.h>
-#endif
 
 #define kMaxTagLen  64      /* ATL changed: was 16 <del>from the long-dead utils/Log.cpp</del> */
 
 #define kTagSetSize 16      /* arbitrary */
 
-#if 0
-#define TRACE(...) printf("fake_log_device: " __VA_ARGS__)
-#else
 #define TRACE(...) ((void)0)
-#endif
 
 /* from the long-dead utils/Log.cpp */
 typedef enum {
@@ -82,7 +76,6 @@ typedef struct LogState {
 } LogState;
 
 
-#ifdef HAVE_PTHREADS
 /*
  * Locking.  Since we're emulating a device, we need to be prepared
  * to have multiple callers at the same time.  This lock is used
@@ -100,10 +93,6 @@ static void unlock()
 {
     pthread_mutex_unlock(&fakeLogDeviceLock);
 }
-#else   // !HAVE_PTHREADS
-#define lock() ((void)0)
-#define unlock() ((void)0)
-#endif  // !HAVE_PTHREADS
 
 
 /*
@@ -314,29 +303,6 @@ static const char* getPriorityString(int priority)
     return priorityStrings[idx];
 }
 
-#ifndef HAVE_WRITEV
-/*
- * Some platforms like WIN32 do not have writev().
- * Make up something to replace it.
- */
-static ssize_t fake_writev(int fd, const struct iovec *iov, int iovcnt) {
-    int result = 0;
-    struct iovec* end = iov + iovcnt;
-    for (; iov < end; iov++) {
-        int w = write(fd, iov->iov_base, iov->iov_len);
-        if (w != iov->iov_len) {
-            if (w < 0)
-                return w;
-            return result + w;
-        }
-        result += w;
-    }
-    return result;
-}
-
-#define writev fake_writev
-#endif
-
 #define FORMAT_RESET            "\033[0m"
 #define FORMAT_COLOR_BLACK      "\033[30m"
 #define FORMAT_COLOR_RED        "\033[31m"
@@ -355,7 +321,8 @@ static bool should_colorize() {
     if (cached)
         return should_colorize;
 
-    if (char *liblog_color = getenv("LIBLOG_COLOR")) {
+    const char *liblog_color = getenv("LIBLOG_COLOR");
+    if (liblog_color) {
         if (!strcmp(liblog_color, "always")) {
             should_colorize = true;
         } else if (!strcmp(liblog_color, "never")) {
@@ -379,9 +346,7 @@ static bool should_colorize() {
 static void showLog(LogState *state,
         int logPrio, const char* tag, const char* msg)
 {
-#if defined(HAVE_LOCALTIME_R)
     struct tm tmBuf;
-#endif
     struct tm* ptm;
     char timeBuf[32];
     /* ATL changed: max tag length is higher and we have formatting, double to 256 */
@@ -405,11 +370,7 @@ static void showLog(LogState *state,
      * in the time stamp.  Don't use forward slashes, parenthesis,
      * brackets, asterisks, or other special chars here.
      */
-#if defined(HAVE_LOCALTIME_R)
     ptm = localtime_r(&when, &tmBuf);
-#else
-    ptm = localtime(&when);
-#endif
     //strftime(timeBuf, sizeof(timeBuf), "%Y-%m-%d %H:%M:%S", ptm);
     strftime(timeBuf, sizeof(timeBuf), "%m-%d %H:%M:%S", ptm);
 

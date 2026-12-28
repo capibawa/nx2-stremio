@@ -225,7 +225,6 @@ bool FileMap::create(const char* origFileName, int fd, off64_t offset, size_t le
 }
 
 // Provide guidance to the system.
-#if !defined(_WIN32)
 int FileMap::advise(MapAdvice advice)
 {
     int cc, sysAdvice;
@@ -247,9 +246,3 @@ int FileMap::advise(MapAdvice advice)
     return cc;
 }
 
-#else
-int FileMap::advise(MapAdvice /* advice */)
-{
-    return -1;
-}
-#endif

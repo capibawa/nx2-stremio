@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-#define ATRACE_TAG ATRACE_TAG_RESOURCES
 
 #include "androidfw/LoadedArsc.h"
 
@@ -26,13 +25,6 @@
 #include "android-base/logging.h"
 #include "android-base/stringprintf.h"
 #include "utils/ByteOrder.h"
-#include "utils/Trace.h"
-
-#ifdef _WIN32
-#ifdef ERROR
-#undef ERROR
-#endif
-#endif
 
 #include "androidfw/Chunk.h"
 #include "androidfw/ResourceUtils.h"
@@ -453,7 +445,6 @@ const LoadedPackage* LoadedArsc::GetPackageById(uint8_t package_id) const {
 
 std::unique_ptr<const LoadedPackage> LoadedPackage::Load(const Chunk& chunk,
                                                          package_property_t property_flags) {
-  ATRACE_NAME("LoadedPackage::Load");
   const bool optimize_name_lookups = (property_flags & PROPERTY_OPTIMIZE_NAME_LOOKUPS) != 0;
   std::unique_ptr<LoadedPackage> loaded_package(new LoadedPackage(optimize_name_lookups));
 
@@ -889,7 +880,6 @@ std::unique_ptr<LoadedArsc> LoadedArsc::Load(incfs::map_ptr<void> data,
                                              const size_t length,
                                              const LoadedIdmap* loaded_idmap,
                                              const package_property_t property_flags) {
-  ATRACE_NAME("LoadedArsc::Load");
 
   // Not using make_unique because the constructor is private.
   std::unique_ptr<LoadedArsc> loaded_arsc(new LoadedArsc());
@@ -921,7 +911,6 @@ std::unique_ptr<LoadedArsc> LoadedArsc::Load(incfs::map_ptr<void> data,
 }
 
 std::unique_ptr<LoadedArsc> LoadedArsc::Load(const LoadedIdmap* loaded_idmap) {
-  ATRACE_NAME("LoadedArsc::Load");
 
   // Not using make_unique because the constructor is private.
   std::unique_ptr<LoadedArsc> loaded_arsc(new LoadedArsc());

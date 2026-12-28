@@ -14,23 +14,13 @@
  * limitations under the License.
  */
 
-#if defined(_WIN32)
-#include <windows.h>
-#endif
-
 #include "android-base/logging.h"
 
 #include <fcntl.h>
 #include <libgen.h>
 #include <time.h>
 
-// For getprogname(3) or program_invocation_short_name.
-// TODO: why errno??? (fwiw, we want libbsd anyway)
-#if defined(__GLIBC__)
-#include <errno.h>
-#else
-#include <bsd/stdlib.h>
-#endif
+#include <errno.h>  // program_invocation_short_name
 
 #if defined(__linux__)
 #include <sys/uio.h>
@@ -59,63 +49,22 @@
 #include <android-base/strings.h>
 
 // For gettid.
-#if defined(__APPLE__)
-#include "AvailabilityMacros.h"  // For MAC_OS_X_VERSION_MAX_ALLOWED
-#include <stdint.h>
-#include <stdlib.h>
-#include <sys/syscall.h>
-#include <sys/time.h>
-#include <unistd.h>
-#elif defined(__linux__) && !defined(__ANDROID__)
+#if   defined(__linux__) && !defined(__ANDROID__)
 #include <syscall.h>
 #include <unistd.h>
-#elif defined(_WIN32)
-#include <windows.h>
 #endif
 
-#if defined(_WIN32)
-typedef uint32_t thread_id;
-#else
 typedef pid_t thread_id;
-#endif
 
 static thread_id GetThreadId() {
 #if defined(__BIONIC__)
   return gettid();
-#elif defined(__APPLE__)
-  return syscall(SYS_thread_selfid);
 #elif defined(__linux__)
   return syscall(__NR_gettid);
-#elif defined(_WIN32)
-  return GetCurrentThreadId();
 #endif
 }
 
 namespace {
-#if defined(__GLIBC__)
-const char* getprogname() {
-  return program_invocation_short_name;
-}
-#elif defined(_WIN32)
-const char* getprogname() {
-  static bool first = true;
-  static char progname[MAX_PATH] = {};
-
-  if (first) {
-    CHAR longname[MAX_PATH];
-    DWORD nchars = GetModuleFileNameA(nullptr, longname, arraysize(longname));
-    if ((nchars >= arraysize(longname)) || (nchars == 0)) {
-      // String truncation or some other error.
-      strcpy(progname, "<unknown>");
-    } else {
-      strcpy(progname, basename(longname));
-    }
-    first = false;
-  }
-
-  return progname;
-}
-#endif
 } // namespace
 
 namespace android {
@@ -141,7 +90,7 @@ static AbortFunction& Aborter() {
 }
 
 static std::string& ProgramInvocationName() {
-  static auto& programInvocationName = *new std::string(getprogname());
+  static auto& programInvocationName = *new std::string(program_invocation_short_name);
   return programInvocationName;
 }
 
@@ -194,26 +143,6 @@ void StderrLogger(LogId id, LogSeverity severity, const char* tag,
   /* ATL changed: logd prints to stderr anyway, and we want to handle everything in a single place */
   LogdLogger()(id, severity, tag, file, line, message);
 
-#if 0
-  struct tm now;
-  time_t t = time(nullptr);
-
-#if defined(_WIN32)
-  localtime_s(&now, &t);
-#else
-  localtime_r(&t, &now);
-#endif
-
-  char timestamp[32];
-  strftime(timestamp, sizeof(timestamp), "%m-%d %H:%M:%S", &now);
-
-  static const char log_characters[] = "VDIWEFF";
-  static_assert(arraysize(log_characters) - 1 == FATAL + 1,
-                "Mismatch in size of log_characters and values in LogSeverity");
-  char severity_char = log_characters[severity];
-  fprintf(stderr, "%s %c %s %5d %5d %s:%u] %s\n", ProgramInvocationName().c_str(),
-          severity_char, timestamp, getpid(), GetThreadId(), file, line, message);
-#endif
 }
 
 void DefaultAborter(const char* abort_message) {
@@ -227,7 +156,6 @@ void DefaultAborter(const char* abort_message) {
 
 
 //#ifdef __ANDROID__kLogIdToAndroidLogId
-#if 1 // ATL changed: use liblog in host build
 LogdLogger::LogdLogger(LogId default_log_id) : default_log_id_(default_log_id) {
 }
 
@@ -261,7 +189,6 @@ void LogdLogger::operator()(LogId id, LogSeverity severity, const char* tag,
     __android_log_buf_print(lg_id, priority, tag, "%s", message);
   }
 }
-#endif
 
 void InitLogging(char* argv[], LogFunction&& logger, AbortFunction&& aborter) {
   SetLogger(std::forward<LogFunction>(logger));
@@ -281,47 +208,6 @@ void InitLogging(char* argv[], LogFunction&& logger, AbortFunction&& aborter) {
     ProgramInvocationName() = basename(argv[0]);
   }
 
-#if 0 // ATL removed: this doesn't seem to exist for any reason other than silencing logs for tests
-  const char* tags = getenv("ANDROID_LOG_TAGS");
-  if (tags == nullptr) {
-    return;
-  }
-
-  std::vector<std::string> specs = Split(tags, " ");
-  for (size_t i = 0; i < specs.size(); ++i) {
-    // "tag-pattern:[vdiwefs]"
-    std::string spec(specs[i]);
-    if (spec.size() == 3 && StartsWith(spec, "*:")) {
-      switch (spec[2]) {
-        case 'v':
-          gMinimumLogSeverity = VERBOSE;
-          continue;
-        case 'd':
-          gMinimumLogSeverity = DEBUG;
-          continue;
-        case 'i':
-          gMinimumLogSeverity = INFO;
-          continue;
-        case 'w':
-          gMinimumLogSeverity = WARNING;
-          continue;
-        case 'e':
-          gMinimumLogSeverity = ERROR;
-          continue;
-        case 'f':
-          gMinimumLogSeverity = FATAL_WITHOUT_ABORT;
-          continue;
-        // liblog will even suppress FATAL if you say 's' for silent, but that's
-        // crazy!
-        case 's':
-          gMinimumLogSeverity = FATAL_WITHOUT_ABORT;
-          continue;
-      }
-    }
-    LOG(FATAL) << "unsupported '" << spec << "' in ANDROID_LOG_TAGS (" << tags
-               << ")";
-  }
-#endif
 }
 
 void SetLogger(LogFunction&& logger) {
@@ -341,12 +227,6 @@ static const char* GetFileBasename(const char* file) {
   if (last_slash != nullptr) {
     return last_slash + 1;
   }
-#if defined(_WIN32)
-  const char* last_backslash = strrchr(file, '\\');
-  if (last_backslash != nullptr) {
-    return last_backslash + 1;
-  }
-#endif
   return file;
 }
 

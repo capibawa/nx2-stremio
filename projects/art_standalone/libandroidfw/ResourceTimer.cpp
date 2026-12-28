@@ -24,22 +24,10 @@
 #include <androidfw/ResourceTimer.h>
 
 // The following block allows compilation on windows, which does not have getuid().
-#ifdef _WIN32
-#ifdef ERROR
-#undef ERROR
-#endif
-#define getuid() (getUidWindows_)
-#endif
 
 namespace android {
 
 namespace {
-
-#ifdef _WIN32
-// A temporary to confuse lint into thinking that getuid() on windows might return something other
-// than zero.
-int getUidWindows_ = 0;
-#endif
 
 // The number of nanoseconds in a microsecond.
 static const unsigned int US = 1000;

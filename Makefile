@@ -36,28 +36,27 @@ $L/container-%: build/containers/%/image; @docker image inspect $$(cat $<) > /de
 # downloads, libraries and compilers
 $L/downloads: $L/container-tools build/downloads.sh build/console/font.py image/app; $(call in,tools,bash build/downloads.sh)
 $L/fonts: $L/container-tools build/fonts.sh build/image/unhint.py; $(call in,tools,bash build/fonts.sh)
-$L/icu: $L/downloads build/icu.sh build/image/icudata.py; $(call in,tools,bash build/icu.sh)
+$L/icu: $L/art build/icu.sh build/image/icudata.py; $(call in,tools,bash build/icu.sh)
 $L/libc: $L/container-tools build/libc.sh $(call files,src/libc); $(call in,tools,bash build/libc.sh)
 $L/wolfssl: $L/downloads build/wolfssl.sh $(call files,projects/art_standalone/external/wolfssljni); $(call in,tools,bash build/wolfssl.sh)
 $L/start: $L/wolfssl build/start.sh src/start.c $(GX)/gxhost.h $(GX)/guest/gxhost.c; $(call in,tools,bash build/start.sh)
-$L/dex2oat: $L/downloads build/dex2oat.sh $(call files,projects/art_standalone/art); $(call in,tools,bash build/dex2oat.sh dex2oat)
-$L/artcore: $L/dex2oat src/artcore.cc; $(call in,tools,bash build/dex2oat.sh hook)
+$L/art: $L/downloads build/art.sh $(filter-out %.java,$(call files,projects/art_standalone)); $(call in,tools,bash build/art.sh)
 $L/ffmpeg-console: $L/container-console build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,console,bash build/ffmpeg.sh console)
 $L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,tests,bash build/ffmpeg.sh pc)
 
 # the Android layer: its Java, its C, and its compiled Java and that of the core library
 $L/layer-java: $L/downloads build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)
 $L/layer-c: $L/layer-java $(GX)/gxhost.h $(GX)/guest/gxhost.c $(filter %.c %.h,$(call files,$(LAYER)/src)); $(call in,tools,bash build/layer.sh c)
-$L/compile-core: $L/dex2oat $L/wolfssl build/compile.sh build/corejava.sh build/image/artpatch.py $(call files,build/compile projects/art_standalone/libcore/ojluni/src/main/java/java/util projects/art_standalone/libcore/libart/src/main/java/java/lang); $(call in,tools,bash build/compile.sh core)
+$L/compile-core: $L/art $L/wolfssl build/compile.sh build/corejava.sh $(call files,build/compile projects/art_standalone/libcore/ojluni/src/main/java/java/util projects/art_standalone/libcore/libart/src/main/java/java/lang); $(call in,tools,bash build/compile.sh core)
 $L/compile-layer: $L/compile-core $L/layer-java; $(call in,tools,bash build/compile.sh layer)
 
 # what the console gets
 $L/console: $(wildcard $L/commit) $L/ffmpeg-console $L/downloads build/console.sh build/disk.sh $(call files,build/console $(GX)); $(call in,console,bash build/console.sh)
-$L/image: $L/fonts $L/icu $L/libc $L/start $L/artcore $L/layer-c $L/compile-layer $(GX)/version.h build/image.sh $(call files,image build/image); $(call in,tools,bash build/image.sh)
+$L/image: $L/fonts $L/icu $L/libc $L/start $L/layer-c $L/compile-layer $(GX)/version.h build/image.sh $(call files,image build/image); $(call in,tools,bash build/image.sh)
 
 # what the tests get, and the one that needs Alpine's C library
 $L/test-libc: $L/libc $(call files,test/libc); $(call in,tools,bash test/libc/run.sh)
 $L/test-gx: $L/ffmpeg-pc $L/downloads build/pc.sh $(call files,$(GX)); $(call in,tests,bash build/pc.sh)
 $L/compile-app: $L/compile-layer image/compiler; $(call in,tools,bash build/compile.sh app)
 $L/test-server: $L/container-tests $L/downloads build/pretend.sh test/testca.py test/chain.py; $(call in,tests,bash build/pretend.sh)
-$L/test-image: $L/image $L/compile-app $L/test-server build/image-test.sh test/fewrefs.py; $(call in,tools,bash build/image-test.sh)
+$L/test-image: $L/image $L/compile-app $L/test-server build/image-test.sh; $(call in,tools,bash build/image-test.sh)

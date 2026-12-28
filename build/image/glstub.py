@@ -1,5 +1,5 @@
 # glstub.py IMAGE: empty libraries in IMAGE/usr/lib in place of EGL, GL and what only a desktop uses (printing, X11, passwords,
-# GStreamer, pictures decoded by helper programs, the desktop's settings, ALSA, checksums dex2oat does not make, compressed fonts and symbol tables, dex code put in another order...): each has just the names that the other libraries want of it, so that they load. used.py then deletes what only
+# GStreamer, pictures decoded by helper programs, the desktop's settings, ALSA, checksums dex2oat does not make, compressed fonts and symbol tables...): each has just the names that the other libraries want of it, so that they load. used.py then deletes what only
 # the real ones needed. Nothing should call them; a function that is called all the same says so in the log and returns 0
 import glob,os,re,subprocess,sys
 S=sys.argv[1]; L=S+'/usr/lib/'
@@ -8,7 +8,7 @@ libgstplay-1.0.so.0 libgstvideo-1.0.so.0 libgstreamer-1.0.so.0 libgstgl-1.0.so.0
 libX11.so.6 libXext.so.6 libXrender.so.1 libXi.so.6 libXcursor.so.1 libXdamage.so.1 libXfixes.so.3 libXrandr.so.2 libXinerama.so.1
 libxcb.so.1 libxcb-render.so.0 libxcb-shm.so.0
 libportal.so.1 libgudev-1.0.so.0 libasound.so.2 libcrypto.so.3
-libelf.so.1 liblzma.so.5 libbz2.so.1 libbrotlidec.so.1 libgraphite2.so.3 art/libart-dexlayout.so'''.split()
+libelf.so.1 liblzma.so.5 libbz2.so.1 libbrotlidec.so.1 libgraphite2.so.3'''.split()
 def symbols(files):
     out=subprocess.run(['llvm-readelf','-W','--dyn-syms',*files],stdout=subprocess.PIPE,text=True,check=True).stdout
     return [(p[7].split('@')[0],p[3],p[6]!='UND',int(p[2],0)) for p in map(str.split,out.splitlines()) if len(p)>=8 and p[0][:-1].isdigit()]

@@ -26,9 +26,6 @@
 
 #if defined(__MINGW32__)
 // Ensure that we always pull in winsock2.h before windows.h
-#if defined(_WIN32)
-#include <winsock2.h>
-#endif
 #include <windows.h>
 #endif
 

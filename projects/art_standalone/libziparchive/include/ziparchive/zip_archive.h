@@ -307,7 +307,6 @@ int32_t ExtractToMemory(ZipArchiveHandle archive, const ZipEntry* entry, uint8_t
 //
 #if !ZIPARCHIVE_DISABLE_CALLBACK_API
 
-#if !defined(_WIN32)
 typedef bool (*ProcessZipEntryFunction)(const uint8_t* buf, size_t buf_size, void* cookie);
 
 /*
@@ -318,7 +317,6 @@ int32_t ProcessZipEntryContents(ZipArchiveHandle archive, const ZipEntry* entry,
                                 ProcessZipEntryFunction func, void* cookie);
 int32_t ProcessZipEntryContents(ZipArchiveHandle archive, const ZipEntry64* entry,
                                 ProcessZipEntryFunction func, void* cookie);
-#endif  // !defined(_WIN32)
 
 #endif  // !ZIPARCHIVE_DISABLE_CALLBACK_API
 

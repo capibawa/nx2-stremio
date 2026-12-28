@@ -14,9 +14,6 @@
  * limitations under the License.
  */
 
-#ifdef _WIN32
-// nothing to see here
-#else
 #include <optional>
 #include <string>
 #include <vector>
@@ -125,4 +122,3 @@ ProcResult ExecuteBinary(const std::vector<std::string>& argv) {
 
 } // namespace util
 } // namespace android
-#endif

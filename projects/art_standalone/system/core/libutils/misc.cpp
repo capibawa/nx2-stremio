@@ -39,12 +39,9 @@ struct sysprop_change_callback_info {
     int priority;
 };
 
-#if !defined(_WIN32)
 static pthread_mutex_t gSyspropMutex = PTHREAD_MUTEX_INITIALIZER;
 static Vector<sysprop_change_callback_info>* gSyspropList = nullptr;
-#endif
 
-#if !defined(_WIN32)
 void add_sysprop_change_callback(sysprop_change_callback cb, int priority) {
     pthread_mutex_lock(&gSyspropMutex);
     if (gSyspropList == nullptr) {
@@ -66,9 +63,6 @@ void add_sysprop_change_callback(sysprop_change_callback cb, int priority) {
     }
     pthread_mutex_unlock(&gSyspropMutex);
 }
-#else
-void add_sysprop_change_callback(sysprop_change_callback, int) {}
-#endif
 
 #if defined(__ANDROID__) && !defined(__ANDROID_RECOVERY__)
 void (*get_report_sysprop_change_func())() {
@@ -100,7 +94,6 @@ void report_sysprop_change() {
 };  // namespace android
 
 void do_report_sysprop_change() {
-#if !defined(_WIN32)
     pthread_mutex_lock(&gSyspropMutex);
     Vector<sysprop_change_callback_info> listeners;
     if (gSyspropList != nullptr) {
@@ -112,5 +105,4 @@ void do_report_sysprop_change() {
     for (size_t i=0; i<listeners.size(); i++) {
         listeners[i].callback();
     }
-#endif
 }

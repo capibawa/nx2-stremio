@@ -24,15 +24,8 @@
 #include "android-base/off64_t.h"
 #include "android-base/unique_fd.h"
 
-#if defined(_WIN32)
-#include <windows.h>
-#define PROT_READ 1
-#define PROT_WRITE 2
-using os_handle = HANDLE;
-#else
 #include <sys/mman.h>
 using os_handle = int;
-#endif
 
 namespace android {
 namespace base {
@@ -80,13 +73,7 @@ class MappedFile {
 
   size_t offset_;
 
-#if defined(_WIN32)
-  MappedFile(char* base, size_t size, size_t offset, HANDLE handle)
-      : base_(base), size_(size), offset_(offset), handle_(handle) {}
-  HANDLE handle_;
-#else
   MappedFile(char* base, size_t size, size_t offset) : base_(base), size_(size), offset_(offset) {}
-#endif
 };
 
 }  // namespace base

@@ -29,7 +29,7 @@
 #include <pwd.h>
 #include <signal.h>
 #include <stdlib.h>
-#include <sys/capability.h>
+#include <linux/capability.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -795,6 +795,10 @@ static void AssertException(JNIEnv* env) {
         env->FatalError("Expected exception");
     }
 }
+
+// musl has these without a header.
+extern "C" int capget(void* header, void* data);
+extern "C" int capset(void* header, const void* data);
 
 // Note for capabilities functions:
 // We assume the calls are rare enough that it does not make sense to cache class objects. The

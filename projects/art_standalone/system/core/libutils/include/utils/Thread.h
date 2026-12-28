@@ -21,9 +21,7 @@
 #include <sys/types.h>
 #include <time.h>
 
-#if !defined(_WIN32)
 # include <pthread.h>
-#endif
 
 #include <utils/Condition.h>
 #include <utils/Errors.h>

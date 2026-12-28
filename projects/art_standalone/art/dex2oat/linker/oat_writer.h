@@ -43,7 +43,6 @@ class BitVector;
 class CompiledMethod;
 class CompilerDriver;
 class CompilerOptions;
-class DexContainer;
 class OutputStream;
 class ProfileCompilationInfo;
 class TimingLogger;
@@ -299,7 +298,6 @@ class OatWriter {
                     OatDexFile* oat_dex_file,
                     bool update_input_vdex);
   bool SeekToDexFile(OutputStream* out, File* file, OatDexFile* oat_dex_file);
-  bool LayoutAndWriteDexFile(OutputStream* out, OatDexFile* oat_dex_file);
   bool WriteDexFile(OutputStream* out,
                     File* file,
                     OatDexFile* oat_dex_file,
@@ -546,8 +544,6 @@ class OatWriter {
   // This pointer is only non-null after InitOatCodeDexFiles succeeds.
   std::unique_ptr<OrderedMethodList> ordered_methods_;
 
-  // Container of shared dex data.
-  std::unique_ptr<DexContainer> dex_container_;
 
   DISALLOW_COPY_AND_ASSIGN(OatWriter);
 };

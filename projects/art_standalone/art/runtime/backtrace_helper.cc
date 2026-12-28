@@ -16,83 +16,20 @@
 
 #include "backtrace_helper.h"
 
-#if defined(__linux__)
+#include <algorithm>
+#include <vector>
 
-#include <backtrace/Backtrace.h>
-#include <backtrace/BacktraceMap.h>
-
-#include <unistd.h>
-#include <sys/types.h>
-
-#include "thread-inl.h"
-
-#else
-
-// For UNUSED
-#include "base/macros.h"
-
-#endif
+#include "native_stack_dump.h"
 
 namespace art {
 
-// We only really support libbacktrace on linux which is unfortunate but since this is only for
-// gcstress this isn't a huge deal.
-#if defined(__linux__)
-
-static const char* kBacktraceCollectorTlsKey = "BacktraceCollectorTlsKey";
-
-struct BacktraceMapHolder : public TLSData {
-  BacktraceMapHolder() : map_(BacktraceMap::Create(getpid())) {}
-
-  std::unique_ptr<BacktraceMap> map_;
-};
-
-static BacktraceMap* GetMap(Thread* self) {
-  BacktraceMapHolder* map_holder =
-      reinterpret_cast<BacktraceMapHolder*>(self->GetCustomTLS(kBacktraceCollectorTlsKey));
-  if (map_holder == nullptr) {
-    map_holder = new BacktraceMapHolder;
-    // We don't care about the function names. Turning this off makes everything significantly
-    // faster.
-    map_holder->map_->SetResolveNames(false);
-    // Only created and queried on Thread::Current so no sync needed.
-    self->SetCustomTLS(kBacktraceCollectorTlsKey, map_holder);
-  }
-
-  return map_holder->map_.get();
-}
-
 void BacktraceCollector::Collect() {
-  std::unique_ptr<Backtrace> backtrace(Backtrace::Create(BACKTRACE_CURRENT_PROCESS,
-                                                         BACKTRACE_CURRENT_THREAD,
-                                                         GetMap(Thread::Current())));
-  backtrace->SetSkipFrames(true);
-  if (!backtrace->Unwind(skip_count_, nullptr)) {
-    return;
-  }
-  for (Backtrace::const_iterator it = backtrace->begin();
-       max_depth_ > num_frames_ && it != backtrace->end();
-       ++it) {
-    out_frames_[num_frames_++] = static_cast<uintptr_t>(it->pc);
+  std::vector<uintptr_t> pcs(skip_count_ + max_depth_);
+  pcs.resize(CollectNativeStack(pcs.data(), pcs.size()));
+  if (pcs.size() > skip_count_) {
+    num_frames_ = pcs.size() - skip_count_;
+    std::copy(pcs.begin() + skip_count_, pcs.end(), out_frames_);
   }
 }
-
-#else
-
-#pragma clang diagnostic push
-#pragma clang diagnostic warning "-W#warnings"
-#warning "Backtrace collector is not implemented. GCStress cannot be used."
-#pragma clang diagnostic pop
-
-// We only have an implementation for linux. On other plaforms just return nothing. This is not
-// really correct but we only use this for hashing and gcstress so it's not too big a deal.
-void BacktraceCollector::Collect() {
-  UNUSED(skip_count_);
-  UNUSED(out_frames_);
-  UNUSED(max_depth_);
-  num_frames_ = 0;
-}
-
-#endif
 
 }  // namespace art

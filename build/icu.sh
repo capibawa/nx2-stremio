@@ -26,7 +26,6 @@ for f in sys.argv[1:]:
 P
 (cd $I/apk/files; gencmn -d ../new -n ${d%.dat} 0 ../keep.txt)
 names new/$d | cmp - $I/apk/keep.txt; mv $I/apk/new/$d $I/; rm -r $I/apk; ls -l $I/$d
-L=/arm64/image/usr/lib; J=$L/java/dex/art/natives
-comm -12 <(llvm-nm -Duj $J/lib{javacore,openjdk}.so | grep -v ':\|^$' | sort -u) <(llvm-nm -Dj --defined-only $L/libicu{uc,i18n}.so.?? | grep -v ':\|^$' | sort -u) > $I/names
+comm -12 <(llvm-nm -Duj out/art/lib{javacore,openjdk}.so | grep -v ':\|^$' | sort -u) <(llvm-nm -Dj --defined-only /arm64/image/usr/lib/libicu{uc,i18n}.so.?? | grep -v ':\|^$' | sort -u) > $I/names
 bash build/cc64.sh -shared -Wl,-Bsymbolic,--gc-sections,-soname,libicuuc.so,--version-script=<(echo "{ global:"; sed 's/$/;/' $I/names; echo "local: *; };") -o $I/libicuuc.so $(sed 's/^/-Wl,-u,/' $I/names) -l:libicui18n.a -l:libicuuc.a -l:libicudata.a -lstdc++
 llvm-nm -Dj --defined-only $I/libicuuc.so | sort | cmp - $I/names; ls -l $I/libicuuc.so

@@ -1,4 +1,4 @@
-# the core library compiled for a runtime without a boot image (d2o built by dex2oat.sh)
+# the core library compiled for a runtime without a boot image (d2o is the dex2oat of art.sh)
 cd /tmp; J=/usr/lib/java/dex/art; A=; B=
 for n in core-oj bouncycastle core-libart okhttp wolfssljni; do f=$J/$n-hostdex.jar; A="$A --dex-file=$f --dex-location=$f"; B=$B${B:+:}$f; done
 export LD_LIBRARY_PATH=/usr/lib/art ANDROID_ROOT=/usr ANDROID_DATA=/tmp; mkdir -p /tmp/o

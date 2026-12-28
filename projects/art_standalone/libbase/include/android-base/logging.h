@@ -48,15 +48,6 @@
 //   CHECK(must_be_true);
 //   CHECK_EQ(a, b) << z_is_interesting_too;
 
-// NOTE: For Windows, you must include logging.h after windows.h to allow the
-// following code to suppress the evil ERROR macro:
-#ifdef _WIN32
-// windows.h includes wingdi.h which defines an evil macro ERROR.
-#ifdef ERROR
-#undef ERROR
-#endif
-#endif
-
 #include <functional>
 #include <memory>
 #include <ostream>
@@ -92,7 +83,6 @@ void StderrLogger(LogId, LogSeverity, const char*, const char*, unsigned int, co
 void DefaultAborter(const char* abort_message);
 
 //#ifdef __ANDROID__
-#if 1 // ATL changed: use liblog in host build
 // We expose this even though it is the default because a user that wants to
 // override the default log buffer will have to construct this themselves.
 class LogdLogger {
@@ -105,7 +95,6 @@ class LogdLogger {
  private:
   LogId default_log_id_;
 };
-#endif
 
 // Configure logging based on ANDROID_LOG_TAGS environment variable.
 // We need to parse a string that looks like

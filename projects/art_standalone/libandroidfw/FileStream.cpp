@@ -26,12 +26,6 @@
 #include "android-base/macros.h"
 #include "android-base/utf8.h"
 
-#if defined(_WIN32)
-// This is only needed for O_CLOEXEC.
-#include <windows.h>
-#define O_CLOEXEC O_NOINHERIT
-#endif
-
 using ::android::base::SystemErrorCodeToString;
 using ::android::base::unique_fd;
 

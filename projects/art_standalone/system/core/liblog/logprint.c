@@ -270,15 +270,7 @@ int android_log_addFilterRule(AndroidLogFormat *p_format,
 
         char *tagName;
 
-// Presently HAVE_STRNDUP is never defined, so the second case is always taken
-// Darwin doesn't have strnup, everything else does
-#ifdef HAVE_STRNDUP
         tagName = strndup(filterExpression, tagNameLength);
-#else
-        //a few extra bytes copied...
-        tagName = strdup(filterExpression);
-        tagName[tagNameLength] = '\0';
-#endif /*HAVE_STRNDUP*/
 
         FilterInfo *p_fi = filterinfo_new(tagName, pri);
         free(tagName);
@@ -704,9 +696,7 @@ char *android_log_formatLogLine (
     const AndroidLogEntry *entry,
     size_t *p_outLength)
 {
-#if defined(HAVE_LOCALTIME_R)
     struct tm tmBuf;
-#endif
     struct tm* ptm;
     char timeBuf[32];
     char headerBuf[128];
@@ -726,11 +716,7 @@ char *android_log_formatLogLine (
      * in the time stamp.  Don't use forward slashes, parenthesis,
      * brackets, asterisks, or other special chars here.
      */
-#if defined(HAVE_LOCALTIME_R)
     ptm = localtime_r(&(entry->tv_sec), &tmBuf);
-#else
-    ptm = localtime(&(entry->tv_sec));
-#endif
     //strftime(timeBuf, sizeof(timeBuf), "%Y-%m-%d %H:%M:%S", ptm);
     strftime(timeBuf, sizeof(timeBuf), "%m-%d %H:%M:%S", ptm);
 
@@ -934,11 +920,6 @@ done:
 
 void logprint_run_tests()
 {
-#if 0
-
-    fprintf(stderr, "tests disabled\n");
-
-#else
 
     int err;
     const char *tag;
@@ -1001,16 +982,5 @@ void logprint_run_tests()
     assert(err < 0);
 
 
-#if 0
-    char *ret;
-    char defaultBuffer[512];
-
-    ret = android_log_formatLogLine(p_format,
-        defaultBuffer, sizeof(defaultBuffer), 0, ANDROID_LOG_ERROR, 123,
-        123, 123, "random", "nofile", strlen("Hello"), "Hello", NULL);
-#endif
-
-
     fprintf(stderr, "tests complete\n");
-#endif
 }

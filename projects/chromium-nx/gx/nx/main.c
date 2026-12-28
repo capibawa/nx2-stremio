@@ -266,8 +266,6 @@ static void run(void *arg)
 		"ATL_DISABLE_WINDOW_DECORATIONS=1", "ATL_IS_TELEVISION=1", "XDG_RUNTIME_DIR=/run", "WAYLAND_DISPLAY=wayland-0",
 		"GDK_BACKEND=wayland", "GSK_RENDERER=cairo", "GTK_A11Y=none", "GSETTINGS_BACKEND=memory",
 		"NODE_OPTIONS=--jitless", "GIO_USE_NETWORK_MONITOR=base",
-		/* Java's core library, compiled ahead of time (artcore.cc). */
-		"ART_CORE_OAT=/usr/lib/java/dex/art/oat/arm64/core.odex",
 		"GX_VERSION=" GX_VERSION,   /* stremio-start compares the image's */
 		NULL,
 	};

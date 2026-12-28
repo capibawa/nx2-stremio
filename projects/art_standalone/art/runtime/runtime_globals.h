@@ -21,6 +21,9 @@
 
 namespace art {
 
+// Where the console has Java's core library: its jars, in natives/ what it has in C, in oat/ its compiled file.
+static constexpr const char* kCoreLibraryFolder = "/usr/lib/java/dex/art/";
+
 // Size of Dex virtual registers.
 static constexpr size_t kVRegSize = 4;
 

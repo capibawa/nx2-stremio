@@ -59,7 +59,7 @@ struct RefPair : BaseRefPair<It1, It2> {
   std::strong_ordering operator<=>(const Value& other) const {
     return this->first <=> other.first;
   }
-  friend void swap(RefPair& l, RefPair& r) {
+  friend void swap(RefPair l, RefPair r) {
     using std::swap;
     swap(l.first, r.first);
     swap(l.second, r.second);

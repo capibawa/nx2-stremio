@@ -30,11 +30,6 @@
 #define O_BINARY 0
 #endif
 
-#if defined(_WIN32) && !defined(O_CLOEXEC)
-/** Windows has O_CLOEXEC but calls it O_NOINHERIT for some reason. */
-#define O_CLOEXEC O_NOINHERIT
-#endif
-
 class TemporaryFile {
  public:
   TemporaryFile();
@@ -86,11 +81,9 @@ bool WriteStringToFile(const std::string& content, const std::string& path,
                        bool follow_symlinks = false);
 bool WriteStringToFd(std::string_view content, borrowed_fd fd);
 
-#if !defined(_WIN32)
 bool WriteStringToFile(const std::string& content, const std::string& path,
                        mode_t mode, uid_t owner, gid_t group,
                        bool follow_symlinks = false);
-#endif
 
 bool ReadFully(borrowed_fd fd, void* data, size_t byte_count);
 
@@ -109,10 +102,8 @@ bool WriteFullyAtOffset(borrowed_fd fd, const void* data, size_t byte_count, off
 
 bool RemoveFileIfExists(const std::string& path, std::string* err = nullptr);
 
-#if !defined(_WIN32)
 bool Realpath(const std::string& path, std::string* result);
 bool Readlink(const std::string& path, std::string* result);
-#endif
 
 std::string GetExecutablePath();
 std::string GetExecutableDirectory();

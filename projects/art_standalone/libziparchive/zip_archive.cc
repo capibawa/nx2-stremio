@@ -42,10 +42,6 @@
 #include <span>
 #include <vector>
 
-#if defined(__APPLE__)
-#define lseek64 lseek
-#endif
-
 #if defined(__BIONIC__)
 #include <android/fdsan.h>
 #endif
@@ -1706,23 +1702,6 @@ int32_t ProcessZipEntryContents(ZipArchiveHandle archive, const ZipEntry64* entr
 MappedZipFile::MappedZipFile(int fd, off64_t length, off64_t offset)
     : fd_(fd), fd_offset_(offset), data_length_(length) {
   // TODO(b/287285733): restore mmap() when the cold cache regression is fixed.
-#if 0
-  // Only try to mmap all files in 64-bit+ processes as it's too easy to use up the whole
-  // virtual address space on 32-bits, causing out of memory errors later.
-  if constexpr (sizeof(void*) >= 8) {
-    // Note: GetFileLength() here fills |data_length_| if it was empty.
-    // TODO(b/261875471): remove the incfs exclusion when the driver deadlock is fixed.
-    if (fd >= 0 && !incfs::util::isIncfsFd(fd) && GetFileLength() > 0 &&
-        GetFileLength() < std::numeric_limits<size_t>::max()) {
-      mapped_file_ =
-          android::base::MappedFile::FromFd(fd, fd_offset_, size_t(data_length_), PROT_READ);
-      if (mapped_file_) {
-        maybePrepareSequentialReading(mapped_file_->data(), size_t(data_length_));
-        base_ptr_ = mapped_file_->data();
-      }
-    }
-  }
-#endif  // 0
 }
 
 int MappedZipFile::GetFileDescriptor() const {

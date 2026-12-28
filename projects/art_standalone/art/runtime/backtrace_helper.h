@@ -22,7 +22,6 @@
 
 namespace art {
 
-// Using libbacktrace
 class BacktraceCollector {
  public:
   BacktraceCollector(uintptr_t* out_frames, size_t max_depth, size_t skip_count)

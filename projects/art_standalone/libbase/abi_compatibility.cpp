@@ -29,7 +29,6 @@ namespace base {
 //      those functions by other functions in the file, due to ambiguity.
 //   2. We will hopefully be able to delete these quickly.
 
-#if !defined(_WIN32)
 ssize_t SendFileDescriptorVector(int sockfd, const void* data, size_t len,
                                  const std::vector<int>& fds) {
   return SendFileDescriptorVector(borrowed_fd(sockfd), data, len, fds);
@@ -39,7 +38,6 @@ ssize_t ReceiveFileDescriptorVector(int sockfd, void* data, size_t len, size_t m
                                     std::vector<unique_fd>* fds) {
   return ReceiveFileDescriptorVector(borrowed_fd(sockfd), data, len, max_fds, fds);
 }
-#endif
 
 bool ReadFdToString(int fd, std::string* content) {
   return ReadFdToString(borrowed_fd(fd), content);

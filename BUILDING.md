@@ -52,7 +52,7 @@ Put the new version's URL, size and SHA-256 in `image/app` and its URL in `READM
 2. Put `NAME` in `build/containers/NAME/image`, then run `make` and `make test`.
 3. Commit the `Dockerfile` and start the workflow "Containers" under Actions on GitHub. Put the address it shows in the `image` file.
 
-If `artpatch.py` or `muslpatch.py` fails with a new package, build the old version from Alpine's `aports`, using the commit in `licences/README.md`.
+If `muslpatch.py` fails with a new package, build the old version from Alpine's `aports`, using the commit in `licences/README.md`.
 
 ## Release
 

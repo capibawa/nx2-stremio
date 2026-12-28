@@ -46,8 +46,6 @@
 #include "dex/standard_dex_file.h"
 #include "dex/type_lookup_table.h"
 #include "dex/verification_results.h"
-#include "dex_container.h"
-#include "dexlayout.h"
 #include "driver/compiler_driver-inl.h"
 #include "driver/compiler_options.h"
 #include "gc/space/image_space.h"
@@ -3207,98 +3205,51 @@ bool OatWriter::WriteDexFiles(OutputStream* out,
     vdex_dex_shared_data_offset_ = vdex_size_;
     uint32_t shared_data_size = 0u;
 
-    if (dex_container_ != nullptr) {
-      CHECK(!update_input_vdex) << "Update input vdex should have empty dex container";
-      DexContainer::Section* const section = dex_container_->GetDataSection();
-      if (section->Size() > 0) {
-        CHECK(compact_dex_level_ != CompactDexLevel::kCompactDexLevelNone);
-        const off_t existing_offset = out->Seek(0, kSeekCurrent);
-        if (static_cast<uint32_t>(existing_offset) != vdex_dex_shared_data_offset_) {
-          PLOG(ERROR) << "Expected offset " << vdex_dex_shared_data_offset_ << " but got "
-                      << existing_offset;
-          return false;
-        }
-        shared_data_size = section->Size();
-        if (!out->WriteFully(section->Begin(), shared_data_size)) {
-          PLOG(ERROR) << "Failed to write shared data!";
-          return false;
-        }
-        if (!out->Flush()) {
-          PLOG(ERROR) << "Failed to flush after writing shared dex section.";
-          return false;
-        }
-        // Fix up the dex headers to have correct offsets to the data section.
-        for (OatDexFile& oat_dex_file : oat_dex_files_) {
-          // Overwrite the header by reading it, updating the offset, and writing it back out.
-          DexFile::Header header;
-          if (!file->PreadFully(&header, sizeof(header), oat_dex_file.dex_file_offset_)) {
-            PLOG(ERROR) << "Failed to read dex header for updating";
-            return false;
-          }
-          if (!CompactDexFile::IsMagicValid(header.magic_)) {
-            // Non-compact dex file, probably failed to convert due to duplicate methods.
-            continue;
-          }
-          CHECK_GT(vdex_dex_shared_data_offset_, oat_dex_file.dex_file_offset_);
-          // Offset is from the dex file base.
-          header.data_off_ = vdex_dex_shared_data_offset_ - oat_dex_file.dex_file_offset_;
-          // The size should already be what part of the data buffer may be used by the dex.
-          CHECK_LE(header.data_size_, shared_data_size);
-          if (!file->PwriteFully(&header, sizeof(header), oat_dex_file.dex_file_offset_)) {
-            PLOG(ERROR) << "Failed to write dex header for updating";
-            return false;
-          }
-        }
-        section->Clear();
+    const uint8_t* data_begin = nullptr;
+    for (OatDexFile& oat_dex_file : oat_dex_files_) {
+      DexFile::Header header;
+      if (!file->PreadFully(&header, sizeof(header), oat_dex_file.dex_file_offset_)) {
+        PLOG(ERROR) << "Failed to read dex header";
+        return false;
       }
-      dex_container_.reset();
-    } else {
-      const uint8_t* data_begin = nullptr;
-      for (OatDexFile& oat_dex_file : oat_dex_files_) {
-        DexFile::Header header;
-        if (!file->PreadFully(&header, sizeof(header), oat_dex_file.dex_file_offset_)) {
-          PLOG(ERROR) << "Failed to read dex header";
-          return false;
-        }
-        if (!CompactDexFile::IsMagicValid(header.magic_)) {
-          // Non compact dex does not have shared data section.
-          continue;
-        }
-        const uint32_t expected_data_off = vdex_dex_shared_data_offset_ -
-            oat_dex_file.dex_file_offset_;
-        if (header.data_off_ != expected_data_off) {
-          PLOG(ERROR) << "Shared data section offset " << header.data_off_
-                      << " does not match expected value " << expected_data_off;
-          return false;
-        }
-        if (oat_dex_file.source_.IsRawData()) {
-          // Figure out the start of the shared data section so we can copy it below.
-          const uint8_t* cur_data_begin = oat_dex_file.source_.GetRawData() + header.data_off_;
-          if (data_begin != nullptr) {
-            CHECK_EQ(data_begin, cur_data_begin);
-          }
-          data_begin = cur_data_begin;
-        }
-        // The different dex files currently can have different data sizes since
-        // the dex writer writes them one at a time into the shared section.:w
-        shared_data_size = std::max(shared_data_size, header.data_size_);
+      if (!CompactDexFile::IsMagicValid(header.magic_)) {
+        // Non compact dex does not have shared data section.
+        continue;
       }
-      // If we are not updating the input vdex, write out the shared data section.
-      if (!update_input_vdex) {
-        const off_t existing_offset = out->Seek(0, kSeekCurrent);
-        if (static_cast<uint32_t>(existing_offset) != vdex_dex_shared_data_offset_) {
-          PLOG(ERROR) << "Expected offset " << vdex_dex_shared_data_offset_ << " but got "
-                      << existing_offset;
-          return false;
+      const uint32_t expected_data_off = vdex_dex_shared_data_offset_ -
+          oat_dex_file.dex_file_offset_;
+      if (header.data_off_ != expected_data_off) {
+        PLOG(ERROR) << "Shared data section offset " << header.data_off_
+                    << " does not match expected value " << expected_data_off;
+        return false;
+      }
+      if (oat_dex_file.source_.IsRawData()) {
+        // Figure out the start of the shared data section so we can copy it below.
+        const uint8_t* cur_data_begin = oat_dex_file.source_.GetRawData() + header.data_off_;
+        if (data_begin != nullptr) {
+          CHECK_EQ(data_begin, cur_data_begin);
         }
-        if (!out->WriteFully(data_begin, shared_data_size)) {
-          PLOG(ERROR) << "Failed to write shared data!";
-          return false;
-        }
-        if (!out->Flush()) {
-          PLOG(ERROR) << "Failed to flush after writing shared dex section.";
-          return false;
-        }
+        data_begin = cur_data_begin;
+      }
+      // The different dex files currently can have different data sizes since
+      // the dex writer writes them one at a time into the shared section.:w
+      shared_data_size = std::max(shared_data_size, header.data_size_);
+    }
+    // If we are not updating the input vdex, write out the shared data section.
+    if (!update_input_vdex) {
+      const off_t existing_offset = out->Seek(0, kSeekCurrent);
+      if (static_cast<uint32_t>(existing_offset) != vdex_dex_shared_data_offset_) {
+        PLOG(ERROR) << "Expected offset " << vdex_dex_shared_data_offset_ << " but got "
+                    << existing_offset;
+        return false;
+      }
+      if (!out->WriteFully(data_begin, shared_data_size)) {
+        PLOG(ERROR) << "Failed to write shared data!";
+        return false;
+      }
+      if (!out->Flush()) {
+        PLOG(ERROR) << "Failed to flush after writing shared dex section.";
+        return false;
       }
     }
     vdex_size_ += shared_data_size;
@@ -3326,15 +3277,9 @@ bool OatWriter::WriteDexFile(OutputStream* out,
   if (!SeekToDexFile(out, file, oat_dex_file)) {
     return false;
   }
-  // update_input_vdex disables compact dex and layout.
-  if (profile_compilation_info_ != nullptr ||
-      compact_dex_level_ != CompactDexLevel::kCompactDexLevelNone) {
-    CHECK(!update_input_vdex)
-        << "We should never update the input vdex when doing dexlayout or compact dex";
-    if (!LayoutAndWriteDexFile(out, oat_dex_file)) {
-      return false;
-    }
-  } else if (oat_dex_file->source_.IsZipEntry()) {
+  // Android's dex2oat can change the dex files here, for a profile or into compact ones. This one cannot (dexlayout).
+  CHECK(profile_compilation_info_ == nullptr && compact_dex_level_ == CompactDexLevel::kCompactDexLevelNone);
+  if (oat_dex_file->source_.IsZipEntry()) {
     DCHECK(!update_input_vdex);
     if (!WriteDexFile(out, file, oat_dex_file, oat_dex_file->source_.GetZipEntry())) {
       return false;
@@ -3395,106 +3340,6 @@ bool OatWriter::SeekToDexFile(OutputStream* out, File* file, OatDexFile* oat_dex
 
   vdex_size_ = start_offset;
   oat_dex_file->dex_file_offset_ = start_offset;
-  return true;
-}
-
-bool OatWriter::LayoutAndWriteDexFile(OutputStream* out, OatDexFile* oat_dex_file) {
-  TimingLogger::ScopedTiming split("Dex Layout", timings_);
-  std::string error_msg;
-  std::string location(oat_dex_file->GetLocation());
-  std::unique_ptr<const DexFile> dex_file;
-  const ArtDexFileLoader dex_file_loader;
-  if (oat_dex_file->source_.IsZipEntry()) {
-    ZipEntry* zip_entry = oat_dex_file->source_.GetZipEntry();
-    MemMap mem_map;
-    {
-      TimingLogger::ScopedTiming extract("Unzip", timings_);
-      mem_map = zip_entry->ExtractToMemMap(location.c_str(), "classes.dex", &error_msg);
-    }
-    if (!mem_map.IsValid()) {
-      LOG(ERROR) << "Failed to extract dex file to mem map for layout: " << error_msg;
-      return false;
-    }
-    TimingLogger::ScopedTiming extract("Open", timings_);
-    dex_file = dex_file_loader.Open(location,
-                                    zip_entry->GetCrc32(),
-                                    std::move(mem_map),
-                                    /* verify */ true,
-                                    /* verify_checksum */ true,
-                                    &error_msg);
-  } else if (oat_dex_file->source_.IsRawFile()) {
-    File* raw_file = oat_dex_file->source_.GetRawFile();
-    int dup_fd = DupCloexec(raw_file->Fd());
-    if (dup_fd < 0) {
-      PLOG(ERROR) << "Failed to dup dex file descriptor (" << raw_file->Fd() << ") at " << location;
-      return false;
-    }
-    TimingLogger::ScopedTiming extract("Open", timings_);
-    dex_file = dex_file_loader.OpenDex(dup_fd, location,
-                                       /* verify */ true,
-                                       /* verify_checksum */ true,
-                                       /* mmap_shared */ false,
-                                       &error_msg);
-  } else {
-    // The source data is a vdex file.
-    CHECK(oat_dex_file->source_.IsRawData())
-        << static_cast<size_t>(oat_dex_file->source_.GetType());
-    const uint8_t* raw_dex_file = oat_dex_file->source_.GetRawData();
-    // Note: The raw data has already been checked to contain the header
-    // and all the data that the header specifies as the file size.
-    DCHECK(raw_dex_file != nullptr);
-    DCHECK(ValidateDexFileHeader(raw_dex_file, oat_dex_file->GetLocation()));
-    const UnalignedDexFileHeader* header = AsUnalignedDexFileHeader(raw_dex_file);
-    // Since the source may have had its layout changed, or may be quickened, don't verify it.
-    dex_file = dex_file_loader.Open(raw_dex_file,
-                                    header->file_size_,
-                                    location,
-                                    oat_dex_file->dex_file_location_checksum_,
-                                    nullptr,
-                                    /* verify */ false,
-                                    /* verify_checksum */ false,
-                                    &error_msg);
-  }
-  if (dex_file == nullptr) {
-    LOG(ERROR) << "Failed to open dex file for layout: " << error_msg;
-    return false;
-  }
-  Options options;
-  options.compact_dex_level_ = compact_dex_level_;
-  options.update_checksum_ = true;
-  DexLayout dex_layout(options, profile_compilation_info_, /*file*/ nullptr, /*header*/ nullptr);
-  const uint8_t* dex_src = nullptr;
-  {
-    TimingLogger::ScopedTiming extract("ProcessDexFile", timings_);
-    if (dex_layout.ProcessDexFile(location.c_str(),
-                                  dex_file.get(),
-                                  0,
-                                  &dex_container_,
-                                  &error_msg)) {
-      oat_dex_file->dex_sections_layout_ = dex_layout.GetSections();
-      // Dex layout can affect the size of the dex file, so we update here what we have set
-      // when adding the dex file as a source.
-      const UnalignedDexFileHeader* header =
-          AsUnalignedDexFileHeader(dex_container_->GetMainSection()->Begin());
-      oat_dex_file->dex_file_size_ = header->file_size_;
-      dex_src = dex_container_->GetMainSection()->Begin();
-    } else {
-      LOG(WARNING) << "Failed to run dex layout, reason:" << error_msg;
-      // Since we failed to convert the dex, just copy the input dex.
-      dex_src = dex_file->Begin();
-    }
-  }
-  {
-    TimingLogger::ScopedTiming extract("WriteDexFile", timings_);
-    if (!WriteDexFile(out, oat_dex_file, dex_src, /* update_input_vdex */ false)) {
-      return false;
-    }
-  }
-  if (dex_container_ != nullptr) {
-    // Clear the main section in case we write more data into the container.
-    dex_container_->GetMainSection()->Clear();
-  }
-  CHECK_EQ(oat_dex_file->dex_file_location_checksum_, dex_file->GetLocationChecksum());
   return true;
 }
 

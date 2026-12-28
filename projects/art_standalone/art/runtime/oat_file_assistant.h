@@ -400,9 +400,6 @@ class OatFileAssistant {
   // dex_location_ dex file.
   const std::vector<uint32_t>* GetRequiredDexChecksums();
 
-  // Validates the boot class path checksum of an OatFile.
-  bool ValidateBootClassPathChecksums(const OatFile& oat_file);
-
   // To implement Lock(), we lock a dummy file where the oat file would go
   // (adding ".flock" to the target file name) and retain the lock for the
   // remaining lifetime of the OatFileAssistant object.
@@ -438,9 +435,6 @@ class OatFileAssistant {
 
   // File descriptor corresponding to apk, dex file, or zip.
   int zip_fd_;
-
-  size_t cached_boot_class_path_checksum_component_count_ = 0u;
-  std::string cached_boot_class_path_checksums_;
 
   friend class OatFileAssistantTest;
 

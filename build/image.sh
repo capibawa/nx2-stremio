@@ -13,7 +13,7 @@ for n in z.namelist():
 P
 cp $O/{api-impl,ghax}.jar $S/$J/; python3 -I $TOP/build/image/store.py $B/gstub.jar $S/$J/gstub.jar .depend/
 aapt dump badging $TOP/out/downloads/stremio.apk > $S/app
-rm $S/usr/lib/java/dex/art/{apachehttp,apache-xml,core-junit,hamcrest,junit-runner}-hostdex.jar   # in libart's list, too, which leaves out what is not there; neither the app nor the layer uses them
+rm $S/usr/lib/java/dex/art/{apachehttp,apache-xml,core-junit,hamcrest,junit-runner}-hostdex.jar   # neither the app nor the layer uses them
 # one word in place of ICU's dictionary of Chinese and Japanese (1.5 MB), which only finds where a word ends when text is selected; without a file ICU stops
 W=android/icu/impl/data/icudt58b/brkitr/cjdict.dict; mkdir -p $S/dict/$(dirname $W); printf '\xef\xbb\xbf\xe4\xb8\x80\n' > $S/dict/word
 (cd $S/dict; gendict --uchars word $W)
@@ -23,7 +23,7 @@ for j in $S/usr/lib/java/dex/art/*.jar; do
 done; rm -r $S/{core.jar,skip,app,dict}
 for d in $J usr/lib/java/dex/art; do mkdir -p $S/$d/oat/arm64; done
 cp $O/api-impl.{odex,vdex} $S/$J/oat/arm64/; cp $O/core.{odex,vdex} $S/usr/lib/java/dex/art/oat/arm64/
-python3 -I $TOP/build/image/artpatch.py $R/usr/lib/art/libart.so $S/usr/lib/art/libart.so; cp $TOP/out/art/libartcore.so $S/usr/lib/art/   # artcore.cc
+rm $S/usr/lib/art/* $S/usr/lib/java/dex/art/natives/*; cp $TOP/out/art/lib{art,androidfw}.so $S/usr/lib/art/; cp $TOP/out/art/lib{javacore,openjdk}.so $S/usr/lib/java/dex/art/natives/   # art.sh
 python3 -I $TOP/build/image/muslpatch.py $S/lib/ld-musl-aarch64.so.1
 rm $S/usr/lib/libOpenSLES*; cp $B/libOpenSLES.so.1 $S/usr/lib/
 # wolfssl.sh: TLS with the processor's AES and SHA instructions, of its 3283 functions only what Java's side and stremio-start call
@@ -31,7 +31,7 @@ rm $S/usr/lib/libwolfssl.so*
 { echo '{ global:'; llvm-nm -Du --format=just-symbols $TOP/out/wolfssl/libwolfssljni.so $S/usr/bin/stremio-start | grep -E '^(wolf|wc_)' | sort -u | sed 's/$/;/'; echo 'local: *; };'; } > $S/map
 bash $TOP/build/cc64.sh -shared -Wl,--gc-sections,--version-script=$S/map,-soname,libwolfssl.so.47 -o $S/usr/lib/libwolfssl.so.47 -Wl,--whole-archive $TOP/out/wolfssl/objects.a -Wl,--no-whole-archive; rm $S/map
 cp $TOP/out/wolfssl/libwolfssljni.so $S/usr/lib/java/dex/art/natives/   # Java's side of it, which frees a connection only after the last call on it
-cp $TOP/out/libc/shim.so $S/usr/lib/libcshim.so.0; cp $TOP/out/libc/pthread.so $S/usr/lib/libpthread_bio.so.0; sed -i 's/^libc.so .*/libc.so             libcshim.so.0/' $S/usr/share/bionic_translation/cfg.d/bionic_translation.cfg
+cp $TOP/out/libc/shim.so $S/usr/lib/libcshim.so.0; cp $TOP/out/libc/pthread.so $S/usr/lib/libpthread_bio.so.0; sed -i 's/^libc.so .*/libc.so             libcshim.so.0\nliblog.so           libart.so/' $S/usr/share/bionic_translation/cfg.d/bionic_translation.cfg
 bash $TOP/build/image/missing.sh
 rm -rf $S/usr/lib/lib{EGL,GL,GLESv2}.so* $S/usr/lib/girepository-1.0 $S/usr/lib/gio; python3 -I $TOP/build/image/glstub.py $S   # gio: TLS and proxies for GLib's own connections, which nothing makes
 printf 'root:x:0:0:root:/root:/bin/sh\n' > $S/etc/passwd; echo 'root:x:0:' > $S/etc/group; echo 'nameserver 10.0.2.3' > $S/etc/resolv.conf; echo 127.0.0.1 localhost > $S/etc/hosts; echo 0123456789abcdef0123456789abcdef > $S/etc/machine-id
@@ -63,13 +63,12 @@ find $S/usr/bin $S/usr/sbin $S/bin $S/sbin $S/usr/libexec $S/usr/local -mindepth
 ( cd $S/usr/share && rm -rf $(ls | grep -vxE 'atl|bionic_translation|fontconfig|fonts|glib-2.0|gx|icu|X11|xkeyboard-config-2|zoneinfo') $(ls -d X11/* | grep -v X11/xkb) )   # GTK stops without a keyboard layout
 # of the layouts, what GTK's default (evdev, pc105, us) and gx's keyboard (keymap.xkb) are made of: xkbcli compile-keymap --verbose names them
 ( cd $S/usr/share/xkeyboard-config-2 && find . -type f | grep -vxE '\./(compat/.*|keycodes/(aliases|evdev)|rules/evdev|symbols/(inet|keypad|pc|srvr_ctrl|us)|types/.*)' | xargs rm; find . -type d -empty -delete )
-rm $S/usr/lib/art/libart-compiler.so   # dex2oat has the compiler in it (dex2oat.sh)
 rm -rf $S/lib/apk $S/usr/lib/apk $S/var/{log,lib,cache/apk} $S/lib/libapk*
 find $S/etc -mindepth 1 -maxdepth 1 | grep -vE '/(fonts|ssl|group|hosts|machine-id|passwd|resolv.conf)$' | xargs rm -r; find $S/etc/ssl -mindepth 1 -maxdepth 1 ! -name certs ! -name cert.pem -exec rm -r {} +
 python3 -I $TOP/build/image/used.py $S --delete | tail -3
-# symbols, and the tables for unwinding the stack (1.3 MB of the image) where no C++ exception is caught; those of libart and the layer stay, for a crash's log
+# symbols, and the tables for unwinding the stack (1.3 MB of the image) where no C++ exception is caught (a crash's log goes by the frame pointers)
 find $S/usr/lib $S/lib $S/usr/bin -type f -size +8k | while read f; do case $f in *.odex) continue;; esac; if [ "$(head -c4 $f | tail -c3)" = ELF ]; then llvm-strip --strip-unneeded $f
-	[[ $f = */libart.so || $f = */libtranslation_layer_main.so ]] || grep -qE '__cxa_begin_catch|_Unwind_RaiseException' $f || llvm-objcopy --remove-section=.eh_frame --remove-section=.eh_frame_hdr $f; fi; done
+	grep -qE '__cxa_begin_catch|_Unwind_RaiseException' $f || llvm-objcopy --remove-section=.eh_frame --remove-section=.eh_frame_hdr $f; fi; done
 sq() { rm -f $2; mksquashfs $1 $2 -comp zstd -Xcompression-level $3 -b 1M -all-root -no-xattrs -quiet -no-progress; }
 # the version, which has to be the console program's; which app stremio-start fetches, what dex2oat is told, and what the app has to be compiled for again
 mkdir $S/usr/share/stremio; sed -n 's/^#define GX_VERSION "\(.*\)"$/\1/p' $TOP/projects/chromium-nx/gx/version.h > $S/usr/share/stremio/version; cp $TOP/image/app $S/usr/share/stremio/app; cp $TOP/image/compiler $S/usr/share/stremio/compiler

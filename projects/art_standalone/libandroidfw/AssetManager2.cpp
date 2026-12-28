@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-#define ATRACE_TAG ATRACE_TAG_RESOURCES
 
 #include "androidfw/AssetManager2.h"
 
@@ -32,13 +31,6 @@
 #include "androidfw/ResourceUtils.h"
 #include "androidfw/Util.h"
 #include "utils/ByteOrder.h"
-#include "utils/Trace.h"
-
-#ifdef _WIN32
-#ifdef ERROR
-#undef ERROR
-#endif
-#endif
 
 namespace android {
 
@@ -486,7 +478,6 @@ std::set<AssetManager2::ApkAssetsPtr> AssetManager2::GetNonSystemOverlays() cons
 
 base::expected<std::set<ResTable_config>, IOError> AssetManager2::GetResourceConfigurations(
     bool exclude_system, bool exclude_mipmap) const {
-  ATRACE_NAME("AssetManager::GetResourceConfigurations");
   auto op = StartOperation();
 
   const auto non_system_overlays =
@@ -521,7 +512,6 @@ base::expected<std::set<ResTable_config>, IOError> AssetManager2::GetResourceCon
 
 std::set<std::string> AssetManager2::GetResourceLocales(bool exclude_system,
                                                         bool merge_equivalent_languages) const {
-  ATRACE_NAME("AssetManager::GetResourceLocales");
   auto op = StartOperation();
 
   std::set<std::string> locales;
@@ -564,7 +554,6 @@ std::unique_ptr<Asset> AssetManager2::Open(const std::string& filename, ApkAsset
 }
 
 std::unique_ptr<AssetDir> AssetManager2::OpenDir(const std::string& dirname) const {
-  ATRACE_NAME("AssetManager::OpenDir");
   auto op = StartOperation();
 
   std::string full_path = "assets/" + dirname;
@@ -1631,7 +1620,6 @@ static bool IsUndefined(const Res_value& value) {
 }
 
 base::expected<std::monostate, NullOrIOError> Theme::ApplyStyle(uint32_t resid, bool force) {
-  ATRACE_NAME("Theme::ApplyStyle");
 
   auto bag = asset_manager_->GetBag(resid);
   if (!bag.has_value()) {
@@ -1716,7 +1704,6 @@ base::expected<std::monostate, NullOrIOError> Theme::ApplyStyle(uint32_t resid, 
 
 void Theme::Rebase(AssetManager2* am, const uint32_t* style_ids, const uint8_t* force,
                    size_t style_count) {
-  ATRACE_NAME("Theme::Rebase");
   // Reset the entries without changing the vector capacity to prevent reallocations during
   // ApplyStyle.
   keys_.clear();

@@ -20,9 +20,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#if !defined(_WIN32)
 # include <pthread.h>
-#endif
 
 #include <utils/Errors.h>
 #include <utils/ThreadDefs.h>
@@ -30,8 +28,6 @@
 // ---------------------------------------------------------------------------
 namespace android {
 // ---------------------------------------------------------------------------
-
-#if !defined(_WIN32)
 
 /*
  * Simple mutex class.  The implementation is system-dependent.
@@ -116,8 +112,6 @@ inline status_t RWLock::tryWriteLock() {
 inline void RWLock::unlock() {
     pthread_rwlock_unlock(&mRWLock);
 }
-
-#endif // !defined(_WIN32)
 
 // ---------------------------------------------------------------------------
 }  // namespace android

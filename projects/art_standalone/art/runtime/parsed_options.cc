@@ -23,7 +23,6 @@
 
 // for dladdr
 #define _GNU_SOURCE
-#include <dlfcn.h>
 
 #include <android-base/logging.h>
 #include <android-base/strings.h>
@@ -248,6 +247,9 @@ std::unique_ptr<RuntimeParser> ParsedOptions::MakeParser(bool ignore_unrecognize
       .Define("-D_")
           .WithType<std::vector<std::string>>().AppendValues()
           .IntoKey(M::PropertiesList)
+      .Define("-Xjnigreflimit:_")
+          .WithType<unsigned int>()
+          .IntoKey(M::JniGlobalRefLimit)
       .Define("-Xjnitrace:_")
           .WithType<std::string>()
           .IntoKey(M::JniTrace)
@@ -380,7 +382,7 @@ std::unique_ptr<RuntimeParser> ParsedOptions::MakeParser(bool ignore_unrecognize
       .Ignore({
           "-ea", "-da", "-enableassertions", "-disableassertions", "--runtime-arg", "-esa",
           "-dsa", "-enablesystemassertions", "-disablesystemassertions", "-Xrs", "-Xint:_",
-          "-Xdexopt:_", "-Xnoquithandler", "-Xjnigreflimit:_", "-Xgenregmap", "-Xnogenregmap",
+          "-Xdexopt:_", "-Xnoquithandler", "-Xgenregmap", "-Xnogenregmap",
           "-Xverifyopt:_", "-Xcheckdexsum", "-Xincludeselectedop", "-Xjitop:_",
           "-Xincludeselectedmethod", "-Xjitthreshold:_",
           "-Xjitblocking", "-Xjitmethod:_", "-Xjitclass:_", "-Xjitoffset:_",
@@ -573,43 +575,14 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
     args.SetIfMissing(M::BootClassPath, ParseStringList<':'>::Split(env_bcp));
   }
 
-  // if we didn't get bootclasspath via env either, use the default (seems weird to hardcode this, but openjdk does it as well)
-  if(!args.Exists(M::BootClassPath)) {
-    Dl_info libart_so_dl_info;
-    // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-    dladdr(art_sigsegv_fault, &libart_so_dl_info);
-    // make sure we didn't get NULL
-    if(libart_so_dl_info.dli_fname) {
-      // it's simpler if we can modify the string, so strdup it
-      char *path_to_jars = "/../java/dex/art/";
-      char *libart_so_full_path = malloc(strlen(libart_so_dl_info.dli_fname) + strlen(path_to_jars) + 1); // overallocating but that's fine
-      strcpy(libart_so_full_path, libart_so_dl_info.dli_fname);
-      *strrchr(libart_so_full_path, '/') = '\0'; // now we should have something like /usr/lib64/art
-      strcat(libart_so_full_path, path_to_jars);
-      char *bootclasspath_prefix = realpath(libart_so_full_path, NULL);
-      free(libart_so_full_path);
-      std::string bootclasspath_final = (std::string)
-                                        bootclasspath_prefix + "/core-oj-hostdex.jar"      + ':' +
-                                        bootclasspath_prefix + "/apachehttp-hostdex.jar"   + ':' +
-                                        bootclasspath_prefix + "/apache-xml-hostdex.jar"   + ':' +
-                                        bootclasspath_prefix + "/bouncycastle-hostdex.jar" + ':' +
-                                        bootclasspath_prefix + "/core-junit-hostdex.jar"   + ':' +
-                                        bootclasspath_prefix + "/core-libart-hostdex.jar"  + ':' +
-                                        bootclasspath_prefix + "/hamcrest-hostdex.jar"     + ':' +
-                                        bootclasspath_prefix + "/junit-runner-hostdex.jar" + ':' +
-                                        bootclasspath_prefix + "/okhttp-hostdex.jar"       + ':' +
-                                        bootclasspath_prefix + "/wolfssljni-hostdex.jar";
-      free(bootclasspath_prefix);
-
-      if(args.Exists(M::BootClassPath_a))
-        bootclasspath_final = bootclasspath_final + ':' + *args.Get(M::BootClassPath_a);
-
-      args.SetIfMissing(M::BootClassPath, ParseStringList<':'>::Split(bootclasspath_final));
-    } else {
-      fprintf(stderr, "bootclasspath wasn't provided on cmdline, wasn't provided by env, and we failed "
-                      "to get the full path to libart.so in order to construct the default bootclasspath;\n"
-                      "expect a failure when trying to run something\n");
+  // Else the core library's jars where the console has them.
+  if (!args.Exists(M::BootClassPath)) {
+    std::vector<std::string> jars;
+    for (const char* name : {"core-oj", "bouncycastle", "core-libart", "okhttp", "wolfssljni"}) {
+      jars.push_back(std::string(kCoreLibraryFolder) + name + "-hostdex.jar");
     }
+    if (args.Exists(M::BootClassPath_a)) jars.push_back(*args.Get(M::BootClassPath_a));
+    args.Set(M::BootClassPath, ParseStringList<':'>::Split(android::base::Join(jars, ':')));
   }
 
   // Set a default class path if we didn't get an explicit one via command line.
@@ -687,28 +660,7 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
   }
 
   if (!args.Exists(M::CompilerCallbacksPtr) && !args.Exists(M::Image)) {
-    const char* android_root = getenv("ANDROID_ROOT");
-    std::string image = "";
-    if(!android_root) {
-      Dl_info libart_so_dl_info;
-      // art_sigsegv_fault chosen arbitrarily, what matters is that it's a symbol exported by by libart.so
-      dladdr(art_sigsegv_fault, &libart_so_dl_info);
-      // make sure we didn't get NULL
-      if(libart_so_dl_info.dli_fname) {
-        // it's simpler if we can modify the string, so strdup it
-        char *libart_so_full_path = strdup(libart_so_dl_info.dli_fname);
-        *strrchr(libart_so_full_path, '/') = '\0'; // now we should have something like /usr/lib64/art
-        image += libart_so_full_path;
-        image += "/../java/dex/art/oat/boot.art";
-        free(libart_so_full_path);
-      } else {
-        image += "/tmp";
-      }
-    } else { // if ANDROID_ROOT is set, don't clobber the home directory
-      image += android_root;
-      image += "/framework/boot.art";
-    }
-    args.Set(M::Image, image);
+    args.Set(M::Image, std::string(kCoreLibraryFolder) + "oat/boot.art");  // the console has none
   }
 
   // 0 means no growth limit, and growth limit should be always <= heap size

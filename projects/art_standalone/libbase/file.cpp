@@ -33,17 +33,7 @@
 #include <string>
 #include <vector>
 
-#if defined(__APPLE__)
-#include <mach-o/dyld.h>
-#endif
-#if defined(_WIN32)
-#include <direct.h>
-#include <windows.h>
-#define O_NOFOLLOW 0
-#define OS_PATH_SEPARATOR '\\'
-#else
 #define OS_PATH_SEPARATOR '/'
-#endif
 
 #include "android-base/logging.h"  // and must be after windows.h for ERROR
 #include "android-base/macros.h"   // For TEMP_FAILURE_RETRY on Darwin.
@@ -51,52 +41,6 @@
 #include "android-base/utf8.h"
 
 namespace {
-
-#ifdef _WIN32
-static int mkstemp(char* name_template, size_t size_in_chars) {
-  std::wstring path;
-  CHECK(android::base::UTF8ToWide(name_template, &path))
-      << "path can't be converted to wchar: " << name_template;
-  if (_wmktemp_s(path.data(), path.size() + 1) != 0) {
-    return -1;
-  }
-
-  // Use open() to match the close() that TemporaryFile's destructor does.
-  // Use O_BINARY to match base file APIs.
-  int fd = _wopen(path.c_str(), O_CREAT | O_EXCL | O_RDWR | O_BINARY, S_IRUSR | S_IWUSR);
-  if (fd < 0) {
-    return -1;
-  }
-
-  std::string path_utf8;
-  CHECK(android::base::WideToUTF8(path, &path_utf8)) << "path can't be converted to utf8";
-  CHECK(strcpy_s(name_template, size_in_chars, path_utf8.c_str()) == 0)
-      << "utf8 path can't be assigned back to name_template";
-
-  return fd;
-}
-
-static char* mkdtemp(char* name_template, size_t size_in_chars) {
-  std::wstring path;
-  CHECK(android::base::UTF8ToWide(name_template, &path))
-      << "path can't be converted to wchar: " << name_template;
-
-  if (_wmktemp_s(path.data(), path.size() + 1) != 0) {
-    return nullptr;
-  }
-
-  if (_wmkdir(path.c_str()) != 0) {
-    return nullptr;
-  }
-
-  std::string path_utf8;
-  CHECK(android::base::WideToUTF8(path, &path_utf8)) << "path can't be converted to utf8";
-  CHECK(strcpy_s(name_template, size_in_chars, path_utf8.c_str()) == 0)
-      << "utf8 path can't be assigned back to name_template";
-
-  return name_template;
-}
-#endif
 
 std::string GetSystemTempDir() {
 #if defined(__ANDROID__)
@@ -108,22 +52,6 @@ std::string GetSystemTempDir() {
   // Tests running in app context can't access /data/local/tmp,
   // so try current directory if /data/local/tmp is not accessible.
   return ".";
-#elif defined(_WIN32)
-  wchar_t tmp_dir_w[MAX_PATH];
-  DWORD result = GetTempPathW(std::size(tmp_dir_w), tmp_dir_w);  // checks TMP env
-  CHECK_NE(result, 0ul) << "GetTempPathW failed, error: " << GetLastError();
-  CHECK_LT(result, std::size(tmp_dir_w)) << "path truncated to: " << result;
-
-  // GetTempPath() returns a path with a trailing slash, but init()
-  // does not expect that, so remove it.
-  if (tmp_dir_w[result - 1] == L'\\') {
-    tmp_dir_w[result - 1] = L'\0';
-  }
-
-  std::string tmp_dir;
-  CHECK(android::base::WideToUTF8(tmp_dir_w, &tmp_dir)) << "path can't be converted to utf8";
-
-  return tmp_dir;
 #else
   const auto* tmpdir = getenv("TMPDIR");
   if (tmpdir == nullptr) tmpdir = "/tmp";
@@ -158,11 +86,7 @@ int TemporaryFile::release() {
 
 void TemporaryFile::init(const std::string& tmp_dir) {
   snprintf(path, sizeof(path), "%s%cTemporaryFile-XXXXXX", tmp_dir.c_str(), OS_PATH_SEPARATOR);
-#if defined(_WIN32)
-  fd = mkstemp(path, sizeof(path));
-#else
   fd = mkstemp(path);
-#endif
 }
 
 TemporaryDir::TemporaryDir() {
@@ -202,11 +126,7 @@ TemporaryDir::~TemporaryDir() {
 
 bool TemporaryDir::init(const std::string& tmp_dir) {
   snprintf(path, sizeof(path), "%s%cTemporaryDir-XXXXXX", tmp_dir.c_str(), OS_PATH_SEPARATOR);
-#if defined(_WIN32)
-  return (mkdtemp(path, sizeof(path)) != nullptr);
-#else
   return (mkdtemp(path) != nullptr);
-#endif
 }
 
 namespace android {
@@ -277,7 +197,6 @@ static bool CleanUpAfterFailedWrite(const std::string& path) {
   return false;
 }
 
-#if !defined(_WIN32)
 bool WriteStringToFile(const std::string& content, const std::string& path,
                        mode_t mode, uid_t owner, gid_t group,
                        bool follow_symlinks) {
@@ -305,7 +224,6 @@ bool WriteStringToFile(const std::string& content, const std::string& path,
   }
   return true;
 }
-#endif
 
 bool WriteStringToFile(const std::string& content, const std::string& path,
                        bool follow_symlinks) {
@@ -333,40 +251,6 @@ bool ReadFully(borrowed_fd fd, void* data, size_t byte_count) {
   }
   return true;
 }
-
-#if defined(_WIN32)
-// Windows implementation of pread. Note that this DOES move the file descriptors read position,
-// but it does so atomically.
-static ssize_t pread(borrowed_fd fd, void* data, size_t byte_count, off64_t offset) {
-  DWORD bytes_read;
-  OVERLAPPED overlapped;
-  memset(&overlapped, 0, sizeof(OVERLAPPED));
-  overlapped.Offset = static_cast<DWORD>(offset);
-  overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
-  if (!ReadFile(reinterpret_cast<HANDLE>(_get_osfhandle(fd.get())), data,
-                static_cast<DWORD>(byte_count), &bytes_read, &overlapped)) {
-    // In case someone tries to read errno (since this is masquerading as a POSIX call)
-    errno = EIO;
-    return -1;
-  }
-  return static_cast<ssize_t>(bytes_read);
-}
-
-static ssize_t pwrite(borrowed_fd fd, const void* data, size_t byte_count, off64_t offset) {
-  DWORD bytes_written;
-  OVERLAPPED overlapped;
-  memset(&overlapped, 0, sizeof(OVERLAPPED));
-  overlapped.Offset = static_cast<DWORD>(offset);
-  overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
-  if (!WriteFile(reinterpret_cast<HANDLE>(_get_osfhandle(fd.get())), data,
-                 static_cast<DWORD>(byte_count), &bytes_written, &overlapped)) {
-    // In case someone tries to read errno (since this is masquerading as a POSIX call)
-    errno = EIO;
-    return -1;
-  }
-  return static_cast<ssize_t>(bytes_written);
-}
-#endif
 
 bool ReadFullyAtOffset(borrowed_fd fd, void* data, size_t byte_count, off64_t offset) {
   uint8_t* p = reinterpret_cast<uint8_t*>(data);
@@ -411,14 +295,8 @@ bool WriteFully(borrowed_fd fd, const void* data, size_t byte_count) {
 
 bool RemoveFileIfExists(const std::string& path, std::string* err) {
   struct stat st;
-#if defined(_WIN32)
-  // TODO: Windows version can't handle symbolic links correctly.
-  int result = stat(path.c_str(), &st);
-  bool file_type_removable = (result == 0 && S_ISREG(st.st_mode));
-#else
   int result = lstat(path.c_str(), &st);
   bool file_type_removable = (result == 0 && (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)));
-#endif
   if (result == -1) {
     if (errno == ENOENT || errno == ENOTDIR) return true;
     if (err != nullptr) *err = strerror(errno);
@@ -442,7 +320,6 @@ bool RemoveFileIfExists(const std::string& path, std::string* err) {
   return true;
 }
 
-#if !defined(_WIN32)
 bool Readlink(const std::string& path, std::string* result) {
   result->clear();
 
@@ -464,9 +341,7 @@ bool Readlink(const std::string& path, std::string* result) {
     buf.resize(buf.size() * 2);
   }
 }
-#endif
 
-#if !defined(_WIN32)
 bool Realpath(const std::string& path, std::string* result) {
   result->clear();
 
@@ -483,28 +358,11 @@ bool Realpath(const std::string& path, std::string* result) {
   free(realpath_buf);
   return true;
 }
-#endif
 
 std::string GetExecutablePath() {
 #if defined(__linux__)
   std::string path;
   android::base::Readlink("/proc/self/exe", &path);
-  return path;
-#elif defined(__APPLE__)
-  char path[PATH_MAX + 1];
-  uint32_t path_len = sizeof(path);
-  int rc = _NSGetExecutablePath(path, &path_len);
-  if (rc < 0) {
-    std::unique_ptr<char> path_buf(new char[path_len]);
-    _NSGetExecutablePath(path_buf.get(), &path_len);
-    return path_buf.get();
-  }
-  return path;
-#elif defined(_WIN32)
-  char path[PATH_MAX + 1];
-  DWORD result = GetModuleFileName(NULL, path, sizeof(path) - 1);
-  if (result == 0 || result == sizeof(path) - 1) return "";
-  path[PATH_MAX - 1] = 0;
   return path;
 #elif defined(__EMSCRIPTEN__)
   abort();
@@ -517,32 +375,6 @@ std::string GetExecutableDirectory() {
   return Dirname(GetExecutablePath());
 }
 
-#if defined(_WIN32)
-std::string Basename(std::string_view path) {
-  // TODO: how much of this is actually necessary for mingw?
-
-  // Copy path because basename may modify the string passed in.
-  std::string result(path);
-
-  // Use lock because basename() may write to a process global and return a
-  // pointer to that. Note that this locking strategy only works if all other
-  // callers to basename in the process also grab this same lock, but its
-  // better than nothing.  Bionic's basename returns a thread-local buffer.
-  static std::mutex& basename_lock = *new std::mutex();
-  std::lock_guard<std::mutex> lock(basename_lock);
-
-  // Note that if std::string uses copy-on-write strings, &str[0] will cause
-  // the copy to be made, so there is no chance of us accidentally writing to
-  // the storage for 'path'.
-  char* name = basename(&result[0]);
-
-  // In case basename returned a pointer to a process global, copy that string
-  // before leaving the lock.
-  result.assign(name);
-
-  return result;
-}
-#else
 // Copied from bionic so that Basename() below can be portable and thread-safe.
 static int _basename_r(const char* path, size_t path_size, char* buffer, size_t buffer_size) {
   const char* startp = nullptr;
@@ -600,34 +432,7 @@ std::string Basename(std::string_view path) {
   const auto size = _basename_r(path.data(), path.size(), buf, sizeof(buf));
   return size > 0 ? std::string(buf, size) : std::string();
 }
-#endif
 
-#if defined(_WIN32)
-std::string Dirname(std::string_view path) {
-  // TODO: how much of this is actually necessary for mingw?
-
-  // Copy path because dirname may modify the string passed in.
-  std::string result(path);
-
-  // Use lock because dirname() may write to a process global and return a
-  // pointer to that. Note that this locking strategy only works if all other
-  // callers to dirname in the process also grab this same lock, but its
-  // better than nothing.  Bionic's dirname returns a thread-local buffer.
-  static std::mutex& dirname_lock = *new std::mutex();
-  std::lock_guard<std::mutex> lock(dirname_lock);
-
-  // Note that if std::string uses copy-on-write strings, &str[0] will cause
-  // the copy to be made, so there is no chance of us accidentally writing to
-  // the storage for 'path'.
-  char* parent = dirname(&result[0]);
-
-  // In case dirname returned a pointer to a process global, copy that string
-  // before leaving the lock.
-  result.assign(parent);
-
-  return result;
-}
-#else
 // Copied from bionic so that Dirname() below can be portable and thread-safe.
 static int _dirname_r(const char* path, size_t path_size, char* buffer, size_t buffer_size) {
   const char* endp = nullptr;
@@ -692,7 +497,6 @@ std::string Dirname(std::string_view path) {
   const auto size = _dirname_r(path.data(), path.size(), buf, sizeof(buf));
   return size > 0 ? std::string(buf, size) : std::string();
 }
-#endif
 
 }  // namespace base
 }  // namespace android

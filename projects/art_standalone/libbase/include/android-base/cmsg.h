@@ -29,8 +29,6 @@
 namespace android {
 namespace base {
 
-#if !defined(_WIN32)
-
 // Helpers for sending and receiving file descriptors across Unix domain sockets.
 //
 // The cmsg(3) API is very hard to get right, with multiple landmines that can
@@ -99,8 +97,6 @@ ssize_t ReceiveFileDescriptors(borrowed_fd sock, void* data, size_t len, Args&&.
   }
   return rc;
 }
-
-#endif
 
 }  // namespace base
 }  // namespace android

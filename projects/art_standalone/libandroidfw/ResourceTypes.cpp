@@ -58,15 +58,6 @@ using namespace std::literals;
 
 namespace android {
 
-#if defined(_WIN32)
-#undef  nhtol
-#undef  htonl
-#define ntohl(x)    ( ((x) << 24) | (((x) >> 24) & 255) | (((x) << 8) & 0xff0000) | (((x) >> 8) & 0xff00) )
-#define htonl(x)    ntohl(x)
-#define ntohs(x)    ( (((x) << 8) & 0xff00) | (((x) >> 8) & 255) )
-#define htons(x)    ntohs(x)
-#endif
-
 #define IDMAP_MAGIC             0x504D4449
 
 #define APP_PACKAGE_ID      0x7f
@@ -1990,41 +1981,6 @@ status_t ResXMLTree::validateNode(const ResXMLTree_node* node) const
 
     return err;
 
-#if 0
-    const bool isStart = dtohs(node->header.type) == RES_XML_START_ELEMENT_TYPE;
-
-    const uint16_t headerSize = dtohs(node->header.headerSize);
-    const uint32_t size = dtohl(node->header.size);
-
-    if (headerSize >= (isStart ? sizeof(ResXMLTree_attrNode) : sizeof(ResXMLTree_node))) {
-        if (size >= headerSize) {
-            if (((const uint8_t*)node) <= (mDataEnd-size)) {
-                if (!isStart) {
-                    return NO_ERROR;
-                }
-                if ((((size_t)dtohs(node->attributeSize))*dtohs(node->attributeCount))
-                        <= (size-headerSize)) {
-                    return NO_ERROR;
-                }
-                ALOGW("Bad XML block: node attributes use 0x%x bytes, only have 0x%x bytes\n",
-                        ((int)dtohs(node->attributeSize))*dtohs(node->attributeCount),
-                        (int)(size-headerSize));
-                return BAD_TYPE;
-            }
-            ALOGW("Bad XML block: node at 0x%x extends beyond data end 0x%x\n",
-                    (int)(((const uint8_t*)node)-((const uint8_t*)mHeader)), (int)mSize);
-            return BAD_TYPE;
-        }
-        ALOGW("Bad XML block: node at 0x%x header size 0x%x smaller than total size 0x%x\n",
-                (int)(((const uint8_t*)node)-((const uint8_t*)mHeader)),
-                (int)headerSize, (int)size);
-        return BAD_TYPE;
-    }
-    ALOGW("Bad XML block: node at 0x%x header size 0x%x too small\n",
-            (int)(((const uint8_t*)node)-((const uint8_t*)mHeader)),
-            (int)headerSize);
-    return BAD_TYPE;
-#endif
 }
 
 // --------------------------------------------------------------------
@@ -5914,12 +5870,6 @@ bool ResTable::stringToValue(Res_value* outValue, String16* outString,
                     accessor->reportError(accessorCookie, "Color value not valid --"
                             " must be #rgb, #argb, #rrggbb, or #aarrggbb");
                 }
-                #if 0
-                fprintf(stderr, "%s: Color ID %s value %s is not valid\n",
-                        "Resource File", //(const char*)in->getPrintableSource(),
-                        String8(*curTag).c_str(),
-                        String8(s, len).c_str());
-                #endif
                 return false;
             }
         }
@@ -6107,12 +6057,6 @@ bool ResTable::stringToValue(Res_value* outValue, String16* outString,
                 if (!Res_INTERNALID(bag->map.name.ident)) {
                     //printf("Trying attr #%08x\n", bag->map.name.ident);
                     if (getResourceName(bag->map.name.ident, false, &rname)) {
-                        #if 0
-                        printf("Matching %s against %s (0x%08x)\n",
-                               String8(s, len).c_str(),
-                               String8(rname.name, rname.nameLen).c_str(),
-                               bag->map.name.ident);
-                        #endif
                         if (strzcmp16(s, len, rname.name, rname.nameLen) == 0) {
                             outValue->dataType = bag->map.value.dataType;
                             outValue->data = bag->map.value.data;
@@ -6160,12 +6104,6 @@ bool ResTable::stringToValue(Res_value* outValue, String16* outString,
                     if (!Res_INTERNALID(bagi->map.name.ident)) {
                         //printf("Trying attr #%08x\n", bagi->map.name.ident);
                         if (getResourceName(bagi->map.name.ident, false, &rname)) {
-                            #if 0
-                            printf("Matching %s against %s (0x%08x)\n",
-                                   String8(start,pos-start).c_str(),
-                                   String8(rname.name, rname.nameLen).c_str(),
-                                   bagi->map.name.ident);
-                            #endif
                             if (strzcmp16(start, pos-start, rname.name, rname.nameLen) == 0) {
                                 outValue->data |= bagi->map.value.data;
                                 break;

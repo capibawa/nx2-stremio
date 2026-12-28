@@ -22,9 +22,7 @@
 #include <sys/types.h>
 #include <time.h>
 
-#if !defined(_WIN32)
 # include <pthread.h>
-#endif
 
 #include <utils/Errors.h>
 #include <utils/Mutex.h>
@@ -83,16 +81,10 @@ public:
     void broadcast();
 
 private:
-#if !defined(_WIN32)
     pthread_cond_t mCond;
-#else
-    void*   mState;
-#endif
 };
 
 // ---------------------------------------------------------------------------
-
-#if !defined(_WIN32)
 
 inline Condition::Condition() : Condition(PRIVATE) {
 }
@@ -155,8 +147,6 @@ inline void Condition::signal() {
 inline void Condition::broadcast() {
     pthread_cond_broadcast(&mCond);
 }
-
-#endif // !defined(_WIN32)
 
 // ---------------------------------------------------------------------------
 }  // namespace android

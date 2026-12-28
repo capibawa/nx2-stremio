@@ -19,7 +19,6 @@
 //
 
 #define LOG_TAG "asset"
-#define ATRACE_TAG ATRACE_TAG_RESOURCES
 //#define LOG_NDEBUG 0
 
 #include <androidfw/Asset.h>
@@ -35,10 +34,7 @@
 #include <utils/String8.h>
 #include <utils/threads.h>
 #include <utils/Timers.h>
-#include <utils/Trace.h>
-#ifndef _WIN32
 #include <sys/file.h>
-#endif
 
 #include <assert.h>
 #include <dirent.h>
@@ -285,10 +281,6 @@ bool AssetManager::addOverlayPath(const String8& packagePath, int32_t* cookie)
     oap.path = overlayPath;
     oap.type = ::getFileType(overlayPath.c_str());
     oap.idmap = idmapPath;
-#if 0
-    ALOGD("Overlay added: targetPath=%s overlayPath=%s idmapPath=%s\n",
-            targetPath.c_str(), overlayPath.c_str(), idmapPath.c_str());
-#endif
     mAssetPaths.add(oap);
     *cookie = static_cast<int32_t>(mAssetPaths.size());
 
@@ -547,7 +539,6 @@ bool AssetManager::appendPathToResTable(asset_path& ap, bool appAsLib) const {
     ResTable* sharedRes = NULL;
     bool shared = true;
     bool onlyEmptyResources = true;
-    ATRACE_NAME(ap.path.c_str());
     Asset* idmap = openIdmapLocked(ap);
     size_t nextEntryIdx = mResources->getTableCount();
     ALOGV("Looking for resource asset in '%s'\n", ap.path.c_str());
@@ -671,7 +662,6 @@ const ResTable* AssetManager::getResTable(bool required) const
 
 void AssetManager::updateResourceParamsLocked() const
 {
-    ATRACE_CALL();
     ResTable* res = mResources;
     if (!res) {
         return;
@@ -709,12 +699,10 @@ void AssetManager::addSystemOverlays(const char* pathOverlaysList,
         return;
     }
 
-#ifndef _WIN32
     if (TEMP_FAILURE_RETRY(flock(fileno(fin), LOCK_SH)) != 0) {
         fclose(fin);
         return;
     }
-#endif
     char buf[1024];
     while (fgets(buf, sizeof(buf), fin)) {
         // format of each line:
@@ -747,9 +735,7 @@ void AssetManager::addSystemOverlays(const char* pathOverlaysList,
         }
     }
 
-#ifndef _WIN32
     TEMP_FAILURE_RETRY(flock(fileno(fin), LOCK_UN));
-#endif
     fclose(fin);
 }
 
@@ -1002,15 +988,6 @@ AssetDir* AssetManager::openDir(const char* dirName)
         }
     }
 
-#if 0
-    printf("FILE LIST:\n");
-    for (i = 0; i < (size_t) pMergedInfo->size(); i++) {
-        printf(" %d: (%d) '%s'\n", i,
-            pMergedInfo->itemAt(i).getFileType(),
-            (const char*) pMergedInfo->itemAt(i).getFileName());
-    }
-#endif
-
     pDir->setFileList(pMergedInfo);
     return pDir;
 }
@@ -1050,15 +1027,6 @@ AssetDir* AssetManager::openNonAssetDir(const int32_t cookie, const char* dirNam
             scanAndMergeDirLocked(pMergedInfo, ap, NULL, dirName);
         }
     }
-
-#if 0
-    printf("FILE LIST:\n");
-    for (i = 0; i < (size_t) pMergedInfo->size(); i++) {
-        printf(" %d: (%d) '%s'\n", i,
-            pMergedInfo->itemAt(i).getFileType(),
-            (const char*) pMergedInfo->itemAt(i).getFileName());
-    }
-#endif
 
     pDir->setFileList(pMergedInfo);
     return pDir;
@@ -1388,26 +1356,6 @@ void AssetManager::mergeInfoLocked(SortedVector<AssetDir::FileInfo>* pMergedInfo
     *pMergedInfo = *pNewSorted;
     delete pNewSorted;
 
-#if 0       // for Vector, rather than SortedVector
-    int i, j;
-    for (i = pContents->size() -1; i >= 0; i--) {
-        bool add = true;
-
-        for (j = pMergedInfo->size() -1; j >= 0; j--) {
-            /* case-sensitive comparisons, to behave like UNIX fs */
-            if (strcmp(pContents->itemAt(i).mFileName,
-                       pMergedInfo->itemAt(j).mFileName) == 0)
-            {
-                /* match, don't add this entry */
-                add = false;
-                break;
-            }
-        }
-
-        if (add)
-            pMergedInfo->add(pContents->itemAt(i));
-    }
-#endif
 }
 
 /*

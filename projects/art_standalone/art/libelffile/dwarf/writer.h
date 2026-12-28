@@ -18,6 +18,7 @@
 #define ART_LIBELFFILE_DWARF_WRITER_H_
 
 #include <type_traits>
+#include <cstring>
 #include <vector>
 
 #include <android-base/logging.h>

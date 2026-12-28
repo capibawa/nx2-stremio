@@ -32,12 +32,10 @@
 #include <time.h>
 #include <sys/types.h>
 #include <unistd.h>
-#ifdef HAVE_PTHREADS
 #include <pthread.h>
-#endif
 #include <stdarg.h>
 
-#include <log/uio.h>
+#include <sys/uio.h>
 #include <log/logd.h>
 
 #ifdef __cplusplus

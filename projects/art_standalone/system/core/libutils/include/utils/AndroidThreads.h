@@ -20,9 +20,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#if !defined(_WIN32)
 # include <pthread.h>
-#endif
 
 #include <utils/ThreadDefs.h>
 

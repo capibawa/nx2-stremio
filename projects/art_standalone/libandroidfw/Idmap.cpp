@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-#define ATRACE_TAG ATRACE_TAG_RESOURCES
 
 #include "androidfw/Idmap.h"
 
@@ -26,13 +25,6 @@
 #include "androidfw/ResourceTypes.h"
 #include "androidfw/Util.h"
 #include "utils/ByteOrder.h"
-#include "utils/Trace.h"
-
-#ifdef _WIN32
-#ifdef ERROR
-#undef ERROR
-#endif
-#endif
 
 using ::android::base::StringPrintf;
 
@@ -280,7 +272,6 @@ LoadedIdmap::LoadedIdmap(const std::string& idmap_path, const Idmap_header* head
       idmap_last_mod_time_(getFileModDate(idmap_fd_.get())) {}
 
 std::unique_ptr<LoadedIdmap> LoadedIdmap::Load(StringPiece idmap_path, StringPiece idmap_data) {
-  ATRACE_CALL();
   size_t data_size = idmap_data.size();
   auto data_ptr = reinterpret_cast<const uint8_t*>(idmap_data.data());
 
