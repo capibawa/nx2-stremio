@@ -1,3 +1,5 @@
+#include <GL/gl.h>
+
 #include "defines.h"
 #include "util.h"
 #include <GLES3/gl3.h>

@@ -8,8 +8,6 @@ public class AudioManager {
 
 	public static final int STREAM_MUSIC = 0x3;
 
-	private native void nativeSetStreamVolume(int volume);
-
 	public boolean isBluetoothA2dpOn() {
 		return false;
 	}
@@ -89,9 +87,7 @@ public class AudioManager {
 		return false;
 	}
 
-	public void setStreamVolume(int streamType, int index, int flags) {
-		nativeSetStreamVolume(index);
-	}
+	public void setStreamVolume(int streamType, int index, int flags) {}
 
 	public boolean isStreamMute(int streamType) {
 		return false;

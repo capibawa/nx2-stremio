@@ -262,8 +262,8 @@ static void run(void *arg)
 	static char *guest_env[] = {
 		zone, language, "PATH=/bin:/usr/bin", "HOME=/root", "TMPDIR=/tmp",
 		"LD_LIBRARY_PATH=/usr/lib/java/dex/android_translation_layer/natives:/usr/lib/art:/usr/lib",
-		"ANDROID_APP_DATA_DIR=/root/d", "ATL_SKIP_NATIVES_EXTRACTION=1",
-		"ATL_DISABLE_WINDOW_DECORATIONS=1", "ATL_IS_TELEVISION=1", "XDG_RUNTIME_DIR=/run", "WAYLAND_DISPLAY=wayland-0",
+		"ANDROID_APP_DATA_DIR=/root/d",
+		"XDG_RUNTIME_DIR=/run", "WAYLAND_DISPLAY=wayland-0",
 		"GDK_BACKEND=wayland", "GSK_RENDERER=cairo", "GTK_A11Y=none", "GSETTINGS_BACKEND=memory",
 		"NODE_OPTIONS=--jitless", "GIO_USE_NETWORK_MONITOR=base",
 		"GX_VERSION=" GX_VERSION,   /* stremio-start compares the image's */

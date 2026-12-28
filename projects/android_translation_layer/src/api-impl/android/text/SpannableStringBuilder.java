@@ -16,7 +16,6 @@
 
 package android.text;
 
-import android.atl.annotation.Export;
 import android.graphics.Paint;
 import android.os.Build;
 import android.util.Log;
@@ -45,7 +44,6 @@ public class SpannableStringBuilder implements CharSequence, GetChars, Spannable
 	 * Create a new SpannableStringBuilder containing a copy of the
 	 * specified text, including its spans if any.
 	 */
-	@Export
 	public SpannableStringBuilder(CharSequence text) {
 		this(text, 0, text.length());
 	}

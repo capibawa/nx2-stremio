@@ -1,80 +1,36 @@
 package android.content;
 
-import android.R;
-import android.app.Activity;
-import android.app.ActivityManager;
-import android.app.AlarmManager;
-import android.app.AppOpsManager;
 import android.app.Application;
-import android.app.ContextImpl;
-import android.app.KeyguardManager;
-import android.app.NotificationManager;
-import android.app.Service;
 import android.app.SharedPreferencesImpl;
-import android.app.StatusBarManager;
-import android.app.UiModeManager;
-import android.app.job.JobScheduler;
 import android.atl.ATLLoadedApp;
 import android.atl.annotation.Export;
-import android.bluetooth.BluetoothManager;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.PackageParser;
 import android.content.res.AssetManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
-import android.content.res.XmlResourceParser;
 import android.database.DatabaseErrorHandler;
 import android.database.sqlite.SQLiteDatabase;
 import android.graphics.drawable.Drawable;
-import android.hardware.SensorManager;
-import android.hardware.display.ColorDisplayManager;
-import android.hardware.display.DisplayManager;
-import android.hardware.input.InputManager;
-import android.hardware.usb.UsbManager;
-import android.location.LocationManager;
-import android.media.AudioManager;
-import android.media.MediaRouter;
-import android.net.ConnectivityManager;
 import android.net.Uri;
-import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Message;
-import android.os.Messenger;
-import android.os.ParcelFileDescriptor;
-import android.os.PowerManager;
-import android.os.RemoteException;
-import android.os.UserManager;
-import android.os.Vibrator;
-import android.telephony.TelephonyManager;
 import android.util.AttributeSet;
-import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.Slog;
 import android.view.Display;
 import android.system.ErrnoException;
 import android.system.Os;
-import android.view.LayoutInflater;
-import android.view.WindowManagerImpl;
-import android.view.accessibility.AccessibilityManager;
-import android.view.accessibility.CaptioningManager;
-import android.view.inputmethod.InputMethodManager;
 import dalvik.system.CloseGuard;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
-import java.security.Provider;
-import java.security.Security;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TimeZone;
@@ -95,8 +51,6 @@ public abstract class Context {
 	public static final String POWER_SERVICE = "power";
 	public static final String VIBRATOR_SERVICE = "vibrator";
 	public static final String WINDOW_SERVICE = "window";
-
-	public static Vibrator vibrator;
 
 	public static PackageManager package_manager;
 	public static Configuration sys_config;
@@ -126,31 +80,9 @@ public abstract class Context {
 		application_info.dataDir = Environment.getExternalStorageDirectory().getAbsolutePath();
 		application_info.nativeLibraryDir = (new File(Environment.getExternalStorageDirectory(), "lib")).getAbsolutePath();
 		package_manager = new PackageManager();
-
-		Provider provider = new Provider("AndroidKeyStore", 1.0, "Android KeyStore provider") {};
-		provider.put("KeyStore.AndroidKeyStore", "android.security.keystore.AndroidKeyStore");
-		provider.put("KeyGenerator.AES", "android.security.keystore.KeyGenerator$AES");
-		provider.put("KeyGenerator.HmacSHA512", "android.security.keystore.KeyGenerator$HmacSHA512");
-		Security.addProvider(provider);
-
-		for (PackageParser.Activity receiver : primary_application.pkg.receivers) {
-			if (receiver.intents == null)
-				continue;
-			for (PackageParser.ActivityIntentInfo intent : receiver.intents) {
-				if (intent.matchAction("org.unifiedpush.android.connector.MESSAGE")) {
-					nativeExportUnifiedPush(application_info.packageName);
-					break;
-				}
-			}
-		}
 	}
 
 	protected static native void native_updateConfig(Configuration config);
-	protected static native void nativeOpenFile(int fd);
-	protected static native void nativeShareFile(String text, int fd);
-	private static native void nativeExportUnifiedPush(String packageName);
-	private static native void nativeRegisterUnifiedPush(String token, String application);
-	protected static native void nativeStartExternalService(Intent service);
 
 	private static void setTimeZone(String zone) throws ErrnoException {
 		/* Java opens its time zones once, below this folder. For the rest it stays unset:
@@ -403,10 +335,8 @@ public abstract class Context {
 		}
 	}
 
-	@Export
 	public abstract ClassLoader getClassLoader();
 
-	@Export
 	public abstract ComponentName startService(Intent intent);
 
 	// TODO: do these both work? make them look more alike
@@ -438,33 +368,6 @@ public abstract class Context {
 
 	public abstract boolean bindService(final Intent intent, final ServiceConnection serviceConnection, int flags);
 
-	/* For use from native code */
-	@Export
-	static Activity resolveActivityInternal(Intent intent) throws ReflectiveOperationException {
-		String className = null;
-		ATLLoadedApp primary = ATLLoadedApp.getPrimaryApplication();
-		if (intent.getComponent() != null) {
-			className = intent.getComponent().getClassName();
-		} else {
-			int best_score = -5;
-			for (PackageParser.Activity activity : primary.pkg.activities) {
-				for (PackageParser.IntentInfo intentInfo : activity.intents) {
-					int score = intentInfo.match(intent.getAction(), intent.getType(), intent.getScheme(), intent.getData(), intent.getCategories(), "Context");
-					if (score > best_score && score > 0) {
-						className = activity.className;
-						best_score = score;
-					}
-				}
-			}
-		}
-		if (className != null) {
-			return Activity.internalCreateActivity(className, primary.getNativeWindow(), intent);
-		} else {
-			return null;
-		}
-	}
-
-	@Export
 	public abstract void startActivity(Intent intent);
 
 	public void startActivity(Intent intent, Bundle options) {
@@ -515,11 +418,7 @@ public abstract class Context {
 		return databaseFile;
 	}
 
-	@Export
 	public void sendBroadcast(Intent intent) {
-		if ("org.unifiedpush.android.distributor.REGISTER".equals(intent.getAction())) {
-			nativeRegisterUnifiedPush(intent.getStringExtra("token"), intent.getStringExtra("application"));
-		}
 		for (IntentFilter filter : receiverMap.keySet()) {
 			if (filter.matchAction(intent.getAction())) {
 				receiverMap.get(filter).onReceive(this, intent);

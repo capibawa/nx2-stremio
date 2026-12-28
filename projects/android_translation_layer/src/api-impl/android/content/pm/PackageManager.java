@@ -1882,15 +1882,9 @@ public class PackageManager {
 			// (until we find apps that refuse to launch without being lied to anyway)
 			case "android.permission.ACCESS_FINE_LOCATION":
 			case "android.permission.ACCESS_COARSE_LOCATION":
-				if (System.getenv("ATL_UGLY_ENABLE_LOCATION") != null)
-					return PERMISSION_GRANTED;
-				else
-					return PERMISSION_DENIED;
+				return PERMISSION_DENIED;
 			case "android.permission.RECORD_AUDIO":
-				if (System.getenv("ATL_UGLY_ENABLE_MICROPHONE") != null)
-					return PERMISSION_GRANTED;
-				else
-					return PERMISSION_DENIED;
+				return PERMISSION_DENIED;
 			default:
 				System.out.println("PackageManager.checkPermission: >" + permName + "< not handled\n");
 				return PERMISSION_DENIED;
@@ -2189,12 +2183,12 @@ public class PackageManager {
 			case "android.hardware.touchscreen.multitouch.distinct":
 				return true;
 			case FEATURE_AUTOMOTIVE:
-				return System.getenv("ATL_IS_AUTOMOTIVE") != null;
+				return false;
 			case FEATURE_LEANBACK:
 			case FEATURE_TELEVISION:
-				return System.getenv("ATL_IS_TELEVISION") != null;
+				return true;
 			case FEATURE_WATCH:
-				return System.getenv("ATL_IS_WATCH") != null;
+				return false;
 			case "android.hardware.rotaryencoder.lowres":
 				return false;
 			default:
@@ -2411,11 +2405,6 @@ public class PackageManager {
 	 */
 	public List<ResolveInfo> queryBroadcastReceivers(Intent intent,
 	                                                 int flags) {
-		if ("org.unifiedpush.android.distributor.REGISTER".equals(intent.getAction())) {
-			ResolveInfo ri = new ResolveInfo();
-			ri.activityInfo.exported = true;
-			return Arrays.asList(ri);
-		}
 		return new ArrayList<ResolveInfo>();
 	}
 

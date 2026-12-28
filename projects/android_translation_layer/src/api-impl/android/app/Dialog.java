@@ -180,7 +180,6 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 		return nativeIsShowing(nativePtr);
 	}
 
-	@Export
 	public void dismiss() {
 		System.out.println("dismissing the Dialog " + Dialog.this);
 		if (Looper.myLooper() == Looper.getMainLooper()) {

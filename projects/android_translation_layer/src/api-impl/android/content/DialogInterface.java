@@ -19,7 +19,6 @@ public interface DialogInterface {
 		void onDismiss(DialogInterface dialog);
 	}
 	public interface OnClickListener {
-		@Export
 		void onClick(DialogInterface dialog, int which);
 	}
 	public interface OnShowListener {

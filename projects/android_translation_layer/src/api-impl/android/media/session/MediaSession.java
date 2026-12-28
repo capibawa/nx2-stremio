@@ -3,7 +3,6 @@ package android.media.session;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.PendingIntent;
-import android.atl.annotation.Export;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
@@ -21,7 +20,6 @@ public class MediaSession {
 	/** the one whose player gets the media keys */
 	private static MediaSession active;
 
-	private List<QueueItem> queue;
 	private Callback callback;
 	private PlaybackState state;
 
@@ -51,7 +49,6 @@ public class MediaSession {
 
 	public void setCallback(Callback callback) {
 		this.callback = callback;
-		nativeSetCallback(callback);
 	}
 
 	public void setMediaButtonReceiver(PendingIntent pendingIntent) {}
@@ -70,26 +67,11 @@ public class MediaSession {
 
 	public void setPlaybackState(PlaybackState state) {
 		this.state = state;
-		String title = null;
-		String subTitle = null;
-		String artUrl = null;
-		if (queue != null)
-			for (QueueItem item : queue) {
-				if (item.id == state.activeQueueItemId) {
-					title = item.description.title.toString();
-					subTitle = item.description.subtitle.toString();
-					artUrl = item.description.iconUri == null ? null : item.description.iconUri.toString();
-					break;
-				}
-			}
-		nativeSetState(state.state, state.actions, state.position, state.updateTime, title, subTitle, artUrl);
 	}
 
 	public void setMetadata(MediaMetadata metadata) {}
 
-	public void setQueue(List<QueueItem> queue) {
-		this.queue = queue;
-	}
+	public void setQueue(List<QueueItem> queue) {}
 
 	public void release() {
 		if (isActive())
@@ -127,8 +109,6 @@ public class MediaSession {
 	public void setRatingType(int ratingType) {}
 
 	public void setQueueTitle(CharSequence title) {}
-	protected native void nativeSetState(int state, long actions, long position, long updateTime, String title, String subTitle, String artUrl);
-	protected native void nativeSetCallback(Callback callback);
 
 	public abstract static class Callback {
 		public Callback() {}
@@ -145,7 +125,6 @@ public class MediaSession {
 
 		public void onPrepareFromUri(Uri uri, Bundle extras) {}
 
-		@Export
 		public void onPlay() {}
 
 		public void onPlayFromSearch(String query, Bundle extras) {}
@@ -156,7 +135,6 @@ public class MediaSession {
 
 		public void onSkipToQueueItem(long id) {}
 
-		@Export
 		public void onPause() {}
 
 		public void onSkipToNext() {}
@@ -169,7 +147,6 @@ public class MediaSession {
 
 		public void onStop() {}
 
-		@Export
 		public void onSeekTo(long pos) {}
 
 		//public void onSetRating(@NonNull Rating rating) {}

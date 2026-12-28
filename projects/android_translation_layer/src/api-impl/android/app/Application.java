@@ -3,58 +3,12 @@ package android.app;
 import android.R;
 import android.atl.ATLLoadedApp;
 import android.atl.annotation.Export;
-import android.content.Context;
 import android.content.ContextWrapper;
-import android.content.pm.PackageParser;
 import android.content.res.Configuration;
 import android.os.Bundle;
 
 public class Application extends ContextWrapper implements android.content.ComponentCallbacks2 {
 	public long native_window;
-
-	@Export
-	private String get_app_icon_path() {
-		String icon_path = null;
-		try {
-			icon_path = getString(this.get_atl_loaded_app().pkg.applicationInfo.icon);
-		} catch (android.content.res.Resources.NotFoundException e) {
-			e.printStackTrace();
-		}
-		if (icon_path == null) {
-			icon_path = getString(R.mipmap.sym_def_app_icon);
-		} else if (icon_path.endsWith(".xml")) {
-			icon_path = null;
-		}
-		return icon_path;
-	}
-
-	@Export
-	private long get_app_icon_paintable() {
-		return getPackageManager().getApplicationIcon(this.get_atl_loaded_app().pkg.applicationInfo).paintable;
-	}
-
-	@Export
-	String get_app_label() {
-		return getString(this.get_atl_loaded_app().pkg.applicationInfo.labelRes);
-	}
-
-	@Export
-	String get_supported_mime_types() {
-		StringBuilder mimeTypes = new StringBuilder();
-		for (PackageParser.Activity activity : this.get_atl_loaded_app().pkg.activities) {
-			if (activity.intents == null)
-				continue;
-			for (PackageParser.IntentInfo intent : activity.intents) {
-				for (int i = 0; i < intent.countDataSchemes(); i++) {
-					String scheme = intent.getDataScheme(i);
-					// ignore http and https, as there is no way to only handle specific hosts in a .desktop file
-					if (!"http".equals(scheme) && !"https".equals(scheme))
-						mimeTypes.append("x-scheme-handler/").append(intent.getDataScheme(i)).append(";");
-				}
-			}
-		}
-		return (mimeTypes.length() == 0) ? null : mimeTypes.toString();
-	}
 
 	public interface ActivityLifecycleCallbacks {
 		void onActivityCreated(Activity activity, Bundle savedInstanceState);

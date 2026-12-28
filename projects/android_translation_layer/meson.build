@@ -27,22 +27,6 @@ marshal_files = gnome.genmarshal('marshal',
 	internal: true,
 )
 
-mpris = gnome.gdbus_codegen('mpris-dbus',
-                            'src/api-impl-jni/media/org.mpris.MediaPlayer2.xml',
-                            interface_prefix: 'org.mpris')
-portal_openuri = gnome.gdbus_codegen('portal-openuri',
-                                     'src/api-impl-jni/content/org.freedesktop.portal.OpenURI.xml',
-                                     interface_prefix: 'org.freedesktop.portal')
-portal_email = gnome.gdbus_codegen('portal-email',
-                                   'src/api-impl-jni/content/org.freedesktop.portal.Email.xml',
-                                   interface_prefix: 'org.freedesktop.portal')
-unifiedpush_distributor = gnome.gdbus_codegen('unifiedpush-distributor',
-                                              'src/api-impl-jni/content/org.unifiedpush.Distributor1.xml',
-                                              interface_prefix: 'org.unifiedpush')
-unifiedpush_connector = gnome.gdbus_codegen('unifiedpush-connector',
-                                            'src/api-impl-jni/content/org.unifiedpush.Connector1.xml',
-                                            interface_prefix: 'org.unifiedpush')
-
 # framework-res.apk, first: aapt writes R.java, too
 subdir('res/framework-res')
 
@@ -110,15 +94,12 @@ libandroid_so = shared_library('android', [
                                           install: true,
                                           soversion: 0,
                                           dependencies: [
-                                          	dependency('gtk4'), dependency('jni'), dependency('vulkan'), dependency('openxr').partial_dependency(includes: true),
+                                          	dependency('gtk4'), dependency('jni'),
                                           	art_incdir_dep, upcalls_header
                                           ],
                                           link_with: [ gxhost ],
                                           c_args: [
                                           	'-D_LARGEFILE64_SOURCE',
-                                          ],
-                                          link_args : [
-                                          	'-Wl,-z,lazy',  # outdated Nvidia driver version 340 lacks EGL symbols
                                           ])
 
 wayland_protos_dep = dependency('wayland-protocols', version: '>=1.12')
@@ -132,18 +113,13 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	'src/api-impl-jni/android_os_Environment.c',
                                                                   	'src/api-impl-jni/android_os_MessageQueue.c',
                                                                   	'src/api-impl-jni/android_os_SystemClock.c',
-                                                                  	'src/api-impl-jni/android_os_Vibrator.c',
                                                                   	'src/api-impl-jni/android_util_Log.c',
                                                                   	'src/api-impl-jni/android_view_Window.c',
-                                                                  	'src/api-impl-jni/accounts/android_accounts_AccountManager.c',
                                                                   	'src/api-impl-jni/app/android_app_Activity.c',
                                                                   	'src/api-impl-jni/app/android_app_Dialog.c',
-                                                                  	'src/api-impl-jni/app/android_app_NotificationManager.c',
                                                                         'src/api-impl-jni/android_inputmethodservice_InputMethodService.c',
                                                                   	'src/api-impl-jni/AssetInputStream.c',
-                                                                  	'src/api-impl-jni/audio/android_media_AudioManager.c',
                                                                   	'src/api-impl-jni/audio/android_media_AudioTrack.c',
-                                                                  	'src/api-impl-jni/audio/audio.c',
                                                                   	'src/api-impl-jni/com_google_android_gles_jni_GLImpl.c',
                                                                   	'src/api-impl-jni/content/android_content_ClipboardManager.c',
                                                                   	'src/api-impl-jni/content/android_content_ContentResolver.c',
@@ -168,16 +144,10 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	'src/api-impl-jni/graphics/android_view_RenderNode.c',
                                                                   	'src/api-impl-jni/graphics/android_graphics_drawable_Drawable.c',
                                                                   	'src/api-impl-jni/graphics/android_graphics_drawable_NinePatchDrawable.c',
-                                                                  	'src/api-impl-jni/location/android_location_LocationManager.c',
                                                                   	'src/api-impl-jni/media/android_media_MediaCodec.c',
                                                                   	'src/api-impl-jni/media/android_media_MediaPlayer.c',
-                                                                  	'src/api-impl-jni/media/android_media_session_MediaSession.c',
                                                                   	'src/api-impl-jni/net/android_net_ConnectivityManager.c',
-                                                                  	'src/api-impl-jni/os/android_atl_GVariantBuilderParcel.c',
-                                                                  	'src/api-impl-jni/os/android_atl_GVariantIterParcel.c',
                                                                   	'src/api-impl-jni/os/android_os_Process.c',
-                                                                  	'src/api-impl-jni/security/android_security_keystore_AndroidKeyStore.c',
-                                                                  	'src/api-impl-jni/sensors/android_hardware_SensorManager.c',
                                                                   	'src/api-impl-jni/text/android_text_Layout.c',
                                                                   	'src/api-impl-jni/util.c',
                                                                   	'src/api-impl-jni/handle_cache.c',
@@ -200,11 +170,6 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   	'src/api-impl-jni/widgets/android_widget_Spinner.c',
                                                                   	'src/api-impl-jni/widgets/android_widget_SeekBar.c',
                                                                   	'src/api-impl-jni/widgets/android_widget_TextView.c',
-                                                                  	mpris,
-                                                                  	portal_openuri,
-                                                                  	portal_email,
-                                                                  	unifiedpush_distributor,
-                                                                  	unifiedpush_connector,
                                                                         wl_proto_headers,
                                                                         wl_proto_sources,
                                                                   ] + marshal_files,
@@ -214,14 +179,11 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   install_rpath: '$ORIGIN/:' + get_option('prefix') / get_option('libdir') / 'art',
                                                                   dependencies: [
                                                                   	dependency('gtk4', version: '>=4.14'), dependency('gl'), dependency('egl'), dependency('wayland-client'), dependency('jni'),
-                                                                  	dependency('libportal'), dependency('sqlite3'), dependency('libavcodec', version: '>=59'), dependency('libdrm'),
-                                                                  	dependency('gudev-1.0'), dependency('libswscale'), dependency('libsecret-1'), dependency('fontconfig'), dependency('pangoft2'), dependency('libwebp'), dependency('libjpeg'),
+                                                                  	dependency('sqlite3'), dependency('libavcodec', version: '>=59'), dependency('libdrm'),
+                                                                  	dependency('libswscale'), dependency('fontconfig'), dependency('pangoft2'), dependency('libwebp'), dependency('libjpeg'),
                                                                         libart_dep, wayland_protos_dep, upcalls_header
                                                                   ],
                                                                   link_with: [ libandroid_so, gxhost ],
-                                                                  link_args: [
-                                                                  	'-lasound'
-                                                                  ],
                                                                   c_args: [
                                                                   	'-D_LARGEFILE64_SOURCE',
                                                                   ])
@@ -231,8 +193,6 @@ resources = gnome.compile_resources('com.gitlab.android_translation_layer.androi
 
 executable('android-translation-layer', [
                                         	'src/main-executable/main.c',
-                                        	'src/main-executable/actions.c',
-                                        	'src/main-executable/back_button.c',
                                         	'src/main-executable/bionic_compat.c',
                                         	'src/main-executable/libc_bio_path_overrides.c',
                                         	resources
@@ -240,7 +200,7 @@ executable('android-translation-layer', [
                                         include_directories: shared_includes_dir,
                                         install: true,
                                         dependencies: [
-                                        	dependency('gtk4'), dependency('jni'), declare_dependency(link_with: libtranslationlayer_so), libart_dep, dependency('dl'), libdl_bio_dep, libc_bio_dep, dependency('libportal'), dependency('fontconfig'), upcalls_header
+                                        	dependency('gtk4'), dependency('jni'), declare_dependency(link_with: libtranslationlayer_so), libart_dep, dependency('dl'), libdl_bio_dep, libc_bio_dep, dependency('fontconfig'), upcalls_header
                                         ],
                                         link_args: [
                                         	'-rdynamic'

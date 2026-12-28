@@ -1,8 +1,5 @@
 package android.hardware;
 
-import android.location.Location;
-import android.location.LocationListener;
-import android.location.LocationManager;
 import android.os.Handler;
 import java.util.Arrays;
 import java.util.List;
@@ -20,21 +17,7 @@ public class SensorManager {
 	}
 
 	public boolean registerListener(final SensorEventListener listener, final Sensor sensor, int samplingPeriodUs) {
-		switch (sensor.getType()) {
-			case Sensor.TYPE_ORIENTATION:
-				new LocationManager().requestLocationUpdates(null, 0, 0, new LocationListener() {
-					@Override
-					public void onLocationChanged(Location location) {
-						listener.onSensorChanged(new SensorEvent(new float[] {location.getBearing()}, sensor));
-					}
-				});
-				return true;
-			case Sensor.TYPE_ACCELEROMETER:
-				register_accelerometer_listener_native(listener, sensor, samplingPeriodUs);
-				return true;
-			default:
-				return false;
-		}
+		return false;
 	}
 
 	public void unregisterListener(final SensorEventListener listener) {
@@ -42,10 +25,7 @@ public class SensorManager {
 	}
 
 	public void unregisterListener(final SensorEventListener listener, Sensor sensor) {
-		System.out.println("STUB: andoroid.hw.SensorManager.unregisterListener");
 	}
-
-	native void register_accelerometer_listener_native(SensorEventListener listener, Sensor sensor, int sampling_period);
 
 	public List<Sensor> getSensorList(int type) {
 		return Arrays.asList(getDefaultSensor(type));

@@ -45,7 +45,6 @@ public class PopupWindow {
 	private OnDismissListener onDismissListener;
 
 	public interface OnDismissListener {
-		@Export
 		public void onDismiss();
 	}
 

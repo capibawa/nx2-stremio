@@ -615,75 +615,21 @@ public class PackageParser {
 
 			Certificate[] certs = null;
 
-			if ((flags & PARSE_IS_SYSTEM) != 0 || System.getenv("ATL_VALIDATE_CERTS") == null) {
-				// If this package comes from the system image, then we
-				// can trust it...  we'll just use the AndroidManifest.xml
-				// to retrieve its signatures, not validating all of the
-				// files.
-				JarEntry jarEntry = jarFile.getJarEntry(ANDROID_MANIFEST_FILENAME);
-				certs = loadCertificates(jarFile, jarEntry, readBuffer);
-				if (certs == null) {
-					Slog.e(TAG, "Package " + pkg.packageName + " has no certificates at entry " + jarEntry.getName() + "; ignoring!");
-					jarFile.close();
-					mParseError = PackageManager.INSTALL_PARSE_FAILED_NO_CERTIFICATES;
-					return false;
-				}
-				if (DEBUG_JAR) {
-					Slog.i(TAG, "File " + mArchiveSourcePath + ": entry=" + jarEntry + " certs=" + (certs != null ? certs.length : 0));
-					if (certs != null) {
-						final int N = certs.length;
-						for (int i = 0; i < N; i++) {
-							Slog.i(TAG, "  Public key: " + certs[i].getPublicKey().getEncoded() + " " + certs[i].getPublicKey());
-						}
-					}
-				}
-			} else {
-				Enumeration<JarEntry> entries = jarFile.entries();
-				while (entries.hasMoreElements()) {
-					final JarEntry je = entries.nextElement();
-					if (je.isDirectory())
-						continue;
-
-					final String name = je.getName();
-
-					if (name.startsWith("META-INF/") && !"META-INF/MANIFEST.MF".equals(name)) // MANIFEST.MF is always trusted, get certificate from it
-						continue;
-
-					if (ANDROID_MANIFEST_FILENAME.equals(name)) {
-						pkg.manifestDigest =
-						    ManifestDigest.fromInputStream(jarFile.getInputStream(je));
-					}
-
-					final Certificate[] localCerts = loadCertificates(jarFile, je, readBuffer);
-					if (DEBUG_JAR) {
-						Slog.i(TAG, "File " + mArchiveSourcePath + " entry " + je.getName() + ": certs=" + certs + " (" + (certs != null ? certs.length : 0) + ")");
-					}
-
-					if (localCerts == null) {
-						// Slog.e(TAG, "Package " + pkg.packageName + " has no certificates at entry " + je.getName() + "; ignoring!");
-						// jarFile.close();
-						// mParseError = PackageManager.INSTALL_PARSE_FAILED_NO_CERTIFICATES;
-						// return false;
-					} else if (certs == null) {
-						certs = localCerts;
-					} else {
-						// Ensure all certificates match.
-						for (int i = 0; i < certs.length; i++) {
-							boolean found = false;
-							for (int j = 0; j < localCerts.length; j++) {
-								if (certs[i] != null
-								    && certs[i].equals(localCerts[j])) {
-									found = true;
-									break;
-								}
-							}
-							if (!found || certs.length != localCerts.length) {
-								Slog.e(TAG, "Package " + pkg.packageName + " has mismatched certificates at entry " + je.getName() + "; ignoring!");
-								jarFile.close();
-								mParseError = PackageManager.INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES;
-								return false;
-							}
-						}
+			// the console program has checked the whole file: here just the manifest's signature is read
+			JarEntry jarEntry = jarFile.getJarEntry(ANDROID_MANIFEST_FILENAME);
+			certs = loadCertificates(jarFile, jarEntry, readBuffer);
+			if (certs == null) {
+				Slog.e(TAG, "Package " + pkg.packageName + " has no certificates at entry " + jarEntry.getName() + "; ignoring!");
+				jarFile.close();
+				mParseError = PackageManager.INSTALL_PARSE_FAILED_NO_CERTIFICATES;
+				return false;
+			}
+			if (DEBUG_JAR) {
+				Slog.i(TAG, "File " + mArchiveSourcePath + ": entry=" + jarEntry + " certs=" + (certs != null ? certs.length : 0));
+				if (certs != null) {
+					final int N = certs.length;
+					for (int i = 0; i < N; i++) {
+						Slog.i(TAG, "  Public key: " + certs[i].getPublicKey().getEncoded() + " " + certs[i].getPublicKey());
 					}
 				}
 			}

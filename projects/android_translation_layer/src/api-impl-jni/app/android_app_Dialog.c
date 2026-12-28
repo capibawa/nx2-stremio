@@ -57,8 +57,7 @@ JNIEXPORT jlong JNICALL Java_android_app_Dialog_nativeInit(JNIEnv *env, jobject 
 	GtkWidget *decor_view = GTK_WIDGET(_PTR(decor_view_ptr));
 	GtkWidget *dialog = gtk_window_new();
 	gtk_window_set_transient_for(GTK_WINDOW(dialog), window);
-	if (getenv("ATL_DISABLE_WINDOW_DECORATIONS"))
-		gtk_window_set_decorated(GTK_WINDOW(dialog), FALSE);
+	gtk_window_set_decorated(GTK_WINDOW(dialog), FALSE);
 	gtk_window_set_child(GTK_WINDOW(dialog), gtk_widget_get_parent(decor_view));
 	jobject this_ref = _REF(this);
 	g_signal_connect(GTK_WINDOW(dialog), "close-request", G_CALLBACK(on_close_request), this_ref);

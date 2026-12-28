@@ -14,7 +14,6 @@
  * the License.
  */
 package android.view.inputmethod;
-import android.atl.annotation.Export;
 import android.os.Bundle;
 import android.view.KeyEvent;
 
@@ -61,7 +60,6 @@ public interface InputConnection {
 	 * @return Returns the text before the cursor position; the length of the
 	 * returned text might be less than <var>n</var>.
 	 */
-	@Export
 	public CharSequence getTextBeforeCursor(int n, int flags);
 
 	/**
@@ -79,7 +77,6 @@ public interface InputConnection {
 	 * @return Returns the text after the cursor position; the length of the
 	 * returned text might be less than <var>n</var>.
 	 */
-	@Export
 	public CharSequence getTextAfterCursor(int n, int flags);
 	/**
 	 * Gets the selected text, if any.
@@ -152,7 +149,6 @@ public interface InputConnection {
 	 * @return Returns true on success, false if the input connection is no longer
 	 * valid.
 	 */
-	@Export
 	public boolean deleteSurroundingText(int beforeLength, int afterLength);
 	/**
 	 * Set composing text around the current cursor position with the given text,
@@ -216,7 +212,6 @@ public interface InputConnection {
 	 * @return Returns true on success, false if the input connection is no longer
 	 * valid.
 	 */
-	@Export
 	public boolean commitText(CharSequence text, int newCursorPosition);
 	/**
 	 * Commit a completion the user has selected from the possible ones

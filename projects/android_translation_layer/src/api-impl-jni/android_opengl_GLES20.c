@@ -365,7 +365,7 @@ JNIEXPORT void JNICALL Java_android_opengl_GLES20_glGenFramebuffers__I_3II(JNIEn
 
 JNIEXPORT void JNICALL Java_android_opengl_GLES20_glBindFramebuffer(JNIEnv *env, jclass this, jint target, jint framebuffer)
 {
-	bionic_glBindFramebuffer((GLenum)target, (GLuint)framebuffer);
+	glBindFramebuffer((GLenum)target, (GLuint)framebuffer);
 }
 
 JNIEXPORT void JNICALL Java_android_opengl_GLES20_glFramebufferTexture2D(JNIEnv *env, jclass this, jint target, jint attachment, jint textarget, jint texture, jint level)

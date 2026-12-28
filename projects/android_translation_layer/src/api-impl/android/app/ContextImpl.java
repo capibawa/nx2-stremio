@@ -1,6 +1,5 @@
 package android.app;
 
-import android.accounts.AccountManager;
 import android.annotation.Nullable;
 import android.annotation.UnsupportedAppUsage;
 import android.app.SearchManager;
@@ -24,7 +23,6 @@ import android.location.LocationManager;
 import android.media.AudioManager;
 import android.media.MediaRouter;
 import android.net.ConnectivityManager;
-import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.*;
 import android.os.storage.StorageManager;
@@ -39,8 +37,6 @@ import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebView;
-import java.io.FileNotFoundException;
-import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 
 public final class ContextImpl extends Context {
@@ -160,12 +156,8 @@ public final class ContextImpl extends Context {
 				return new AudioManager();
 			case "activity":
 				return new ActivityManager();
-			case "account":
-				return AccountManager.get(this);
 			case "usb":
 				return new UsbManager();
-			case "vibrator":
-				return (vibrator != null) ? vibrator : (vibrator = new Vibrator());
 			case "power":
 				return new PowerManager();
 			case "display":
@@ -245,67 +237,14 @@ public final class ContextImpl extends Context {
 	}
 
 	public ComponentName startService(Intent intent) {
-		// One way Messenger interface for GCM. Request per intent and response per Messenger.
-		// Wrap the response part in a BroadcastReceiver for compatibility with our gcm_service
-		if ("com.google.android.c2dm.intent.REGISTER".equals(intent.getAction()) && intent.getParcelableExtra("google.messenger") instanceof Messenger) {
-			final Messenger messenger = (Messenger)intent.getParcelableExtra("google.messenger");
-			this.registerReceiver(new BroadcastReceiver() {
-				@Override
-				public void onReceive(Context context, Intent resultIntent) {
-					try {
-						messenger.send(Message.obtain(null, 0, resultIntent));
-					} catch (RemoteException e) {
-						e.printStackTrace();
-					}
-				}
-			}, new IntentFilter("com.google.android.c2dm.intent.REGISTRATION"));
-		}
 		ATLLoadedApp targetApp = this.atl_get_intent_target(intent);
-		// Cloud Messaging (c2dm) intents should always be started using DBus. Delivering them to the in process gstub is pointless
-		if (targetApp == null || (intent.getAction() != null && intent.getAction().startsWith("com.google.android.c2dm"))) {
-			// External package. Try to start using DBus Action
-			if (intent.getPackage() != null)
-				nativeStartExternalService(intent);
+		if (targetApp == null)
 			return null;
-		}
 		return targetApp.startOrBindService(intent, null);
 	}
 
 	@Override
 	public boolean bindService(Intent intent, ServiceConnection serviceConnection, int flags) {
-		// Two way Messenger interface for GCM. Request and response are send over Messenger.
-		// Wrap it on top of the old intent interface for compatibility with our gcm_service
-		if ("com.google.android.c2dm.intent.REGISTER".equals(intent.getAction())) {
-			Messenger requestMessenger = new Messenger(new Handler(Looper.getMainLooper()) {
-				@Override
-				public void handleMessage(Message requestMessage) {
-					int request_id = requestMessage.arg1;
-					Messenger responseMessenger = requestMessage.replyTo;
-					registerReceiver(new BroadcastReceiver() {
-						@Override
-						public void onReceive(Context context, Intent responseIntent) {
-							try {
-								// map response Intent to Message
-								Message responseMessage = Message.obtain(null, 0, request_id, 0);
-								Bundle data = new Bundle();
-								data.putBundle("data", responseIntent.getExtras());
-								responseMessage.setData(data);
-								responseMessenger.send(responseMessage);
-							} catch (RemoteException e) {
-								e.printStackTrace();
-							}
-						}
-					}, new IntentFilter("com.google.android.c2dm.intent.REGISTRATION"));
-					// map request Message to Intent
-					Intent requestIntent = new Intent("com.google.android.c2dm.intent.REGISTER");
-					requestIntent.setPackage("com.google.android.gms");
-					requestIntent.putExtras(requestMessage.getData().getBundle("data"));
-					nativeStartExternalService(requestIntent);
-				}
-			});
-			serviceConnection.onServiceConnected(intent.getComponent(), requestMessenger.getBinder());
-			return true;
-		}
 		ATLLoadedApp targetApp = this.atl_get_intent_target(intent);
 		if (targetApp == null) {
 			return false;
@@ -324,49 +263,8 @@ public final class ContextImpl extends Context {
 		if (intent.getComponent() != null) {
 			className = intent.getComponent().getClassName();
 		} else {
-			if (intent.getAction() != null && intent.getAction().equals("android.intent.action.SEND")) {
-				Slog.i(TAG, "sharing intent via composeMail: " + intent);
-				String text = intent.getStringExtra("android.intent.extra.TEXT");
-				ParcelFileDescriptor fd = null;
-				if (intent.hasExtra(Intent.EXTRA_STREAM)) {
-					try {
-						fd = getContentResolver().openFileDescriptor((Uri)intent.getParcelableExtra(Intent.EXTRA_STREAM), "r");
-					} catch (FileNotFoundException e) {
-						e.printStackTrace();
-					}
-				}
-				final ParcelFileDescriptor fd_final = fd;
-				Runnable runnable = new Runnable() {
-					@Override
-					public void run() {
-						nativeShareFile(text, fd_final != null ? fd_final.getFd() : -1);
-						if (fd_final != null) {
-							try {
-								fd_final.close();
-							} catch (IOException e) {
-								e.printStackTrace();
-							}
-						}
-					}
-				};
-				if (Looper.myLooper() == Looper.getMainLooper()) {
-					runnable.run();
-				} else {
-					new Handler(Looper.getMainLooper()).post(runnable);
-				}
-				return;
-			} else if (intent.getData() != null) {
+			if (intent.getData() != null) {
 				Slog.i(TAG, "starting extern activity with intent: " + intent);
-				if (intent.getData().getScheme().equals("content")) {
-					try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(intent.getData(), "r")) {
-						if (fd != null) {
-							nativeOpenFile(fd.getFd());
-							return;
-						}
-					} catch (IOException e) {
-						e.printStackTrace();
-					}
-				}
 				String scheme = intent.getData().getScheme();
 				if ("android.intent.action.VIEW".equals(intent.getAction()) && intent.getType() == null && ("https".equals(scheme) || "http".equals(scheme))) {
 					showPage(intent.getData().toString());

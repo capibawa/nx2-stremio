@@ -16,31 +16,15 @@
 
 package android.content.res;
 
-import android.atl.ATLLoadedApp;
-import android.atl.annotation.Export;
-import android.content.Context;
 import android.os.Build;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
-import android.util.AttributeSet;
 import android.util.Log;
 import android.util.Slog;
 import android.util.TypedValue;
 import java.io.*;
-import java.net.URL;
-import java.net.URLClassLoader;
-import java.net.URLDecoder;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Enumeration;
 import java.util.HashMap;
-import java.util.Map;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
-import java.util.zip.ZipEntry;
 
 /**
  * Provides access to an application's raw asset files; see {@link Resources}
@@ -615,52 +599,6 @@ public final class AssetManager {
 	}
 
 	private native final int addAssetPathNative(String path);
-
-	@Export
-	public static void extractFromAPK(String apk_resource_path, String path, String target) throws IOException {
-		String[] apk_paths = apk_resource_path.split(":");
-		if (path.endsWith("/")) { // directory
-			for (String apk_path : apk_paths) {
-				try (JarFile apk = new JarFile(apk_path)) {
-					Enumeration<JarEntry> entries = apk.entries();
-					while (entries.hasMoreElements()) {
-						JarEntry entry = entries.nextElement();
-						if (entry.getName().startsWith(path)) {
-							extractFromAPK(apk_path, entry.getName(), entry.getName().replace(path, target));
-						}
-					}
-				}
-			}
-		} else { // single file
-			Path file = Paths.get(android.os.Environment.getExternalStorageDirectory().getPath(), target);
-			for (String apk_path : apk_paths) {
-				File apk_file = new File(apk_path);
-				if (!Files.exists(file) || Files.getLastModifiedTime(file).toMillis() < Files.getLastModifiedTime(apk_file.toPath()).toMillis()) {
-					try (JarFile apk = new JarFile(apk_file)) {
-						ZipEntry entry = apk.getEntry(path);
-						if (entry == null)
-							continue;
-						try (InputStream inputStream = apk.getInputStream(entry)) {
-							if (inputStream != null) {
-								Files.createDirectories(file.getParent());
-								Files.copy(inputStream, file, StandardCopyOption.REPLACE_EXISTING);
-								return;
-							}
-						}
-					}
-				}
-			}
-			/* TODO: we currently abuse extractFromApk in a few places for extracting stuff that may be in framework-res.apk, remove this once it has been fixed or migrated to using AssetManager.openAsset or AssetManager.openNonAsset */
-			if (!Files.exists(file)) {
-				try (InputStream inputStream = ClassLoader.getSystemClassLoader().getResourceAsStream(path)) {
-					if (inputStream != null) {
-						Files.createDirectories(file.getParent());
-						Files.copy(inputStream, file, StandardCopyOption.REPLACE_EXISTING);
-					}
-				}
-			}
-		}
-	}
 
 	/**
 	 * Determine whether the state in this asset manager is up-to-date with

@@ -31,7 +31,6 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.SystemClock;
-import android.os.Vibrator;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.FloatProperty;
@@ -49,10 +48,8 @@ import android.view.inputmethod.InputConnection;
 import android.view.translation.ViewTranslationCallback;
 import java.lang.CharSequence;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Locale;
@@ -1321,7 +1318,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return parent;
 	}
 
-	@Export
 	public void setLayoutParams(ViewGroup.LayoutParams params) {
 		if (params == null) {
 			throw new NullPointerException("Layout parameters cannot be null");
@@ -1881,7 +1877,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return root.keyDispatcherState;
 	}
 
-	@Export
 	public boolean dispatchKeyEvent(KeyEvent event) {
 		if (onKeyListener != null && isEnabled() && onKeyListener.onKey(this, event.getKeyCode(), event))
 			return true;
@@ -1889,7 +1884,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	}
 
 	@Override
-	@Export
 	public boolean onKeyDown(int keyCode, KeyEvent event) {
 		if (!KeyEvent.isConfirmKey(keyCode) || !(isClickable() || isLongClickable()))
 			return false;
@@ -1941,7 +1935,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return system_ui_visibility;
 	};
 
-	@Export
 	protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
 		if (haveCustomMeasure) // calling native_measure here would create infinite loop
 			setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), widthMeasureSpec), getDefaultSize(getSuggestedMinimumHeight(), heightMeasureSpec));
@@ -2176,10 +2169,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	}
 
 	public boolean performHapticFeedback(int feedbackConstant, int flags) {
-		// arbitrary; TODO: better mimic what AOSP does
-		Vibrator vibrator = (Vibrator)getContext().getSystemService("vibrator");
-		vibrator.vibrate(10);
-		return true; // FIXME why is it not void
+		return false;
 	}
 
 	public int getPaddingLeft() {
@@ -2384,7 +2374,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return this.measuredHeight & MEASURED_SIZE_MASK;
 	}
 
-	@Export
 	protected void onLayout(boolean changed, int l, int t, int r, int b) {}
 
 	private boolean layouted = false;
