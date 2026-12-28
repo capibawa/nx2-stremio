@@ -1,4 +1,4 @@
-# downloads.sh: out/downloads/: Stremio's app, what the Java is compiled with (Android's own interfaces are under Google's SDK licence), the
+# downloads.sh: out/downloads/: Stremio's app, what the Java is compiled with (Android's own interfaces are under Google's SDK licence), the time zones, the
 # sources of wolfSSL and of ART's assembler, a font; and the kernel's in out/gx/linux
 set -eE -o pipefail; mkdir -p out/downloads; cd out/downloads
 get() { # ADDRESS FILE SHA-256: only a whole file gets its name
@@ -16,6 +16,7 @@ get https://dl.google.com/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar
 get $G/platform-34-ext7_r03.zip android-34.zip 16fdb74c55e59ae3ef52def135aec713508467bd56d7dabcd8c9be31fa8b20f3
 get $G/platform-24_r02.zip android-24.zip f268f5945c6ece7ea95c1c252067280854d2a20da924e22ae4720287df8bdbc9
 unzip -p android-34.zip android-34/android.jar > android-34.jar; unzip -p android-24.zip '*/android.jar' > android-24.jar
+get https://raw.githubusercontent.com/unicode-org/icu-data/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/tzdata/icunew/2026f/44/be/zoneinfo64.res zoneinfo64.res 5c54fde4fee978f2d21b2c375edbf1fae8c2b7d520f9b09c7944a8cedc13c655
 get https://github.com/Linaro/vixl/archive/refs/tags/8.0.0.tar.gz vixl.tar.gz 6aebbebcd9b66686ea246b450af529e1fc50fe25209522cc9ab42beae2377d38; tar xzf vixl.tar.gz
 get https://github.com/wolfSSL/wolfssl/archive/v5.9.6-stable/wolfssl-5.9.6-stable.tar.gz wolfssl.tar.gz e22c032dd03c637f27907b56284d5f17cd3d811ec149fe25cefc6909179a56a2; tar xzf wolfssl.tar.gz
 # the start screen's font, two weights of it

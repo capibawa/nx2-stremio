@@ -39,8 +39,6 @@ unzip -q -j $TOP/out/downloads/stremio.apk assets/droid-sans-fallback.ttf -d $D;
 python3 $TOP/build/image/symbols.py $D/NotoSansSymbols2-Regular.ttf $D
 cp $TOP/image/50-android.conf $S/etc/fonts/conf.d/; cp $TOP/image/players.conf $S/etc/fonts/; cp $TOP/image/fonts.xml $S/usr/share/atl/system/etc/fonts.xml
 diff <(grep -oE '[A-Za-z0-9-]+\.ttf' $TOP/image/fonts.xml | sort) <(ls $D | sort)   # the list names just the fonts that are there
-# where Java looks for its time zones (ANDROID_ROOT is /usr)
-mkdir -p $S/usr/usr/share/zoneinfo; python3 -I $TOP/build/image/tzdata.py $S/usr/share/zoneinfo $(awk '/^P:/{p=$0} /^V:/ && p=="P:tzdata" {print substr($0,3,5)}' $R/lib/apk/db/installed) $S/usr/usr/share/zoneinfo/tzdata
 # fc-cache notes when each folder changed; the image keeps whole seconds only, and with another time every start scanned all fonts
 find $D -type d -exec touch -d @$SOURCE_DATE_EPOCH {} +
 rm $S/usr/share/glib-2.0/schemas/org.{gnome.crypto,gtk.Settings,gtk.exampleapp}.*   # settings of programs that are not here

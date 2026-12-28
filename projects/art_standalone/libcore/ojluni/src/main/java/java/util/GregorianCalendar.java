@@ -44,7 +44,6 @@ import java.io.ObjectInputStream;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoField;
-import libcore.util.ZoneInfo;
 import sun.util.calendar.BaseCalendar;
 import sun.util.calendar.CalendarDate;
 import sun.util.calendar.CalendarSystem;
@@ -2345,18 +2344,7 @@ public class GregorianCalendar extends Calendar {
             zoneOffsets = new int[2];
         }
         if (tzMask != (ZONE_OFFSET_MASK|DST_OFFSET_MASK)) {
-            if (tz instanceof ZoneInfo) {
-                // BEGIN Android-changed: use libcore.util.ZoneInfo
-                // The method name to get offsets differs from sun.util.calendar.ZoneInfo
-                // zoneOffset = ((ZoneInfo)tz).getOffsets(time, zoneOffsets);
-                ZoneInfo zoneInfo = (ZoneInfo) tz;
-                zoneOffset = zoneInfo.getOffsetsByUtcTime(time, zoneOffsets);
-                // END Android-changed: use libcore.util.ZoneInfo
-            } else {
-                zoneOffset = tz.getOffset(time);
-                zoneOffsets[0] = tz.getRawOffset();
-                zoneOffsets[1] = zoneOffset - zoneOffsets[0];
-            }
+            zoneOffset = tz.getOffsets(time, zoneOffsets);
         }
         if (tzMask != 0) {
             if (isFieldSet(tzMask, ZONE_OFFSET)) {
@@ -2908,13 +2896,7 @@ public class GregorianCalendar extends Calendar {
             long standardTimeInZone = utcTimeInMillis - gmtOffset;
 
             // Retrieve the correct zone and DST offsets from the time zone.
-            if (zone instanceof ZoneInfo) {
-                // Android-changed: libcore ZoneInfo uses different method to get offsets.
-                ZoneInfo zoneInfo = (ZoneInfo) zone;
-                zoneInfo.getOffsetsByUtcTime(standardTimeInZone, zoneOffsets);
-            } else {
-                zone.getOffsets(standardTimeInZone, zoneOffsets);
-            }
+            zone.getOffsets(standardTimeInZone, zoneOffsets);
             zoneOffset = zoneOffsets[0];
             dstOffset = zoneOffsets[1];
 
