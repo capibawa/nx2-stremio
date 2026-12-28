@@ -6654,7 +6654,7 @@ index 236158c..f113a09 100644
 +	return result > 0 ? _JSTRING(text) : NULL;
  }
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.c b/src/api-impl-jni/widgets/WrapperWidget.c
-index baa8d00..9dbf717 100644
+index baa8d00..d279e21 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.c
 +++ b/src/api-impl-jni/widgets/WrapperWidget.c
 @@ -1,10 +1,12 @@
@@ -6748,7 +6748,7 @@ index baa8d00..9dbf717 100644
  
  /* this is used to avoid queing layout changes in the middle of snapshotting */
  int snapshot_in_progress = 0;
-+static gint64 views_time; /* spent in snapshots of the windows' roots */
++static gint64 views_time; /* spent in snapshots of the windows' roots, for this picture */
  static void wrapper_widget_snapshot(GtkWidget *widget, GdkSnapshot *snapshot)
  {
 +	JNIEnv *env = get_jni_env();
@@ -6879,20 +6879,25 @@ index baa8d00..9dbf717 100644
  		default:
  			return key_code;
  	}
-@@ -410,28 +502,209 @@ static int map_meta_state(GdkModifierType state)
+@@ -410,28 +502,237 @@ static int map_meta_state(GdkModifierType state)
  #define ACTION_DOWN 0
  #define ACTION_UP   1
  
 -static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, WrapperWidget *wrapper)
 +gboolean dialog_back_pressed(GtkRoot *toplevel);
 +
-+/* How long drawing takes, every five seconds in which there was some: the parts of GTK's frame, and
-+ * within its painting what it takes to ask the views what to draw. */
++/* the parts of GTK's frame, and within its painting what it takes to ask the views what to draw */
++struct spent {
++	gint64 update, layout, views, pixels;
++};
++
++/* How long drawing takes, every five seconds in which there was some. */
 +static struct {
-+	gint64 since, last, update, layout, paint;
++	gint64 since, last;
 +	int frames;
-+	gint64 begun, longest;
++	gint64 longest;
 +	int over; /* frames that took longer than the screen gives them */
++	struct spent frame, all, slow; /* this one, all, those over */
 +	/* What is felt: the time from one picture to the next while things move, and from a button to the picture after it. */
 +	gint64 shown, moving_time, longest_gap;
 +	int moving, late;
@@ -6913,8 +6918,7 @@ index baa8d00..9dbf717 100644
 +		timing.key = key;
 +	}
 +}
- 
--	jobject key_event = J_new__KeyEvent(env, (jlong)0, (jlong)0, ACTION_DOWN, map_key_code(keyval), 0, map_meta_state(state));
++
 +/* OK and Back do what they do when they are let go: from then on, if nothing was drawn until then */
 +static void timing_released(void)
 +{
@@ -6952,45 +6956,69 @@ index baa8d00..9dbf717 100644
 +	return lap;
 +}
 +
++static gint64 spent_time(const struct spent *spent)
++{
++	return spent->update + spent->layout + spent->views + spent->pixels;
++}
++
++static void spent_add(struct spent *to, const struct spent *spent)
++{
++	to->update += spent->update;
++	to->layout += spent->layout;
++	to->views += spent->views;
++	to->pixels += spent->pixels;
++}
++
++#define EACH "each: animations %d us, layout %d us, views %d us, pixels %d us"
++#define OF_EACH(spent, frames) (int)((spent).update / (frames)), (int)((spent).layout / (frames)), (int)((spent).views / (frames)), (int)((spent).pixels / (frames))
++
 +static void on_frame_phase(GdkFrameClock *clock, gpointer phase)
 +{
 +	switch (GPOINTER_TO_INT(phase)) {
 +		case GDK_FRAME_CLOCK_PHASE_BEFORE_PAINT:
 +			timing_lap();
-+			timing.begun = timing.last;
++			timing.frame = (struct spent){ 0 };
 +			break;
 +		case GDK_FRAME_CLOCK_PHASE_UPDATE:
-+			timing.update += timing_lap();
++			timing.frame.update += timing_lap();
 +			break;
 +		case GDK_FRAME_CLOCK_PHASE_LAYOUT:
-+			timing.layout += timing_lap();
++			timing.frame.layout += timing_lap();
 +			break;
 +		case GDK_FRAME_CLOCK_PHASE_PAINT:
-+			timing.paint += timing_lap();
++			timing.frame.views = views_time;
++			timing.frame.pixels = timing_lap() - views_time;
++			views_time = 0;
++			gint64 time = spent_time(&timing.frame);
 +			timing.frames++;
-+			timing.longest = MAX(timing.longest, timing.last - timing.begun);
-+			if (timing.last - timing.begun > G_USEC_PER_SEC / 60)
++			spent_add(&timing.all, &timing.frame);
++			timing.longest = MAX(timing.longest, time);
++			if (time > G_USEC_PER_SEC / 60) {
 +				timing.over++;
++				spent_add(&timing.slow, &timing.frame);
++			}
 +			timing_shown();
 +			if (timing.last - timing.since < 5 * G_USEC_PER_SEC)
 +				break;
 +			if (timing.since)
-+				g_print("drawing: %d frames in %d ms; each: animations %d us, layout %d us, views %d us, pixels %d us; %d over 16 ms, longest %d ms\n",
-+				        timing.frames, (int)((timing.last - timing.since) / 1000), (int)(timing.update / timing.frames), (int)(timing.layout / timing.frames),
-+				        (int)(views_time / timing.frames), (int)((timing.paint - views_time) / timing.frames),
-+				        timing.over, (int)(timing.longest / 1000));
++				g_print("drawing: %d frames in %d ms; " EACH "; %d over 16 ms, longest %d ms\n",
++				        timing.frames, (int)((timing.last - timing.since) / 1000), OF_EACH(timing.all, timing.frames), timing.over, (int)(timing.longest / 1000));
++			if (timing.over)
++				g_print("over 16 ms: %d frames; " EACH "\n", timing.over, OF_EACH(timing.slow, timing.over));
 +			if (timing.moving)
 +				g_print("moving: %d pictures, %d ms apart, %d late, longest %d ms; button to picture: %d times, %d ms, longest %d ms\n",
 +				        timing.moving, (int)(timing.moving_time / timing.moving / 1000), timing.late, (int)(timing.longest_gap / 1000),
 +				        timing.presses, (int)(timing.presses ? timing.press_time / timing.presses / 1000 : 0), (int)(timing.longest_press / 1000));
 +			timing.since = timing.last;
-+			timing.update = timing.layout = timing.paint = views_time = timing.frames = timing.longest = timing.over = 0;
++			timing.all = timing.slow = (struct spent){ 0 };
++			timing.longest = timing.frames = timing.over = 0;
 +			timing.moving_time = timing.longest_gap = timing.moving = timing.late = 0;
 +			timing.press_time = timing.longest_press = timing.presses = 0;
 +			break;
 +	}
 +}
-+
+ 
+-	jobject key_event = J_new__KeyEvent(env, (jlong)0, (jlong)0, ACTION_DOWN, map_key_code(keyval), 0, map_meta_state(state));
 +/* Keys are handled at the window, whatever GTK's focus is: Android's views have their own. */
 +static gboolean dispatch_key(WrapperWidget *wrapper, int action, guint keyval, GdkModifierType state)
 +{
@@ -7101,7 +7129,7 @@ index baa8d00..9dbf717 100644
  }
  
  GtkWidget *currently_unmapping = NULL;
-@@ -442,14 +715,14 @@ static void root_changed_cb(WrapperWidget *wrapper, GParamSpec *pspec, gpointer
+@@ -442,14 +743,14 @@ static void root_changed_cb(WrapperWidget *wrapper, GParamSpec *pspec, gpointer
  	JNIEnv *env = get_jni_env();
  
  	if (root) {
@@ -7118,7 +7146,7 @@ index baa8d00..9dbf717 100644
  	if (!root)
  		currently_unmapping = NULL;
  }
-@@ -460,16 +733,13 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
+@@ -460,16 +761,13 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
  	(*env)->GetJavaVM(env, &jvm);
  	wrapper->jvm = jvm;
  	wrapper->jobj = _WEAK_REF(jobj);
@@ -7138,7 +7166,7 @@ index baa8d00..9dbf717 100644
  		GtkEventController *controller = GTK_EVENT_CONTROLLER(gtk_gesture_click_new());
  
  		g_signal_connect(controller, "released", G_CALLBACK(on_click), wrapper->jobj);
-@@ -477,27 +747,15 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
+@@ -477,27 +775,15 @@ void wrapper_widget_set_jobject(WrapperWidget *wrapper, JNIEnv *env, jobject job
  		widget_set_needs_allocation(wrapper->child);
  	}
  
@@ -7169,7 +7197,7 @@ index baa8d00..9dbf717 100644
  	g_signal_connect(wrapper, "notify::root", G_CALLBACK(root_changed_cb), NULL);
  }
  
-@@ -509,18 +767,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
+@@ -509,18 +795,24 @@ void wrapper_widget_set_layout_params(WrapperWidget *wrapper, int width, int hei
  
  void wrapper_widget_set_background(WrapperWidget *wrapper, GdkPaintable *paintable)
  {
@@ -7205,7 +7233,7 @@ index baa8d00..9dbf717 100644
  }
  
  static gboolean on_touch_event_consume(GtkEventControllerLegacy *controller, GdkEvent *event)
-@@ -549,31 +813,3 @@ void wrapper_widget_consume_touch_events(WrapperWidget *wrapper)
+@@ -549,31 +841,3 @@ void wrapper_widget_consume_touch_events(WrapperWidget *wrapper)
  	gtk_widget_add_controller(GTK_WIDGET(wrapper), controller);
  	g_object_set_data(G_OBJECT(wrapper), "on_touch_listener", controller);
  }
