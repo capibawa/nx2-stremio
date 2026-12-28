@@ -760,12 +760,29 @@ uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, 
 	return 0;
 }
 
+/* Is the window's dot at x, y of this colour, or nearly? */
+static int seen(int x, int y, unsigned colour)
+{
+	const uint8_t *dot = window.pixels + ((size_t)y * window.width + x) * 4;
+
+	if (!window.pixels || x >= window.width || y >= window.height)
+		return 0;
+	for (int i = 0; i < 3; i++)
+		if (abs(dot[i] - (int)(colour >> 8 * i & 0xff)) > 4)
+			return 0;
+	return 1;
+}
+
 /*
  * The user is a script, one action per line, each with the time it happens
  * at in milliseconds after the first look:
  *   <ms> tap <x> <y> | drag <x1> <y1> <x2> <y2> | key <key> | down <key> | up <key> | quit
  *   <ms> memory (says how much the guest has, as kill -PWR does)
  *   <ms> picture <number> (keeps what is shown)
+ *   <ms> see <x> <y> <rrggbb> (waits for a dot of the window to have that
+ *        colour, and the times after this one count from then. It is a fault
+ *        if it has not by <ms>)
+ *   <ms> stop (the end, without asking the app to close)
  */
 int host_input(struct input *in)
 {
@@ -778,6 +795,7 @@ int host_input(struct input *in)
 	struct timespec now;
 	long elapsed;
 	int x1, y1, x2, y2;
+	unsigned colour;
 
 	if (next < queued) {
 		*in = queue[next++];
@@ -810,6 +828,17 @@ int host_input(struct input *in)
 	}
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	elapsed = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
+	if (sscanf(action, "see %d %d %x", &x1, &y1, &colour) == 3) {
+		if (seen(x1, y1, colour)) {
+			host_log("gx: seen at %d, %d after %ld ms\n", x1, y1, elapsed);
+			start = now;
+			due = -1;
+		} else if (elapsed >= due) {
+			host_log("gx: fault: no %06x at %d, %d after %ld ms\n", colour, x1, y1, elapsed);
+			host_exit(1);
+		}
+		return 0;
+	}
 	if (elapsed < due)
 		return 0;
 	due = -1;
@@ -840,6 +869,8 @@ int host_input(struct input *in)
 		gmem_report();
 	} else if (!strcmp(action, "quit")) {
 		queue[queued++].type = INPUT_QUIT;
+	} else if (!strcmp(action, "stop")) {
+		host_exit(0);
 	}
 	return host_input(in);
 }

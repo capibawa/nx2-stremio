@@ -12,13 +12,15 @@ pace() { # the time in the first is made up, the second compares every number, t
 	xargs -P3 -d'\n' -n1 bash -c < out/test/pace.sh; }
 update() { python3 test/update/test.py; }
 start() { bash test/start/run.sh; }
-hevc() { bash test/hevc.sh; }
+hevc() { nice -n 19 bash test/hevc.sh; }   # the decoder's test beside it measures time
 decoder() { bash test/films.sh && bash test/decoder/run.sh; }
-walks() { # two at once if there is memory for it, the longest first
-	bash test/films.sh && printf '%s\n' walk.sh\ {pages14,browse,set9,osd43,leave} {home,search}.sh walk.sh\ {scroll,search14} | xargs -P$(awk '/MemAvailable/ {print 1+($2>9e6)}' /proc/meminfo) -I{} bash -c 'bash test/{}'; }
-first() { bash test/first.sh; }
+walks() { # the longest first
+	bash test/films.sh && printf '%s\n' walk.sh\ {leave,browse,osd43,pages14,set9} {home,search}.sh walk.sh\ {scroll,search14} | xargs -P${AT_ONCE:-3} -I{} bash -c 'bash test/{}'; }
+first() { AT_ONCE=${AT_ONCE:-2} bash test/first.sh; }
 
-bad=0; for n in ${@:-${names[@]}}; do
-	echo "== $n"; t=$SECONDS; $n 2>&1 | tee out/test/$n.txt; [ ${PIPESTATUS[0]} = 0 ] && r=ok || { r=FAILED; bad=1; }; summary+="$(printf '%-8s %-7s %4d s' $n $r $((SECONDS-t)))"$'\n'
-done
-echo; echo "$summary"; exit $bad
+# at the same time what does not disturb each other: pace measures time. All one by one if there are fewer than four processors, or less than 12 GB of free memory
+awk '/MemAvailable/ {exit $2<12e6}' /proc/meminfo && [ $(nproc) -ge 4 ] && groups=("log update start hevc decoder" pace "walks first") || { groups=(${names[@]}); export AT_ONCE=1; }
+one() { local t=$SECONDS r=ok; $1 > out/test/$1.txt 2>&1 || r=FAILED; printf '%-8s %-7s %4d s\n' $1 $r $((SECONDS-t)) > out/test/$1.result; echo "== $1"; cat out/test/$1.txt out/test/$1.result; }
+wanted=" ${*:-${names[*]}} "; for n in $wanted; do rm -f out/test/$n.result; done
+for group in "${groups[@]}"; do for n in $group; do [[ $wanted != *" $n "* ]] || one $n & done; wait; done
+echo; for n in $wanted; do cat out/test/$n.result; done; ! grep -q FAILED $(printf 'out/test/%s.result ' $wanted)
