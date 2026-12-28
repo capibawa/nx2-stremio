@@ -31,7 +31,13 @@ struct phdr {
 	uint64_t offset, vaddr, paddr, filesz, memsz, align;
 };
 
-int gelf_load(const char *path, struct gx_image *img)
+struct gx_image {
+	uint64_t base, entry, phdr, end;
+	int phnum, phent;
+	char interp[256];
+};
+
+static int gelf_load(const char *path, struct gx_image *img)
 {
 	struct ehdr eh;
 	struct phdr ph[64];

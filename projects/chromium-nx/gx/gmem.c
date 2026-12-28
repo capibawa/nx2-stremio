@@ -75,7 +75,7 @@ struct image {
  * A piece of the host's shared memory. Hosts only map such a piece whole, and
  * may have few to give (Horizon has 80 for the whole console): a large shared
  * file has a chunk of its own, and small ones are put together in chunks of
- * the size the host suggests.
+ * CHUNK_MAX_PAGES.
  */
 struct chunk {
 	uint64_t addr, size;   /* our own mapping of it; size is 0 when the slot is free */
@@ -210,8 +210,7 @@ static uint64_t find_free(uint64_t pages)
 }
 
 /* Large anonymous mappings are given the alignment of their size: allocators
- * that need aligned memory (glibc's arenas, PartitionAlloc's pools of tens of
- * gigabytes) otherwise map twice as much to cut an aligned piece out of it,
+ * that need aligned memory (the C library's arenas, V8's gigabytes) otherwise map twice as much to cut an aligned piece out of it,
  * which the arena may not have. Executable ones go with the images: a host
  * may have code only there. */
 static uint64_t find_free_anonymous(uint64_t size, int prot, int flags)
@@ -227,8 +226,7 @@ static uint64_t find_free_anonymous(uint64_t size, int prot, int flags)
 	 * ld.so and Android's runtime put a library (a file mapped with its
 	 * code then goes inside it, at a fixed address): with the images, side
 	 * by side, as code can be nowhere else and its window is small. The
-	 * allocators' reservations are larger (V8's 4 GB, PartitionAlloc's
-	 * pools) or say MAP_NORESERVE, as those for threads' stacks do
+	 * allocators' reservations are larger (V8's 4 GB) or say MAP_NORESERVE, as those for threads' stacks do
 	 * (build/image/muslpatch.py), and are data. */
 	if (!(prot & PG_PROT) && !(flags & GX_MAP_NORESERVE) && size <= LIBRARY_RESERVATION_MAX &&
 	    (addr = find_free_aligned(size / GX_PAGE, GX_PAGE, GX_ARENA_IMAGES)))
@@ -834,12 +832,11 @@ static struct chunk *new_chunk(uint64_t size, int pooled)
  * share, or a chunk of its own. Returns 0 if the host has none to give. */
 static int alloc_shared(struct shared *s)
 {
-	uint64_t chunk_size = host_shared_chunk(), pages = s->size / GX_PAGE;
+	const uint64_t chunk_size = CHUNK_MAX_PAGES * GX_PAGE;
+	uint64_t pages = s->size / GX_PAGE;
 	struct chunk *c;
 
-	if (chunk_size > CHUNK_MAX_PAGES * GX_PAGE)
-		chunk_size = CHUNK_MAX_PAGES * GX_PAGE;
-	if (!chunk_size || s->size > chunk_size / 4) {
+	if (s->size > chunk_size / 4) {
 		c = new_chunk(s->size, 0);
 		if (!c)
 			return 0;
@@ -979,7 +976,7 @@ static void close_shared(struct shared *s)
 		if (s->written && !lkl_sys_fstat(s->fd, &st)) {
 			uint64_t len = (uint64_t)st.st_size < s->size ? (uint64_t)st.st_size : s->size;
 
-			if (gx_trace || getenv("GX_SHARED_LOG"))
+			if (gx_trace)
 				host_log("gx: shared file of %lu KB back to the file (kernel free %lu MB, %d kept, chunk %d)\n",
 					 (unsigned long)(len >> 10), (unsigned long)(kernel_free() >> 20), kept_count,
 					 !!s->chunk);
@@ -1564,7 +1561,7 @@ long gmem_mprotect(uint64_t addr, uint64_t len, int prot)
 }
 
 /*
- * Data the guest made inaccessible and let go (how PartitionAlloc decommits),
+ * Data the guest made inaccessible and let go (how allocators decommit),
  * when memory is short: the units of it that are whole go back to the host and
  * become a reservation again, and the rest is cleared and kept (giving back
  * less than a unit would cut the host's mappings in pieces, see DATA_UNIT).

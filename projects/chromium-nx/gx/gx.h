@@ -135,12 +135,6 @@ int gmem_fault(uint64_t addr, int exec);
 int gmem_page_state(uint64_t addr);
 
 /* gelf.c */
-struct gx_image {
-	uint64_t base, entry, phdr, end;
-	int phnum, phent;
-	char interp[256];
-};
-int gelf_load(const char *path, struct gx_image *img);
 int gx_exec(const char *path, int argc, char **argv, char **envp);
 extern char gx_exe_path[256];   /* what /proc/self/exe points to */
 
@@ -199,9 +193,6 @@ void host_flush_icache(void *addr, size_t len);
  * way Horizon has. A host without such memory returns -1 from
  * host_shared_new(). */
 int host_shared_new(size_t len);
-/* The size of the pieces to put small shared files together in, for a host
- * that is short of pieces; 0 gives each file its own. At most 16 MB. */
-size_t host_shared_chunk(void);
 int host_shared_map(int handle, void *addr, size_t len, int prot);
 void host_shared_unmap(int handle, void *addr, size_t len);
 void host_shared_free(int handle);

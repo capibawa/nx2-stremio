@@ -746,10 +746,6 @@ int host_decommit(void *addr, size_t len)
  */
 Handle nx_shared_handles[MAX_SHARED_HANDLES];
 
-/* The kernel has 80 shared memory objects for the whole console, and the
- * system uses some: one program can make fifty small ones. */
-size_t host_shared_chunk(void) { return 16UL << 20; }
-
 int host_shared_new(size_t len)
 {
 	int slot = -1;

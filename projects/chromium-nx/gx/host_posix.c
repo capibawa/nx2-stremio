@@ -60,28 +60,10 @@ static const char *export_spec;
 static char *reserved;
 static size_t reserved_len;
 
-/* None here, unless GX_HOLES asks for the kind the Switch has, to try them:
- * 4 GB taken out at 6 GB, and 30 GB at 40 GB. */
-int host_reserved_hole(int index, void **addr, size_t *len)
-{
-	static const size_t holes[][2] = { { 6UL << 30, 4UL << 30 }, { 40UL << 30, 30UL << 30 } };
-
-	if (!getenv("GX_HOLES") || index >= 2)
-		return 0;
-	*addr = reserved + holes[index][0];
-	*len = holes[index][1];
-	return 1;
-}
-
 void *host_reserve(size_t *len)
 {
-	/* GX_ARENA_GB makes the arena smaller, to see how a program takes a
-	 * host with less address space (the Switch). */
-	const char *limit = getenv("GX_ARENA_GB");
 	void *p;
 
-	if (limit && (size_t)atol(limit) << 30 < *len)
-		*len = (size_t)atol(limit) << 30;
 	p = mmap(NULL, *len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	reserved = p == MAP_FAILED ? NULL : p;
 	reserved_len = reserved ? *len : 0;
@@ -99,10 +81,10 @@ void *host_low_reserve(size_t *len)
 	return p == MAP_FAILED ? NULL : p;
 }
 
-/* Data and images anywhere. */
-/* GX_NO_SHARED=1 is the Switch 2's way: memory let go of comes back with what
- * was in it, and is cleared when it does; and code can be in one small window
- * only (its size there varies from start to start). */
+/* Data and images anywhere. GX_NO_SHARED=1 is the Switch 2's way: memory let go
+ * of comes back with what was in it, and is cleared when it does; and code can be
+ * in one small window only (its size there varies from start to start), with
+ * others' memory between it and the data. */
 static int recycles(void)
 {
 	static int set = -1;   /* asked for with every change of protection */
@@ -112,13 +94,25 @@ static int recycles(void)
 	return set;
 }
 #define CODE_WINDOW (512UL << 20)
+#define DATA_START (6UL << 30)
+
+int host_reserved_hole(int index, void **addr, size_t *len)
+{
+	if (index || !recycles())
+		return 0;
+	*addr = reserved + CODE_WINDOW;
+	*len = DATA_START - CODE_WINDOW;
+	return 1;
+}
 
 void host_arena_window(int kind, uint64_t *start, uint64_t *end)
 {
 	*start = (uint64_t)reserved;
 	*end = (uint64_t)reserved + reserved_len;
-	if (recycles())
-		*(kind == GX_ARENA_IMAGES ? end : start) = (uint64_t)reserved + CODE_WINDOW;
+	if (recycles() && kind == GX_ARENA_IMAGES)
+		*end = (uint64_t)reserved + CODE_WINDOW;
+	else if (recycles())
+		*start = (uint64_t)reserved + DATA_START;
 }
 
 static int code_outside_window(void *addr, int prot)
@@ -160,23 +154,11 @@ int host_decommit(void *addr, size_t len)
 	return p == MAP_FAILED ? -1 : 0;
 }
 
-/* Linux takes back what is let go by itself; GX_MEMORY_LOW=1 tries the
- * Switch's way. */
+/* Linux takes back what is let go by itself; GX_MEMORY_LOW=1 is the console when
+ * it is short of memory (tests/memory.c). */
 int host_memory_low(void)
 {
-	const char *low = getenv("GX_MEMORY_LOW");
-
-	return low && *low == '1';
-}
-
-/* Linux has no need of them, but the Switch does and what runs here should
- * run there: the same size, unless GX_SHARED_CHUNK_MB says otherwise (0 gives
- * each file its own piece). */
-size_t host_shared_chunk(void)
-{
-	const char *mb = getenv("GX_SHARED_CHUNK_MB");
-
-	return mb ? (size_t)atol(mb) << 20 : 16UL << 20;
+	return getenv("GX_MEMORY_LOW") != NULL;
 }
 
 int host_shared_new(size_t len)
@@ -378,7 +360,7 @@ uint64_t host_hwcap(int which)
 /*
  * What the guest's libasound (guest/asound.c) plays. There is nothing to hear
  * here: the samples go to the file GX_AUDIO names, if it names one, as an
- * output of two channels would get them (of six with GX_SURROUND), and are
+ * output of two channels would get them, and are
  * counted as played at the pace a sound card would play them.
  */
 static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -424,7 +406,7 @@ static long gx_audio_open(long rate, long channels)
 
 static long audio_write(const int16_t *frames, long count, int channels)
 {
-	int out = getenv("GX_SURROUND") ? SOUND_CHANNELS : 2;
+	enum { out = 2 };
 
 	pthread_mutex_lock(&audio_lock);
 	audio_queued_locked();
@@ -1136,125 +1118,6 @@ static void populate_root(void)
 	gx_seed_random();
 }
 
-/* GX_RAMFS_WATCH=1: every 5 s, the files of the kernel's memory filesystem
- * that hold more than a megabyte, named or only open (/proc/N/fd): what
- * fills the kernel, which panics when its memory is all theirs. */
-static void ramfs_report(const char *path, long *total)
-{
-	struct lkl_stat st;
-	struct lkl_statfs fs;
-	char link[256];
-	long n;
-
-	if (lkl_sys_stat(path, &st) || (st.st_mode & LKL_S_IFMT) != LKL_S_IFREG)
-		return;
-	{
-		long params[6] = { (long)path, (long)&fs };
-
-		if (lkl_syscall(__lkl__NR_statfs, params) || fs.f_type != 0x858458f6 /* RAMFS_MAGIC */)
-			return;
-	}
-	*total += st.st_blocks * 512;
-	if (st.st_blocks * 512 < (1 << 20))
-		return;
-	n = lkl_sys_readlink(path, link, sizeof(link) - 1);
-	link[n > 0 ? n : 0] = 0;
-	fprintf(stderr, "gx: ramfs: %s %s ino %lu: %lu KB of %lu KB\n", path, link, (unsigned long)st.st_ino,
-		(unsigned long)(st.st_blocks / 2), (unsigned long)(st.st_size >> 10));
-}
-
-static void ramfs_walk(const char *dir, int depth, long *total)
-{
-	struct lkl_dir *d;
-	struct lkl_linux_dirent64 *e;
-	int err;
-	char path[512];
-
-	if (depth > 4 || !(d = lkl_opendir(dir, &err)))
-		return;
-	while ((e = lkl_readdir(d))) {
-		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-			continue;
-		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
-		if (e->d_type == 4 /* DT_DIR */)
-			ramfs_walk(path, depth + 1, total);
-		else
-			ramfs_report(path, total);
-	}
-	lkl_closedir(d);
-}
-
-static void *ramfs_watch(void *arg)
-{
-	(void)arg;
-	for (;;) {
-		struct lkl_dir *d;
-		struct lkl_linux_dirent64 *e;
-		int err;
-		long named = 0, open = 0;
-
-		sleep(5);
-		{
-			/* Once: the kernel's tasks by name, each a host thread. */
-			static int listed;
-
-			if (!listed++ && (d = lkl_opendir("/proc", &err))) {
-				while ((e = lkl_readdir(d))) {
-					char path[64], comm[64];
-					int fd;
-					long n;
-
-					if (e->d_name[0] < '1' || e->d_name[0] > '9')
-						continue;
-					snprintf(path, sizeof(path), "/proc/%s/comm", e->d_name);
-					fd = lkl_sys_open(path, LKL_O_RDONLY, 0);
-					n = fd >= 0 ? lkl_sys_read(fd, comm, sizeof(comm) - 1) : 0;
-					if (fd >= 0)
-						lkl_sys_close(fd);
-					comm[n > 0 ? n : 0] = 0;
-					fprintf(stderr, "gx: task %s %s", e->d_name, comm);
-				}
-				lkl_closedir(d);
-			}
-		}
-		ramfs_walk("/tmp", 0, &named);
-		ramfs_walk("/dev", 0, &named);
-		ramfs_walk("/run", 0, &named);
-		/* Open ones, named or not: one task's table is everyone's (threads). */
-		if ((d = lkl_opendir("/proc", &err))) {
-			while ((e = lkl_readdir(d))) {
-				char fds[64];
-
-				if (e->d_name[0] < '1' || e->d_name[0] > '9')
-					continue;
-				snprintf(fds, sizeof(fds), "/proc/%s/fd", e->d_name);
-				ramfs_walk(fds, 4, &open);   /* threads share theirs: counted again */
-			}
-			lkl_closedir(d);
-		}
-		fprintf(stderr, "gx: ramfs: %ld MB named, %ld MB open\n", named >> 20, open >> 20);
-		{
-			char buf[2048];
-			int fd = lkl_sys_open("/proc/meminfo", LKL_O_RDONLY, 0);
-			long n = fd >= 0 ? lkl_sys_read(fd, buf, sizeof(buf) - 1) : -1;
-
-			if (fd >= 0)
-				lkl_sys_close(fd);
-			if (n > 0) {
-				buf[n] = 0;
-				for (char *line = strtok(buf, "\n"); line; line = strtok(NULL, "\n"))
-					if (!strncmp(line, "MemFree", 7) || !strncmp(line, "Cached", 6) ||
-					    !strncmp(line, "Unevict", 7) || !strncmp(line, "Slab", 4) ||
-					    !strncmp(line, "Shmem:", 6) || !strncmp(line, "Buffers", 7) ||
-					    !strncmp(line, "Active(file)", 12) || !strncmp(line, "Inactive(file)", 14) ||
-					    !strncmp(line, "Mlocked", 7) || !strncmp(line, "KernelStack", 11))
-						fprintf(stderr, "gx: meminfo: %s\n", line);
-			}
-		}
-	}
-	return NULL;
-}
-
 static void report_memory(int sig) { gmem_report(); }
 
 /* tgkill -USR2: where that thread is, by the frames of its stack. */
@@ -1410,11 +1273,6 @@ int main(int argc, char **argv)
 	if (ret) {
 		fprintf(stderr, "gx: the kernel did not start (%d)\n", ret);
 		return 1;
-	}
-	if (getenv("GX_RAMFS_WATCH")) {
-		pthread_t t;
-
-		pthread_create(&t, NULL, ramfs_watch, NULL);
 	}
 	/* The kernel has no clock to read the date from and starts in 1970,
 	 * which no TLS certificate survives. */

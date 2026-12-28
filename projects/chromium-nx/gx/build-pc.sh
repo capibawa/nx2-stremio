@@ -1,7 +1,7 @@
 #!/bin/bash
 # Changed in December 2026 to run Stremio on the Switch 2.
 # Builds gx for an aarch64 Linux host, prepares a sysroot and runs the tests
-# (hello, threads, disk, or those named) under qemu-user.
+# (hello, threads, disk, memory, or those named) under qemu-user.
 # FFMPEG: a folder with an FFmpeg of one's own (include, lib) to link in place
 # of the image's. GX_TRACE=1 traces the guest's syscalls.
 set -u
@@ -13,7 +13,7 @@ CC=aarch64-linux-gnu-gcc
 CROSS_LIB=/usr/aarch64-linux-gnu/lib
 QEMU=qemu-aarch64-static
 SYSROOT=$OUT/sysroot
-TESTS=${*:-hello threads disk}
+TESTS=${*:-hello threads disk memory}
 
 mkdir -p "$OUT" "$SYSROOT/lib" "$SYSROOT/bin" || exit 1
 
@@ -59,6 +59,9 @@ for t in $TESTS; do
 			cp "$SYSROOT/bin/disk" "$OUT/disk/bin/" && rm -f "$OUT"/disk.{sqfs,ext4} &&
 			mksquashfs "$OUT/disk" "$OUT/disk.sqfs" -comp zstd -quiet -no-progress && mke2fs -q -t ext4 -b 4096 "$OUT/disk.ext4" 64M &&
 			run $t "^PASS$" -p "$OUT/disk.ext4" "$OUT/disk.sqfs" /bin/disk ;;
+	memory)
+		# as on the console when it is short of memory; -t for the kernel's side of it: 64 MB went back
+		GX_NO_SHARED=1 GX_MEMORY_LOW=1 run $t " 64 MB of data given back" -t "$SYSROOT" /bin/memory ;;
 	*)
 		run $t "^PASS$" "$SYSROOT" "/bin/$t" ;;
 	esac
