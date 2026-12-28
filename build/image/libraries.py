@@ -19,8 +19,8 @@ static long gone(const char *name)
 }
 '''
 def readelf(option,files): return subprocess.run(['llvm-readelf','-W',option,*files],stdout=subprocess.PIPE,text=True,check=True).stdout
-def symbols(files):   # (name, kind, whether it is in the file, size)
-    return [(p[7].split('@')[0],p[3],p[6]!='UND',int(p[2],0)) for p in map(str.split,readelf('--dyn-syms',files).splitlines()) if len(p)>=8 and p[0][:-1].isdigit()]
+def symbols(files):   # (name, kind, whether it is in the file, size, whether it can do without)
+    return [(p[7].split('@')[0],p[3],p[6]!='UND',int(p[2],0),p[4]=='WEAK') for p in map(str.split,readelf('--dyn-syms',files).splitlines()) if len(p)>=8 and p[0][:-1].isdigit()]
 def needs(files): return re.findall(r'NEEDED.*\[(.*)\]',readelf('-d',files))
 
 todo=glob.glob(image+'/usr/bin/*')+glob.glob(image+'/usr/lib/**/*.so*',recursive=True); here={os.path.basename(f) for f in todo}; ours=list(todo); empty=set(); at={}
@@ -34,10 +34,13 @@ while names:
     if real in at: os.symlink(at[real],HERE+n); continue   # one library with two names is loaded once
     at[real]=n; shutil.copy2(real,HERE+n); ours.append(HERE+n); names+=needs([real])
 assert empty==set(EMPTY),set(EMPTY)-empty
-wanted={n for n,_,has,_ in symbols(ours+glob.glob(app+'/lib/*.so')) if not has}-{n for n,_,has,_ in symbols(ours) if has}|{'eglGetProcAddress'}
+wanted={n for n,_,has,*_ in symbols(ours+glob.glob(app+'/lib/*.so')) if not has}-{n for n,_,has,*_ in symbols(ours) if has}|{'eglGetProcAddress'}
 for lib in sorted(empty):
-    has=sorted({n:(kind,size) for n,kind,has,size in symbols([ALPINE+lib]) if has and n in wanted}.items())
+    has=sorted({n:(kind,size) for n,kind,has,size,_ in symbols([ALPINE+lib]) if has and n in wanted}.items())
     code=GONE+''.join(f'char {n}[{size}] __attribute__((aligned(16)));\n' if kind=='OBJECT' else f'long {n}(void) {{ return gone("empty library called: {lib} {n}\\n"); }}\n' for n,(kind,size) in has)
     subprocess.run(['clang','--target=aarch64-alpine-linux-musl','-O1','-w','-shared','-fPIC','-nostdlib','-fno-builtin','-fuse-ld=lld','-Wl,-soname,'+lib,'-x','c','-','-o',HERE+lib],input=code,text=True,check=True)
     print('empty:',lib,len(has))
+there={n for n,_,has,*_ in symbols([*ours,*(HERE+n for n in empty),glob.glob(ALPINE+'../../lib/ld-musl-*')[0]]) if has}
+nowhere={n for n,_,has,_,weak in symbols(ours) if not has and not weak}-there
+assert not nowhere,f'no library has {nowhere}, so what needs them would not start'
 print('Alpine:',*sorted(at.values()))
