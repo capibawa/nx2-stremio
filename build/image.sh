@@ -3,7 +3,7 @@ set -eE -o pipefail; TOP=$PWD; export SOURCE_DATE_EPOCH=1767225600   # one date 
 R=/arm64/image; S=$TOP/out/image; B=$TOP/out/layer/b; J=usr/lib/java/dex/android_translation_layer; O=$TOP/out/java; F=$TOP/out/fonts
 rm -rf $S; cp -a $R $S; mkdir -p $S/{root,tmp,dev,proc,sys,run,stremio/lib,usr/share/gx}
 cp $B/libtranslation_layer_main.so $B/libandroid.so.0 $S/$J/natives/; cp $B/libgxhost.so $S/usr/lib/; cp $B/android-translation-layer $TOP/out/start/stremio-start $TOP/out/art/dex2oat $S/usr/bin/
-python3 -I $TOP/build/image/store.py $S/$J/framework-res.apk $S/res.apk $(unzip -Z1 $S/$J/framework-res.apk | python3 -I $TOP/build/image/resskip.py); mv $S/res.apk $S/$J/framework-res.apk
+A=$B/res/framework-res/framework-res.apk; python3 -I $TOP/build/image/store.py $A $S/$J/framework-res.apk $(unzip -Z1 $A | python3 -I $TOP/build/image/resskip.py)
 # the app's native libraries are files of their own; the rest of the app is stored (store.py)
 python3 -I - $TOP/out/downloads/stremio.apk $S/stremio/lib <<'P'
 import sys,zipfile,os
