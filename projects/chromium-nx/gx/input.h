@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  *
- * input - what the user does, from the host (host_nx.c, host_posix.c) to the window (wl.c).
+ * input - what the user does, from the host (nx/input.c, host_posix.c) to the window (wl.c).
  */
 #ifndef GX_INPUT_H
 #define GX_INPUT_H

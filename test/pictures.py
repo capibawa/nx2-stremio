@@ -1,7 +1,7 @@
 # turns the pictures a PC run leaves (host_present() in host_posix.c: window, and the video behind it) into PPMs
 import sys,glob,os
 import numpy as np
-def shown(e,trc,prim):   # as the shader in host_nx.c does
+def shown(e,trc,prim):   # as the shader in nx/screen.c does
     if trc not in (16,18) and prim!=9: return e
     if trc==16: p=e**(1/78.84375); l=10000/203*(np.maximum(p-.8359375,0)/(18.8515625-18.6875*p))**(1/.1593017578125)
     elif trc==18: l=np.where(e<.5,e*e/3,(np.exp((e-.55991073)/.17883277)+.28466892)/12); l=1000/203*(l@np.array([.2627,.678,.0593]))[...,None]**.2*l

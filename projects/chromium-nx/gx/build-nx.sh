@@ -76,18 +76,18 @@ GL_LINK="-lEGL -lGLESv2 -lglapi"
 # libounce_core, not libounce (-lnx): libounce's start hands the whole
 # heap to its own allocator (mimalloc) and leaves fake_heap_start at
 # fake_heap_end, and the guest's pool, carved out of that heap by
-# host_reserve() (host_nx.c), found nothing. libounce_core keeps
+# host_reserve() (nx/memory.c), found nothing. libounce_core keeps
 # newlib's malloc, the one gx is written for.
 # And threads started without a stack size get more than libounce's
-# 128 KB (host_nx.c, __wrap___syscall_thread_create).
+# 128 KB (nx/thread.c, __wrap___syscall_thread_create).
 NX_LINK="-lounce_core -Wl,--wrap=__syscall_thread_create"
 # The ends on purpose (abort, assert, diagAbortWithResult, exit) say who
-# called them in the log first (host_nx.c, say_who_ends()).
+# called them in the log first (nx/exit.c, say_who_ends()).
 NX_LINK="$NX_LINK -Wl,--wrap=abort -Wl,--wrap=__assert_func -Wl,--wrap=diagAbortWithResult -Wl,--wrap=exit"
 for f in svcBreak svcExitProcess svcArbitrateLock svcArbitrateUnlock; do
 	NX_LINK="$NX_LINK -Wl,--wrap=$f"
 done
-# Each thread ends at its next wait when the program is over (host_nx.c,
+# Each thread ends at its next wait when the program is over (nx/exit.c,
 # end_if_over()).
 for f in svcCreateThread svcWaitProcessWideKeyAtomic svcWaitSynchronization svcSleepThread svcSendSyncRequest; do
 	NX_LINK="$NX_LINK -Wl,--wrap=$f"
@@ -97,10 +97,10 @@ for f in gsvOpenSync viddecInitialize viddecImagePoolCreate viddecOpenDecoder vi
 	gsvGetCpuImageDescriptor viddecDecoderRegisterImage gsvSyncCreateEvent gsvSyncFreeSlot viddecDecoderStart; do
 	NX_LINK="$NX_LINK -Wl,--wrap=$f"
 done
-# When the screen shows each picture, and pictures with HDR (host_nx.c).
+# When the screen shows each picture, and pictures with HDR (nx/screen.c).
 NX_LINK="$NX_LINK -Wl,--wrap=vi2PresentLayer -Wl,--wrap=gsvCreateImage"
 # The arena spans the stack and alias regions, wherever they are in
-# the 512 GB of addresses (host_nx.c, host_reserve()).
+# the 512 GB of addresses (nx/memory.c, host_reserve()).
 ARENA="(512UL<<30)"
 
 echo "== gx"
@@ -113,8 +113,8 @@ CFLAGS="-g -O2 -Wall -ffunction-sections $ARCH $PLATFORM ${GX_1080P:+-DGX_1080P}
 	-I$LIBNX/include ${FFMPEG:+-I$FFMPEG/include} -I$PORTLIBS/include -I$PORTLIBS/include/freetype2 -I$OUT/include -I$SRC/nx -I$SRC \
 	-iquote $OUT/lkl"
 objs=
-for f in "$SRC"/tramp.S "$SRC"/data.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/wl.c "$SRC"/video.c "$SRC"/video_nx2.c "$SRC"/rgb10.c "$SRC"/picture.c "$SRC"/pace.c "$SRC"/beam.c "$SRC"/overlay.c "$SRC"/update.c "$SRC"/host_nx.c \
-	"$SRC"/nx/kernel.c "$OUT"/lkl/iomem.c "$OUT"/lkl/jmp_buf.c \
+for f in "$SRC"/tramp.S "$SRC"/data.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/wl.c "$SRC"/video.c "$SRC"/video_nx2.c "$SRC"/rgb10.c "$SRC"/picture.c "$SRC"/pace.c "$SRC"/beam.c "$SRC"/overlay.c "$SRC"/update.c "$SRC"/nx/*.c \
+	"$OUT"/lkl/iomem.c "$OUT"/lkl/jmp_buf.c \
 	"$OUT"/lkl/utils.c "$OUT"/lkl/virtio.c "$OUT"/lkl/virtio_net.c "$OUT"/lkl/virtio_blk.c \
 	"$OUT"/lkl/net.c "$OUT"/lkl/fs.c; do
 	o=$OUT/obj/$(basename "${f%.*}").o

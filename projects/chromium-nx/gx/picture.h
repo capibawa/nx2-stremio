@@ -9,7 +9,7 @@
 /* What a Dolby Vision video whose pictures suit no other screen (profile 5)
  * says of one of them. Y, U and V are first bent: from x on (0 to 1, more than
  * 1 for one that is not used) to a + b v + c v^2, or, where `mixed` is set, to a
- * sum over products of all three (MMR), see host_nx.c. Less `offset` and
+ * sum over products of all three (MMR), see nx/screen.c. Less `offset` and
  * through the first matrix they are the eye's three colours in PQ, and through
  * the second, as light, the red, green and blue of BT.2020. */
 struct dovi {

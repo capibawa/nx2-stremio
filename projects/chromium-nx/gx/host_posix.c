@@ -369,7 +369,7 @@ uint64_t host_now_ns(void)
 
 uint64_t host_hwcap(int which)
 {
-	/* As host_nx.c: programs choose the same code as on the console. */
+	/* As nx/main.c: programs choose the same code as on the console. */
 	return which ? 0 : GX_HWCAP_A78C;
 }
 
@@ -472,7 +472,7 @@ static void gx_audio_close(void)
 		(unsigned long)audio_written, (unsigned long)audio_loud);
 }
 
-/* Several streams (the console mixes them, host_nx.c): here they are all the
+/* Several streams (the console mixes them, nx/sound.c): here they are all the
  * one above, counted together, which is enough for there being nothing to
  * hear. A number for each, as the console gives. */
 #define AUDIO_STREAMS 8
@@ -1451,7 +1451,7 @@ int main(int argc, char **argv)
 			if (!err)
 				err = lkl_sys_mknod(node, LKL_S_IFBLK | 0600, dev);
 			if (!err)
-				err = lkl_sys_mount((char *)node, target, "ext4", 0, "nodelalloc"); /* as host_nx.c */
+				err = lkl_sys_mount((char *)node, target, "ext4", 0, "nodelalloc"); /* as nx/disk.c */
 			if (err)
 				fprintf(stderr, "gx: cannot mount %s (%s): nothing will be kept\n",
 					profile_path, lkl_strerror(err));

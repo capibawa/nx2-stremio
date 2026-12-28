@@ -54,7 +54,7 @@
  * as there is a little: reading is a call to another process. */
 #define TCP_ROOM (TCP_BUFFER / 2)
 /* A server far away sends no more than one receive buffer of the host's socket
- * for each round trip. Horizon's begin small (host_nx.c). So a connection that
+ * for each round trip. Horizon's begin small (nx/network.c). So a connection that
  * has brought this much, as a film's does, gets a large one, unless a few that
  * are in use have one already. Early, because the layer measures from the first
  * second on whether one connection is enough for a film (PartsStream.java). */

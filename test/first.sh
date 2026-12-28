@@ -11,7 +11,7 @@ if [ out/nx2-stremio.img -nt $D.sqfs ]; then   # the image, but it takes this ma
 fi
 one() { # "CASE SECONDS MB SERVER MESSAGE": MESSAGE is what the log has to have in the end
 	read -r name seconds mb server message <<< "$1"; R=out/test/first-$name; mkdir -p $R
-	ip link set lo up; bash build/disk.sh $R/empty.ext4 && truncate -s ${mb}M $R/empty.ext4   # as host_nx.c does with PROFILE_SIZE; gsys.c then has the file system fill it
+	ip link set lo up; bash build/disk.sh $R/empty.ext4 && truncate -s ${mb}M $R/empty.ext4   # as disk.c does with PROFILE_SIZE; gsys.c then has the file system fill it
 	case $server in
 	none) ;;
 	card) export GX_CARD_APP=out/downloads/stremio.apk;;   # no server: the app is on the card

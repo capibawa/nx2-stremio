@@ -2,7 +2,7 @@
 set -eE -o pipefail; O=/w/out/console; mkdir -p $O
 gcc -O2 -Iprojects/chromium-nx/gx build/console/icon.c projects/chromium-nx/gx/beam.c -o $O/icon -lm; $O/icon > $O/icon.ppm
 python3 -Ic "from PIL import Image; Image.open('$O/icon.ppm').resize((256, 256), Image.LANCZOS).save('$O/icon.jpg', quality=95, subsampling=0)"
-# the disk for the app's data at the first start; the console program makes it larger (host_nx.c, PROFILE_SIZE)
+# the disk for the app's data at the first start; the console program makes it larger (nx/disk.c, PROFILE_SIZE)
 bash build/disk.sh $O/empty-disk.ext4; gzip -9nc $O/empty-disk.ext4 > $O/empty-disk.gz
 # the kernel has in it when, by whom and where it was built: always the same, so that the same source gives the same file
 export KBUILD_BUILD_TIMESTAMP="$(TZ=UTC git -C out/gx/linux log -1 --format=%cd --date=format-local:'%a %b %d %T UTC %Y')" KBUILD_BUILD_VERSION=1 KBUILD_BUILD_USER=nx2-stremio KBUILD_BUILD_HOST=build

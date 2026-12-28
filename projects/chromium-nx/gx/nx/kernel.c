@@ -1,17 +1,14 @@
 /*
  * kernel.c - what LKL, the Linux kernel, asks of the console: threads, locks,
- * time and memory, with libnx's. host_nx.c starts the kernel with it.
+ * time and memory, with libnx's. main.c starts the kernel with it.
  */
 #include <stdlib.h>
 #include <string.h>
 #include <malloc.h>
 
-#include <switch.h>
-
-#include <lkl_host.h>
+#include "nx.h"
 #include "iomem.h"
 #include "jmp_buf.h"
-#include "kernel.h"
 
 #define STACK 0x40000
 #define PRIORITY 0x2C
@@ -21,8 +18,8 @@
 #define TIMER_PRIORITY 0x20
 #define DEFAULT_CORE (-2)
 
-unsigned long kernel_counts[KERNEL_COUNTS];
-#define COUNT(what) __atomic_add_fetch(&kernel_counts[what], 1, __ATOMIC_RELAXED)
+unsigned long nx_kernel_counts[KERNEL_COUNTS];
+#define COUNT(what) __atomic_add_fetch(&nx_kernel_counts[what], 1, __ATOMIC_RELAXED)
 
 /* ---------- semaphores ---------- */
 
@@ -119,7 +116,7 @@ static lkl_thread_t thread_create(void (*run)(void *), void *arg)
 		return 0;
 	rc = threadCreate(t, run, arg, NULL, STACK, PRIORITY, DEFAULT_CORE);
 	/* Horizon's 96 threads for the process may all be taken: one is waited
-	 * for, a while, as for the guest's (host_nx.c, start_thread()). */
+	 * for, a while, as for the guest's (thread.c, nx_thread_start()). */
 	for (int tries = 0; rc == 0x10801 /* LimitReached */ && tries < 100; tries++) {
 		svcSleepThread(100000000ULL);
 		rc = threadCreate(t, run, arg, NULL, STACK, PRIORITY, DEFAULT_CORE);
@@ -133,7 +130,7 @@ static lkl_thread_t thread_create(void (*run)(void *), void *arg)
 		free(t);
 		return 0;
 	}
-	host_kernel_thread(t->handle, "kernel");
+	nx_kernel_thread(t->handle, "kernel");
 	return (lkl_thread_t)t;
 }
 
@@ -277,7 +274,7 @@ static void *timer_alloc(void (*due)(void))
 		free(t);
 		return NULL;
 	}
-	host_know_thread(t->thread.handle, "timer");
+	nx_know_thread(t->thread.handle, "timer");
 	if (R_FAILED(threadStart(&t->thread))) {
 		threadClose(&t->thread);
 		free(t);
@@ -314,8 +311,8 @@ static void timer_free(void *timer)
 
 /* What is not here is for a kernel with an MMU. */
 struct lkl_host_operations lkl_host_ops = {
-	.print = host_kernel_print,
-	.panic = host_kernel_panic,
+	.print = nx_kernel_print,
+	.panic = nx_kernel_panic,
 
 	.sem_alloc = sem_alloc,
 	.sem_free = sem_free,

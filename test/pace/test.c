@@ -10,7 +10,7 @@
  *   ./test            all pairs, as they are now and as they were before pace.c
  *   ./test log        with what pace.c logs
  *   ./test 60         when a picture stays for a sixtieth of a second at least,
- *                     as host_nx.c had it until test 42
+ *                     as the console had it until test 42
  */
 #include <math.h>
 #include <stdarg.h>
