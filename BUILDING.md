@@ -21,7 +21,7 @@ The build runs in containers with fixed versions of all tools and packages, so t
 
 ## Test
 
-`make test` takes about 15 minutes and needs 8 GB of free memory. To run only some of the tests, name them: `make test only="walks first"`.
+`make test` takes about 10 minutes if the PC has at least four processors and 12 GB of free memory. With less, it runs the tests one by one, which takes longer and needs 8 GB. To run only some of the tests, name them: `make test only="log start update decoder"` takes half a minute.
 
 | Test | What it tests |
 | --- | --- |
