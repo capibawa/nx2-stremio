@@ -94,7 +94,7 @@ static char *locale_option(void)
 	return g_strdelimit(g_strdup_printf("-Duser.locale=%.*s", (int)length, lang), "_", '-');
 }
 
-JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_apk, char *test_runner_jar, char *api_impl_natives_dir, char *app_lib_dir, char *sdk_int, char **extra_jvm_options)
+JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_apk, char *api_impl_natives_dir, char *app_lib_dir, char *sdk_int, char **extra_jvm_options)
 {
 	JavaVM *jvm;
 	JNIEnv *env;
@@ -129,7 +129,7 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 	}
 
 	// ATLPaths relies on the first element in java.class.path being api-impl.jar
-	options[1].optionString = construct_classpath("-Djava.class.path=", (char *[]){api_impl_jar, framework_res_apk, test_runner_jar}, 3);
+	options[1].optionString = construct_classpath("-Djava.class.path=", (char *[]){api_impl_jar, framework_res_apk}, 2);
 	// ATLLoadedApp relies on the first element in atl.app.class.path being the main apk
 	options[2].optionString = construct_classpath("-Datl.app.class.path=", (char *[]){apk_classpath}, 1);
 	options[3].optionString = construct_classpath("-Datl.app.library.path=", (char *[]){api_impl_natives_dir, app_lib_dir}, 2);
@@ -233,15 +233,12 @@ void dl_parse_library_path(const char *path, char *delim);
 #define REL_API_IMPL_JAR_INSTALL_PATH     "android_translation_layer/api-impl.jar"
 #define REL_API_IMPL_NATIVES_INSTALL_PATH "android_translation_layer/natives"
 #define REL_FRAMEWORK_RES_INSTALL_PATH    "android_translation_layer/framework-res.apk"
-#define REL_TEST_RUNNER_JAR_INSTALL_PATH  "android_translation_layer/test_runner.jar"
 
 #define API_IMPL_JAR_PATH_LOCAL           "./api-impl.jar"
 #define FRAMEWORK_RES_PATH_LOCAL          "./res/framework-res/framework-res.apk"
-#define TEST_RUNNER_JAR_PATH_LOCAL        "./test_runner.jar"
 
 struct jni_callback_data {
 	char *apk_main_activity_class;
-	char *apk_instrumentation_class;
 	uint32_t window_width;
 	uint32_t window_height;
 	gboolean install;
@@ -374,7 +371,6 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	g_object_set(gtk_settings_get_default(), "gtk-font-rendering", GTK_FONT_RENDERING_MANUAL, "gtk-xft-hinting", 0, NULL);
 	char *dex_install_dir;
 	char *api_impl_jar;
-	char *test_runner_jar = NULL;
 	char *framework_res_apk = NULL;
 	const char *package_name;
 	int ret;
@@ -446,8 +442,6 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	// check for jars and apks  in './' (if running from builddir), or in system install path
 	api_impl_jar = find_jar_or_die(API_IMPL_JAR_PATH_LOCAL, REL_API_IMPL_JAR_INSTALL_PATH, dex_install_dir);
 	framework_res_apk = find_jar_or_die(FRAMEWORK_RES_PATH_LOCAL, REL_FRAMEWORK_RES_INSTALL_PATH, dex_install_dir);
-	if (d->apk_instrumentation_class)
-		test_runner_jar = find_jar_or_die(TEST_RUNNER_JAR_PATH_LOCAL, REL_TEST_RUNNER_JAR_INSTALL_PATH, dex_install_dir);
 
 	char *api_impl_natives_dir = g_strdup_printf("%s/%s", dex_install_dir, REL_API_IMPL_NATIVES_INSTALL_PATH);
 
@@ -467,7 +461,7 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	dl_parse_library_path(ld_path, ":");
 	g_free(ld_path);
 
-	JNIEnv *env = create_vm(api_impl_jar, apk_classpath, framework_res_apk, test_runner_jar, api_impl_natives_dir, app_lib_dir, d->sdk_int, d->extra_jvm_options);
+	JNIEnv *env = create_vm(api_impl_jar, apk_classpath, framework_res_apk, api_impl_natives_dir, app_lib_dir, d->sdk_int, d->extra_jvm_options);
 
 	free(app_lib_dir);
 
@@ -542,27 +536,8 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	if ((*env)->ExceptionCheck(env))
 		(*env)->ExceptionDescribe(env);
 
-	if (d->apk_instrumentation_class) {
-		if (d->apk_main_activity_class) {
-			fprintf(stderr, "error: both --instrument and --launch-activity supplied, exiting\n");
-			exit(1);
-		}
-
-		jobject intent = NULL;
-
-		if (d->extra_string_keys) {
-			intent = J_new__Intent(env);
-			parse_string_extras(env, d->extra_string_keys, intent);
-		}
-
-		J__Instrumentation__create(env, _JSTRING(d->apk_instrumentation_class), intent);
-
-		if ((*env)->ExceptionCheck(env))
-			(*env)->ExceptionDescribe(env);
-	}
-
 	// construct main Activity
-	if (!d->apk_instrumentation_class && !d->install_internal) {
+	if (!d->install_internal) {
 		activity_object = J__Activity__createMainActivity(env, _JSTRING(d->apk_main_activity_class),
 		                                                  _INTPTR(window), (uri_option && *uri_option) ? _JSTRING(uri_option) : NULL);
 		if ((*env)->ExceptionCheck(env))
@@ -578,12 +553,10 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	}
 	/* -- set the window title and app icon -- */
 
-	if (!d->apk_instrumentation_class) {
-		jstring package_name_jstr = J__Context__getPackageName(env, application_object);
-		package_name = package_name_jstr ? _CSTRING(package_name_jstr) : NULL;
-		if ((*env)->ExceptionCheck(env))
-			(*env)->ExceptionDescribe(env);
-	}
+	jstring package_name_jstr = J__Context__getPackageName(env, application_object);
+	package_name = package_name_jstr ? _CSTRING(package_name_jstr) : NULL;
+	if ((*env)->ExceptionCheck(env))
+		(*env)->ExceptionDescribe(env);
 
 	jstring app_icon_path_jstr = J__Application__get_app_icon_path(env, application_object);
 	const char *app_icon_path = app_icon_path_jstr ? _CSTRING(app_icon_path_jstr) : NULL;
@@ -591,11 +564,6 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		(*env)->ExceptionDescribe(env);
 
 	if (d->install || d->install_internal) {
-		if (d->apk_instrumentation_class) {
-			fprintf(stderr, "error: --instrument supplied together with --install, exiting\n");
-			exit(1);
-		}
-
 		XdpPortal *portal = xdp_portal_new();
 
 		const char *app_label = _CSTRING(J__Application__get_app_label(env, application_object));
@@ -698,8 +666,7 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		return;
 	}
 
-	if (!d->apk_instrumentation_class)
-		gtk_window_set_title(GTK_WINDOW(window), package_name);
+	gtk_window_set_title(GTK_WINDOW(window), package_name);
 	gtk_window_set_default_size(GTK_WINDOW(window), d->window_width, d->window_height);
 	g_signal_connect(window, "close-request", G_CALLBACK(app_exit), env);
 
@@ -716,13 +683,13 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	// set package name as application id for window icon on Wayland. Needs a {package_name}.desktop file defining the icon
 	const char *app_id = g_application_get_application_id(G_APPLICATION(app));
 	GdkToplevel *toplevel = GDK_TOPLEVEL(gtk_native_get_surface(GTK_NATIVE(window)));
-	if (GDK_IS_WAYLAND_TOPLEVEL(toplevel) && !d->apk_instrumentation_class && !strcmp(app_id, "com.example.demo_application")) {
+	if (GDK_IS_WAYLAND_TOPLEVEL(toplevel) && !strcmp(app_id, "com.example.demo_application")) {
 		gdk_wayland_toplevel_set_application_id(GDK_WAYLAND_TOPLEVEL(toplevel), package_name);
 	}
 
 	update_config_for_window(GTK_WINDOW(window));
 
-	if (!d->apk_instrumentation_class && app_icon_path) {
+	if (app_icon_path) {
 		char *app_icon_path_full = malloc(strlen(app_data_dir) + 1 + strlen(app_icon_path) + 1); // +1 for /, +1 for NULL
 		sprintf(app_icon_path_full, "%s/%s", app_data_dir, app_icon_path);
 
@@ -739,11 +706,9 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		g_signal_connect_after(window, "realize", G_CALLBACK(icon_override), icon_list);
 	}
 
-	if (!d->apk_instrumentation_class) {
-		activity_start(env, activity_object);
+	activity_start(env, activity_object);
 
-		g_timeout_add(10, G_SOURCE_FUNC(hacky_on_window_focus_changed_callback), env);
-	}
+	g_timeout_add(10, G_SOURCE_FUNC(hacky_on_window_focus_changed_callback), env);
 
 	jobject input_queue_callback = g_object_get_data(G_OBJECT(window), "input_queue_callback");
 	if (input_queue_callback) {
@@ -791,7 +756,6 @@ void init_cmd_parameters(GApplication *app, struct jni_callback_data *d)
 		/* clang-format off */
 		/* long_name | short_name | flags | arg                 | arg_data                     | description                                                                                   | arg_desc */
 		{ "launch-activity",  'l', 0, G_OPTION_ARG_STRING,       &d->apk_main_activity_class,   "the fully qualifed name of the activity you wish to launch (usually the apk's main activity)", "ACTIVITY_NAME" },
-		{ "instrument",        0,  0, G_OPTION_ARG_STRING,       &d->apk_instrumentation_class, "the fully qualifed name of the instrumentation you wish to launch",                            "CLASS_NAME"    },
 		{ "window-width",     'w', 0, G_OPTION_ARG_INT,          &d->window_width,              "window width to launch with (some apps react poorly to runtime window size adjustments)",      "WIDTH"         },
 		{ "window-height",    'h', 0, G_OPTION_ARG_INT,          &d->window_height,             "window height to launch with (some apps react poorly to runtime window size adjustments)",     "HEIGHT"        },
 		{ "install",          'i', 0, G_OPTION_ARG_NONE,         &d->install,                   "install .desktop file for the given apk",                                                      NULL            },
@@ -859,7 +823,6 @@ int main(int argc, char **argv)
 
 	struct jni_callback_data *callback_data = malloc(sizeof(struct jni_callback_data));
 	callback_data->apk_main_activity_class = NULL;
-	callback_data->apk_instrumentation_class = NULL;
 	callback_data->window_width = 960;
 	callback_data->window_height = 540;
 	callback_data->install = FALSE;

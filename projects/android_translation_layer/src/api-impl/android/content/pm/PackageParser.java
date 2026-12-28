@@ -120,9 +120,9 @@ public class PackageParser {
 	 */
 	public static final PackageParser.NewPermissionInfo NEW_PERMISSIONS[] =
 	    new PackageParser.NewPermissionInfo[] {
-		    new PackageParser.NewPermissionInfo(android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+		    new PackageParser.NewPermissionInfo("android.permission.WRITE_EXTERNAL_STORAGE",
 	                                                android.os.Build.VERSION_CODES.DONUT, 0),
-		    new PackageParser.NewPermissionInfo(android.Manifest.permission.READ_PHONE_STATE,
+		    new PackageParser.NewPermissionInfo("android.permission.READ_PHONE_STATE",
 	                                                android.os.Build.VERSION_CODES.DONUT, 0)
 	    };
 
@@ -137,14 +137,14 @@ public class PackageParser {
 		    // WRITE_EXTERNAL_STORAGE, because we can't have an app that has
 		    // write access without read access.  The hack here with the target
 		    // target SDK version ensures that this grant is always done.
-		    new PackageParser.SplitPermissionInfo(android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
-	                                                  new String[] {android.Manifest.permission.READ_EXTERNAL_STORAGE},
+		    new PackageParser.SplitPermissionInfo("android.permission.WRITE_EXTERNAL_STORAGE",
+	                                                  new String[] {"android.permission.READ_EXTERNAL_STORAGE"},
 	                                                  android.os.Build.VERSION_CODES.CUR_DEVELOPMENT + 1),
-		    new PackageParser.SplitPermissionInfo(android.Manifest.permission.READ_CONTACTS,
-	                                                  new String[] {android.Manifest.permission.READ_CALL_LOG},
+		    new PackageParser.SplitPermissionInfo("android.permission.READ_CONTACTS",
+	                                                  new String[] {"android.permission.READ_CALL_LOG"},
 	                                                  android.os.Build.VERSION_CODES.JELLY_BEAN),
-		    new PackageParser.SplitPermissionInfo(android.Manifest.permission.WRITE_CONTACTS,
-	                                                  new String[] {android.Manifest.permission.WRITE_CALL_LOG},
+		    new PackageParser.SplitPermissionInfo("android.permission.WRITE_CONTACTS",
+	                                                  new String[] {"android.permission.WRITE_CALL_LOG"},
 	                                                  android.os.Build.VERSION_CODES.JELLY_BEAN)
 	    };
 

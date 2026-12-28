@@ -20,7 +20,6 @@ package android.os;
 import android.atl.ATLLoadedApp;
 import android.atl.annotation.Export;
 import android.util.Log;
-import android.util.PrefixPrinter;
 import android.util.Printer;
 
 /**
