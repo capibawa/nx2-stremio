@@ -1,5 +1,6 @@
 # walk.sh WALK[:EACH]...: Stremio used with the buttons in presses/WALK.txt, every EACHth picture kept (25). In out/test/WALK: the log, the pictures (frames/ and,
 # small and numbered, sheet.png) and faults, what the log complains of, by number. FILM: another film than long.mkv. Fails if a walk did not go to its end or had a fault
+# With FILM=none.mp4 NONE_FOR='mpv|VLC|vlc|Lavf' the walk errpick plays in VLC and errpick4 in MPV
 bad=0
 for walk in "$@"; do W=${walk%:*} EACH=${walk#$W}; EACH=${EACH#:}; R=out/test/$W; F=test/presses/$W.txt; mkdir -p $R
 	S=$(awk '{x=$1} END {print int(x/1000)+15}' $F); [ "$(awk '{x=$2} END {print x}' $F)" = quit ] && ends=0 || ends=137   # killed when its time is over

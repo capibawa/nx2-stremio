@@ -1,12 +1,12 @@
 # Licences
 
-These are the components of a build and their licences. The full licence texts are in this folder. The release's `source-code-for-developers.tar` contains the source of our own code and of every component under the GPL, LGPL or MPL. Stremio's app is not part of a build: the console downloads it from Stremio.
+These are the components of a build and their licences. The full licence texts are in this folder. The release's `source-code-for-developers.tar` contains the source of the port's own code and of every component under the GPL, LGPL or MPL. Stremio's app is not part of a build: the console downloads it from Stremio.
 
 ## Modified or bundled components
 
 | Part | Version | Licence |
 | --- | --- | --- |
-| Our own code | | GPL-2.0-or-later |
+| The port's own code | | GPL-2.0-or-later |
 | [chromium-nx](https://github.com/shodowlo/chromium-nx) | b76cc0a, changed | GPL-2.0 |
 | [Linux Kernel Library](https://github.com/lkl/linux) | 276e63de2, changed by chromium-nx | GPL-2.0 with syscall note |
 | [FFmpeg](https://ffmpeg.org) | 9.1, changed | LGPL-2.1-or-later |
