@@ -13,14 +13,9 @@ for n in z.namelist():
 P
 cp $O/{api-impl,ghax}.jar $S/$J/; python3 -I $TOP/build/image/store.py $B/gstub.jar $S/$J/gstub.jar .depend/
 aapt dump badging $TOP/out/downloads/stremio.apk > $S/app
-rm $S/usr/lib/java/dex/art/{apachehttp,apache-xml,core-junit,hamcrest,junit-runner}-hostdex.jar   # neither the app nor the layer uses them
-# one word in place of ICU's dictionary of Chinese and Japanese (1.5 MB), which only finds where a word ends when text is selected; without a file ICU stops
-W=android/icu/impl/data/icudt58b/brkitr/cjdict.dict; mkdir -p $S/dict/$(dirname $W); printf '\xef\xbb\xbf\xe4\xb8\x80\n' > $S/dict/word
-(cd $S/dict; gendict --uchars word $W)
-for j in $S/usr/lib/java/dex/art/*.jar; do
-	mv $j $S/core.jar; [[ $j != *core-libart* ]] || (cd $S/dict; zip -q $S/core.jar $W); unzip -Z1 $S/core.jar | python3 -I $TOP/build/image/icudata.py $S/app > $S/skip
-	python3 -I $TOP/build/image/store.py $S/core.jar $j classes $(cat $S/skip)   # their code is in core.vdex
-done; rm -r $S/{core.jar,skip,app,dict}
+rm $S/usr/lib/java/dex/art/*.jar; K=$TOP/out/corejava/core.jar   # corejava.sh
+python3 -I $TOP/build/image/store.py $K $S/usr/lib/java/dex/art/core.jar classes $(unzip -Z1 $K | python3 -I $TOP/build/image/icudata.py $S/app)   # its code is in core.vdex
+rm $S/app
 for d in $J usr/lib/java/dex/art; do mkdir -p $S/$d/oat/arm64; done
 cp $O/api-impl.{odex,vdex} $S/$J/oat/arm64/; cp $O/core.{odex,vdex} $S/usr/lib/java/dex/art/oat/arm64/
 rm $S/usr/lib/art/* $S/usr/lib/java/dex/art/natives/*; cp $TOP/out/art/lib{art,androidfw}.so $S/usr/lib/art/; cp $TOP/out/art/lib{javacore,openjdk}.so $S/usr/lib/java/dex/art/natives/   # art.sh

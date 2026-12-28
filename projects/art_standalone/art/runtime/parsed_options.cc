@@ -100,9 +100,6 @@ std::unique_ptr<RuntimeParser> ParsedOptions::MakeParser(bool ignore_unrecognize
       .Define("-Xbootclasspath:_")
           .WithType<ParseStringList<':'>>()  // std::vector<std::string>, split by :
           .IntoKey(M::BootClassPath)
-      .Define("-Xbootclasspath/a:_")
-          .WithType<std::string>()
-          .IntoKey(M::BootClassPath_a)
       .Define("-Xbootclasspath-locations:_")
           .WithType<ParseStringList<':'>>()  // std::vector<std::string>, split by :
           .IntoKey(M::BootClassPathLocations)
@@ -575,15 +572,8 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
     args.SetIfMissing(M::BootClassPath, ParseStringList<':'>::Split(env_bcp));
   }
 
-  // Else the core library's jars where the console has them.
-  if (!args.Exists(M::BootClassPath)) {
-    std::vector<std::string> jars;
-    for (const char* name : {"core-oj", "bouncycastle", "core-libart", "okhttp", "wolfssljni"}) {
-      jars.push_back(std::string(kCoreLibraryFolder) + name + "-hostdex.jar");
-    }
-    if (args.Exists(M::BootClassPath_a)) jars.push_back(*args.Get(M::BootClassPath_a));
-    args.Set(M::BootClassPath, ParseStringList<':'>::Split(android::base::Join(jars, ':')));
-  }
+  // Else the core library where the console has it.
+  args.SetIfMissing(M::BootClassPath, ParseStringList<':'>::Split(std::string(kCoreLibraryFolder) + "core.jar"));
 
   // Set a default class path if we didn't get an explicit one via command line.
   if (getenv("CLASSPATH") != nullptr) {

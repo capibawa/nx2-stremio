@@ -1,6 +1,4 @@
 --runtime-arg
--Xbootclasspath:/usr/lib/java/dex/art/core-oj-hostdex.jar:/usr/lib/java/dex/art/bouncycastle-hostdex.jar:/usr/lib/java/dex/art/core-libart-hostdex.jar:/usr/lib/java/dex/art/okhttp-hostdex.jar:/usr/lib/java/dex/art/wolfssljni-hostdex.jar
---runtime-arg
 -Xmx256m
 --boot-image=/none/boot.art
 --dex-file=/root/stremio/stremio-tv.apk

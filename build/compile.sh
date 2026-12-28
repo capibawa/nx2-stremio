@@ -1,12 +1,11 @@
 # compile.sh core|layer|app: Java compiled ahead of time for the console, into out/java/  (layer and app again whenever api-impl.jar changes)
 # The app is compiled here only for runs on the PC; the console does it itself, with the same options (image/compiler).
 # The layer and the app are stored, not compressed (store.py): their compiled files then need no copy of the dex code.
-# The runtime allows that only for files of one jar, so the core library's has one (and its jars none, image.sh).
+# The runtime allows that only for files of one jar, so the core library's has one (and its jar none, image.sh).
 set -eE -o pipefail; O=$PWD/out/java; mkdir -p $O
 # in the container's copy of Alpine's packages for the console, which is gone with the container
 A=/arm64/image; D=$A/usr/lib/java/dex/android_translation_layer; L=/usr/lib/art/../java/dex/android_translation_layer; Y="--no-generate-debug-info --copy-dex-files=false"
-mkdir -p $A/{tmp/o,proc,dev}; chroot $A /bin/busybox --install -s; cp build/compile/* $A/tmp/; cp out/art/dex2oat $A/tmp/d2o; cp out/art/libart.so $A/usr/lib/art/; cp out/wolfssl/wolfssljni-hostdex.jar $A/usr/lib/java/dex/art/
-J=$A/usr/lib/java/dex/art; [ $1 != core ] || bash build/corejava.sh $J $O; cp $O/core-{oj,libart}-hostdex.jar $J/
+mkdir -p $A/{tmp/o,proc,dev}; chroot $A /bin/busybox --install -s; cp build/compile/* $A/tmp/; cp out/art/dex2oat $A/tmp/d2o; cp out/art/libart.so $A/usr/lib/art/; cp out/corejava/core.jar $A/usr/lib/java/dex/art/
 case $1 in
 core) X="--no-generate-debug-info" bash build/inroot.sh $A /bin/sh /tmp/core.sh;;
 layer) for j in api-impl ghax; do python3 -I build/image/store.py out/layer/b/$j.jar $O/$j.jar .depend/; cp $O/$j.jar $D/; done

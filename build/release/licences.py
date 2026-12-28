@@ -1,6 +1,6 @@
 # licences.py TEXT INSTALLED IMAGE: TEXT with @TABLE@ replaced by Alpine's packages (apk's database INSTALLED) that have a file in the folder IMAGE
 import os,subprocess,sys
-ours={'libopensles-standalone'}   # our own library has its name
+ours={'art_standalone','android-translation-layer','libopensles-standalone'}   # what this repository makes in place of these has their files' names
 
 def real(path):
     # neither missing nor one of the empty libraries that glstub.py makes
@@ -16,7 +16,7 @@ def shipped(installed,image):
         if key=='F': folder=value
         elif key=='R': package.setdefault('files',[]).append(os.path.join(folder,value))
         else: package[key]=value
-    return [p for p in sorted(packages,key=lambda p:p['P']) if p['P'] not in ours and any(real(os.path.join(image,f)) for f in p.get('files',[]))]
+    return [p for p in sorted(packages,key=lambda p:p['P']) if p['o'] not in ours and any(real(os.path.join(image,f)) for f in p.get('files',[]))]
 
 def fetch(url): return subprocess.run(['curl','-sSfL','--retry','2','-m','600',url],check=True,stdout=subprocess.PIPE).stdout
 

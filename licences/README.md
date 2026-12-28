@@ -11,7 +11,7 @@ These are the components of a build and their licences. The full licence texts a
 | [Linux Kernel Library](https://github.com/lkl/linux) | 276e63de2, changed by chromium-nx | GPL-2.0 with syscall note |
 | [FFmpeg](https://ffmpeg.org) | 9.1, changed | LGPL-2.1-or-later |
 | [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer) | 2db8158, changed | GPL-3.0-or-later |
-| [art_standalone](https://gitlab.com/android_translation_layer/art_standalone) | a1edfc40, changed | Apache-2.0; core library GPL-2.0 with Classpath exception; wolfssljni GPL-2.0-or-later |
+| [art_standalone](https://gitlab.com/android_translation_layer/art_standalone) | a1edfc40, changed | Apache-2.0; core library GPL-2.0 with Classpath exception; ICU, Bouncy Castle and fdlibm their own (`art_standalone.txt`); wolfssljni GPL-2.0-or-later |
 | [wolfSSL](https://github.com/wolfSSL/wolfssl) | 5.9.6 | GPL-3.0-or-later |
 | [libounce, OunceVK](https://github.com/ouncebrew) | 2026-12-24 | ISC, MIT |
 | [dav1d](https://code.videolan.org/videolan/dav1d) | devkitPro's | BSD-2-Clause |
@@ -29,12 +29,10 @@ These are the components of a build and their licences. The full licence texts a
 
 ## Alpine Linux packages
 
-These packages are unmodified, except for one function in musl, two Java classes in art_standalone, and ICU, which includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports).
+These packages are unmodified, except for one function in musl, and ICU, which includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports).
 
 | Package | Version | Licence | Commit |
 | --- | --- | --- | --- |
-| android-translation-layer | 0_git20261019-r1 | GPL-3.0-only | 576456517b3b |
-| art_standalone | 0_git20261018-r0 | Apache-2.0 | f35539597b0e |
 | bionic_translation | 0_git20260927-r0 | Apache-2.0 | a2f284d4c6e3 |
 | ca-certificates-bundle | 20261020-r0 | MPL-2.0 AND MIT | 1c5642bff0a8 |
 | cairo | 1.18.4-r1 | LGPL-2.1-or-later OR MPL-1.1 | e54632f6ef65 |
@@ -51,8 +49,6 @@ These packages are unmodified, except for one function in musl, two Java classes
 | harfbuzz | 15.1.0-r0 | MIT | ca4d25288897 |
 | icu-data-en | 78.3-r0 | ICU | 272562d96b1c |
 | icu-libs | 78.3-r0 | ICU | 272562d96b1c |
-| libandroidfw | 0_git20261018-r0 | Apache-2.0 | f35539597b0e |
-| libatomic | 16.2.0-r2 | GPL-2.0-or-later AND LGPL-2.1-or-later | 7d42a70b0b61 |
 | libblkid | 2.42.4-r6 | LGPL-2.1-or-later | 386e11548a08 |
 | libbsd | 0.12.2-r0 | BSD-3-Clause | 02365e78d654 |
 | libeconf | 0.8.8-r0 | MIT | 5eca3b0c3aff |

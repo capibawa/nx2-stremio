@@ -11,7 +11,7 @@ These are the components of a build and their licences. The full licence texts a
 | [Linux Kernel Library](https://github.com/lkl/linux) | 276e63de2, changed by chromium-nx | GPL-2.0 with syscall note |
 | [FFmpeg](https://ffmpeg.org) | 9.1, changed | LGPL-2.1-or-later |
 | [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer) | 2db8158, changed | GPL-3.0-or-later |
-| [art_standalone](https://gitlab.com/android_translation_layer/art_standalone) | a1edfc40, changed | Apache-2.0; core library GPL-2.0 with Classpath exception; wolfssljni GPL-2.0-or-later |
+| [art_standalone](https://gitlab.com/android_translation_layer/art_standalone) | a1edfc40, changed | Apache-2.0; core library GPL-2.0 with Classpath exception; ICU, Bouncy Castle and fdlibm their own (`art_standalone.txt`); wolfssljni GPL-2.0-or-later |
 | [wolfSSL](https://github.com/wolfSSL/wolfssl) | 5.9.6 | GPL-3.0-or-later |
 | [libounce, OunceVK](https://github.com/ouncebrew) | 2026-12-24 | ISC, MIT |
 | [dav1d](https://code.videolan.org/videolan/dav1d) | devkitPro's | BSD-2-Clause |
@@ -29,6 +29,6 @@ These are the components of a build and their licences. The full licence texts a
 
 ## Alpine Linux packages
 
-These packages are unmodified, except for one function in musl, two Java classes in art_standalone, and ICU, which includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports).
+These packages are unmodified, except for one function in musl, and ICU, which includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports).
 
 @TABLE@

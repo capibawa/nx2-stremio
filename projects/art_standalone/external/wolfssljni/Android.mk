@@ -9,13 +9,11 @@ native_cflags := -Wall
 # Create the wolfSSL JNI library
 include $(CLEAR_VARS)
 
-# Source file list to compile, exclude WolfSSLJDK8Helper on older Android
 # versions (ex: 23) that do not have newer SSLParameters methods (i.e. SNI)
 # TODO: does this check work in our case?
 #LOCAL_SRC_EXCLUDES :=
 #ifeq ($(PLATFORM_VERSION),6.0.1)
 LOCAL_SRC_EXCLUDES := \
-    src/java/com/wolfssl/provider/jsse/adapter/WolfSSLJDK8Helper.java
 #endif
 LOCAL_SRC_FILES := $(call all-java-files-under,src/java)
 LOCAL_SRC_FILES := $(filter-out $(LOCAL_SRC_EXCLUDES), $(LOCAL_SRC_FILES))

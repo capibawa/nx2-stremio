@@ -21,6 +21,7 @@ in = @echo "$$(date +%T) $(@F)"; touch $@.began; bash build/in.sh $(1) '$(2)' > 
 L := out/log
 GX := projects/chromium-nx/gx
 LAYER := projects/android_translation_layer
+ART := projects/art_standalone
 
 all: nx2-stremio.nro nx2-stremio.img
 nx2-stremio.nro: $L/console; cp out/gx/gx-nx2/$@ $@
@@ -38,16 +39,17 @@ $L/downloads: $L/container-tools build/downloads.sh build/console/font.py image/
 $L/fonts: $L/container-tools build/fonts.sh build/image/unhint.py; $(call in,tools,bash build/fonts.sh)
 $L/icu: $L/art build/icu.sh build/image/icudata.py; $(call in,tools,bash build/icu.sh)
 $L/libc: $L/container-tools build/libc.sh $(call files,src/libc); $(call in,tools,bash build/libc.sh)
-$L/wolfssl: $L/downloads build/wolfssl.sh $(call files,projects/art_standalone/external/wolfssljni); $(call in,tools,bash build/wolfssl.sh)
+$L/wolfssl: $L/downloads build/wolfssl.sh $(call files,$(ART)/external/wolfssljni); $(call in,tools,bash build/wolfssl.sh)
 $L/start: $L/wolfssl build/start.sh src/start.c $(GX)/gxhost.h $(GX)/guest/gxhost.c; $(call in,tools,bash build/start.sh)
-$L/art: $L/downloads build/art.sh $(filter-out %.java,$(call files,projects/art_standalone)); $(call in,tools,bash build/art.sh)
+$L/art: $L/downloads build/art.sh $(filter-out %.java,$(call files,$(addprefix $(ART)/,art bionic bionic_translation external/fdlibm incfs libandroidfw libbase libcore libnativehelper libziparchive system))); $(call in,tools,bash build/art.sh)
+$L/corejava: $L/container-tools build/corejava.sh $(filter-out %.c %.cpp %.h %.S,$(call files,$(ART)/libcore $(ART)/external)); $(call in,tools,bash build/corejava.sh)
 $L/ffmpeg-console: $L/container-console build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,console,bash build/ffmpeg.sh console)
 $L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,tests,bash build/ffmpeg.sh pc)
 
 # the Android layer: its Java, its C, and its compiled Java and that of the core library
-$L/layer-java: $L/downloads build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)
+$L/layer-java: $L/downloads $L/corejava build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)
 $L/layer-c: $L/layer-java $(GX)/gxhost.h $(GX)/guest/gxhost.c $(filter %.c %.h,$(call files,$(LAYER)/src)); $(call in,tools,bash build/layer.sh c)
-$L/compile-core: $L/art $L/wolfssl build/compile.sh build/corejava.sh $(call files,build/compile projects/art_standalone/libcore/ojluni/src/main/java/java/util projects/art_standalone/libcore/libart/src/main/java/java/lang); $(call in,tools,bash build/compile.sh core)
+$L/compile-core: $L/art $L/corejava build/compile.sh $(call files,build/compile); $(call in,tools,bash build/compile.sh core)
 $L/compile-layer: $L/compile-core $L/layer-java; $(call in,tools,bash build/compile.sh layer)
 
 # what the console gets

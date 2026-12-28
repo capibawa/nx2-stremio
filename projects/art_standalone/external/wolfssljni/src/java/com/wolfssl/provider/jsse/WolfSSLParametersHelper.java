@@ -20,9 +20,10 @@
  */
 package com.wolfssl.provider.jsse;
 
-import java.lang.reflect.Method;
-import java.security.AccessController;
-import java.security.PrivilegedAction;
+import java.util.ArrayList;
+import java.util.List;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SNIServerName;
 import javax.net.ssl.SSLParameters;
 
 /**
@@ -31,53 +32,8 @@ import javax.net.ssl.SSLParameters;
  */
 public class WolfSSLParametersHelper
 {
-    private static Method getServerNames = null;
-    private static Method setServerNames = null;
-    private static Method getApplicationProtocols = null;
-    private static Method setApplicationProtocols = null;
-
     /** Default WolfSSLParametersHelper constructor */
     public WolfSSLParametersHelper() { }
-
-    /* Runs upon class initialization to detect if this version of Java
-     * has SSLParameters methods that older versions may not have */
-    static
-    {
-        AccessController.doPrivileged(new PrivilegedAction<Object>() {
-            public Object run() {
-                Class<?> c = SSLParameters.class;
-                Method[] methods = c.getDeclaredMethods();
-                if (methods == null) {
-                    return null;
-                }
-
-                /* check for availability of methods */
-                try {
-                    for (Method m : methods) {
-                        switch (m.getName()) {
-                            case "getServerNames":
-                                getServerNames = m;
-                                continue;
-                            case "setServerNames":
-                                setServerNames = m;
-                                continue;
-                            case "getApplicationProtocols":
-                                getApplicationProtocols = m;
-                                continue;
-                            case "setApplicationProtocols":
-                                setApplicationProtocols = m;
-                                continue;
-                            default:
-                                continue;
-                        }
-                    }
-                } catch (Exception e) {
-                }
-
-                return null;
-            }
-        });
-    }
 
     /**
      * Creates a new SSLParameters class with the same settings as the
@@ -105,32 +61,15 @@ public class WolfSSLParametersHelper
             ret.setWantClientAuth(in.getWantClientAuth());
         }
 
-        /* Methods added as of JDK 1.8, older JDKs will not have them. Using
-         * Java reflection to detect availability. */
-
-        if (setServerNames != null || setApplicationProtocols != null) {
-
+        if (in.getServerNames() != null) {
+            List<SNIServerName> names = new ArrayList<>();
             try {
-                /* load WolfSSLJDK8Helper at runtime, not compiled on older JDKs */
-                Class<?> cls = Class.forName("com.wolfssl.provider.jsse.WolfSSLJDK8Helper");
-                Object obj = cls.getConstructor().newInstance();
-                Class[] paramList = new Class[3];
-                paramList[0] = javax.net.ssl.SSLParameters.class;
-                paramList[1] = java.lang.reflect.Method.class;
-                paramList[2] = com.wolfssl.provider.jsse.WolfSSLParameters.class;
-                Method mth = null;
-
-                if (setServerNames != null) {
-                    mth = cls.getDeclaredMethod("setServerNames", paramList);
-                    mth.invoke(obj, ret, setServerNames, in);
+                for (WolfSSLSNIServerName name : in.getServerNames()) {
+                    names.add(new SNIHostName(name.getEncoded()));
                 }
-                if (setApplicationProtocols != null) {
-                    mth = cls.getDeclaredMethod("setApplicationProtocols", paramList);
-                    mth.invoke(obj, ret, setServerNames, in);
-                }
-
-            } catch (Exception e) {
-                /* ignore, class not found */
+                ret.setServerNames(names);
+            } catch (IllegalArgumentException e) {
+                /* not the name of a host, such as an IPv6 address */
             }
         }
 
@@ -181,31 +120,13 @@ public class WolfSSLParametersHelper
             out.setWantClientAuth(in.getWantClientAuth());
         }
 
-        /* Methods added as of JDK 1.8, older JDKs will not have them. Using
-         * Java reflection to detect availability. */
-
-        if (getServerNames != null || getApplicationProtocols != null) {
-            try {
-                /* load WolfSSLJDK8Helper at runtime, not compiled on older JDKs */
-                Class<?> cls = Class.forName("com.wolfssl.provider.jsse.WolfSSLJDK8Helper");
-                Object obj = cls.getConstructor().newInstance();
-                Class[] paramList = new Class[2];
-                paramList[0] = javax.net.ssl.SSLParameters.class;
-                paramList[1] = com.wolfssl.provider.jsse.WolfSSLParameters.class;
-                Method mth = null;
-
-                if (getServerNames != null) {
-                    mth = cls.getDeclaredMethod("getServerNames", paramList);
-                    mth.invoke(obj, in, out);
-                }
-                if (getApplicationProtocols != null) {
-                    mth = cls.getDeclaredMethod("getApplicationProtocols", paramList);
-                    mth.invoke(obj, in, out);
-                }
-
-            } catch (Exception e) {
-                /* ignore, class not found */
+        if (in.getServerNames() != null) {
+            List<WolfSSLSNIServerName> names = new ArrayList<>();
+            for (SNIServerName name : in.getServerNames()) {
+                names.add(new WolfSSLGenericHostName(name.getType(),
+                    name.getEncoded()));
             }
+            out.setServerNames(names);
         }
 
         /* The following SSLParameters features are not yet supported
