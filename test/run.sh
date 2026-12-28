@@ -3,7 +3,7 @@
 # gx and stremio.py take from there, ZONE, TALK (its language), XMX (its memory), XENV, ART
 # Java gets room for 8000 references from C in place of 51200: when the native side of the layer keeps something for each view, the app would end only after
 # some 17 minutes on the way through its pages. With this it does within a walk
-R=out/test/$1 S=$2; shift 2; mkdir -p $R; rm -rf $R/frames; mkdir $R/frames; cp ${HOME_DISK:-out/test/home.ext4} $R/home.ext4
+R=out/test/$1 S=$2; shift 2; mkdir -p $R; rm -rf $R/frames; mkdir $R/frames; cp ${HOME_DISK:-out/test/home.ext4} $R/home.ext4; : > $R/log   # UNTIL is not to be found in the last run's
 P=${HTTPS_PROXY##*:}; P=${P%/}   # a proxy of this machine, or none
 port=$(python3 -Ic 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 timeout $((S+12)) python3 -I test/stremio.py $port ${P:-0} ${LOGIN:-20} $ANNOUNCE > $R/server.log 2>&1 & server=$!; sleep 1
