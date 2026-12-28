@@ -21,9 +21,9 @@ extern char _start[];   /* the first instruction of the program (libnx's crt0) *
 
 /* ---------- main.c ---------- */
 
-extern volatile int nx_kernel_asked;
-extern const size_t nx_kernel_mem;
-extern const char *nx_root_image_name;
+/* The kernel's memory: see KERNEL_ARGS. */
+#define KERNEL_MEM_MB 192
+extern volatile int nx_kernel_asked;   /* how its memory is */
 
 /* ---------- check.c ---------- */
 
@@ -51,11 +51,9 @@ void nx_kernel_print(const char *str, int len);
 enum { SCREEN_GIVEN, SCREEN_LOG, SCREEN_START };
 extern volatile int nx_console_on;
 extern Mutex nx_screen_lock;
-extern long nx_start_done;
-extern Mutex nx_start_lock;
-extern char nx_start_text[400];
 Result nx_start_screen_open(void);
 void nx_start_screen_set(const char *text, long done, const char *buttons);
+void nx_start_screen_progress(const char *text, long done);
 char nx_start_screen_pressed(PadState *pad);
 void nx_console_off(void);
 void nx_console_back(void);
@@ -130,19 +128,15 @@ u64 nx_heap_in_use(MemoryInfo *info);
 extern uint64_t nx_disk_read_bytes;
 extern uint64_t nx_disk_read_ns;
 extern uint64_t nx_disk_reads;
+extern const char *nx_root_name, *nx_profile_name;   /* the images; no profile: NULL */
 extern const char *nx_export_path;
-extern volatile int nx_kernel_running;
-extern char nx_old_profile_path[512];
-extern struct lkl_disk nx_profile_disk;
-extern struct lkl_disk nx_root_disk;
-extern FsFile nx_profile_image;
-extern FsFile nx_root_image;
 extern int nx_profile_mounted;
-int nx_image_open(FsFile *image, const char *path, u32 mode);
 int nx_profile_damaged(void);
-void nx_populate_root(void);
 void nx_export_file(void);
-void nx_mount_root(int disk_id, int profile_id);
+void nx_disks_add(void);
+void nx_disks_mount(void);
+void nx_data_close(void);
+void nx_root_close(void);
 
 /* ---------- network.c ---------- */
 
@@ -151,7 +145,7 @@ void nx_net_up(int id);
 
 /* ---------- sound.c ---------- */
 
-extern Service nx_audio_device;
+void nx_sound_close(void);
 
 /* ---------- fault.c ---------- */
 

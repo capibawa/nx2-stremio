@@ -20,9 +20,9 @@ Mutex nx_screen_lock;
  * gx_start_ask()), nx_display() draws it, the main thread answers. */
 #define START_COMES_NS 350000000ULL
 #define START_FADES_NS 150000000ULL
-Mutex nx_start_lock;
-char nx_start_text[400] = "Starting";
-long nx_start_done = OVERLAY_START_WORKS;
+static Mutex start_lock;
+static char start_text[400] = "Starting";
+static long start_done = OVERLAY_START_WORKS;
 static const char *start_buttons;   /* a line "A Try again" each; NULL: nothing is asked */
 static volatile char start_answer;   /* the button pressed, or 0 */
 static Framebuffer start_screen;
@@ -74,14 +74,14 @@ static void start_screen_show(const u32 *picture, u32 stride, int whole)
  * one, which keeps the pace. */
 static void start_screen_draw(void)
 {
-	static char drawn_text[sizeof(nx_start_text)];
+	static char drawn_text[sizeof(start_text)];
 	static const char *drawn_buttons;
 	static int drawn_brightness;
 	static int behind;   /* how many of the two images lack more than what moves */
 	static u64 clock, opened_at, ends_at, work, most;
 	static unsigned count;
 	const u64 frame = 1000000000 / 60;
-	char text[sizeof(nx_start_text)];
+	char text[sizeof(start_text)];
 	const char *buttons;
 	int brightness;
 	long done;
@@ -89,11 +89,11 @@ static void start_screen_draw(void)
 	u32 stride, *picture;
 	u64 began;
 
-	mutexLock(&nx_start_lock);
-	strcpy(text, nx_start_text);
-	done = nx_start_done;
+	mutexLock(&start_lock);
+	strcpy(text, start_text);
+	done = start_done;
 	buttons = start_buttons;
-	mutexUnlock(&nx_start_lock);
+	mutexUnlock(&start_lock);
 	if (buttons != drawn_buttons || strcmp(text, drawn_text)) {
 		overlay_start_say(text, buttons);
 		strcpy(drawn_text, text);
@@ -162,12 +162,21 @@ static void screen_close(void)
 
 void nx_start_screen_set(const char *text, long done, const char *buttons)
 {
-	mutexLock(&nx_start_lock);
-	snprintf(nx_start_text, sizeof(nx_start_text), "%s", text);
-	nx_start_done = done;
+	mutexLock(&start_lock);
+	snprintf(start_text, sizeof(start_text), "%s", text);
+	start_done = done;
 	start_buttons = buttons;
 	start_answer = 0;
-	mutexUnlock(&nx_start_lock);
+	mutexUnlock(&start_lock);
+}
+
+/* The same buttons, another text. */
+void nx_start_screen_progress(const char *text, long done)
+{
+	mutexLock(&start_lock);
+	snprintf(start_text, sizeof(start_text), "%s", text);
+	start_done = done;
+	mutexUnlock(&start_lock);
 }
 
 /* One of the start screen's buttons was pressed: which, or 0. */
@@ -176,12 +185,12 @@ char nx_start_screen_pressed(PadState *pad)
 	u64 down = padGetButtonsDown(pad);
 	char pressed = down & HidNpadButton_A ? 'A' : down & HidNpadButton_B ? 'B' : down & HidNpadButton_Plus ? '+' : 0;
 
-	mutexLock(&nx_start_lock);
+	mutexLock(&start_lock);
 	for (const char *b = start_buttons; pressed && b; b = strchr(b, '\n') ? strchr(b, '\n') + 1 : NULL)
 		if (*b == pressed)
 			start_answer = pressed;
 	pressed = start_answer;
-	mutexUnlock(&nx_start_lock);
+	mutexUnlock(&start_lock);
 	return pressed;
 }
 

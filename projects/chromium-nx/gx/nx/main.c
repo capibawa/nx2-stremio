@@ -46,9 +46,7 @@
  * thread that is its timer: two threads making syscalls at once paid 55 us a
  * call and 35 with it, and an animation went from 27 to 38
  * pictures a second. */
-#define KERNEL_MEM_MB 192
 #define KERNEL_ARGS "mem=" STR(KERNEL_MEM_MB) "M loglevel=4 nohz=off"
-const size_t nx_kernel_mem = (size_t)KERNEL_MEM_MB << 20;
 
 /* Host functions called for the guest (the GL driver) run on these too. On
  * the Switch 2 the driver is Zink over NVK, whose shader compiler (NIR, NAK)
@@ -97,8 +95,6 @@ void *host_symbol(const char *name)
 #define MAX_ARGS 64
 
 static char commands[MAX_COMMANDS][4096];
-const char *nx_root_image_name = "nx2-stremio.img";   /* or @<image>: a squashfs image next to the program */
-static const char *profile_name;      /* =<image>: one that is the guest's /root, and written */
 static int command_count;
 static char *guest_argv[MAX_ARGS + 1];
 static int guest_argc;
@@ -208,6 +204,35 @@ static void set_language(char *out, size_t size)
 		*c = '_';
 }
 
+/* Once the kernel has started: nothing may ask it anything before (the
+ * watchdog did, while a first profile was being unpacked, and crashed on the
+ * kernel's lock, which did not exist yet). */
+static volatile int kernel_running;
+volatile int nx_kernel_asked;
+static volatile int leaving, left;
+
+static void kernel_probe(void *arg)
+{
+	for (;;) {
+		if (nx_kernel_asked) {
+			if (kernel_running)
+				gx_check_kernel_memory(nx_profiling);
+			nx_kernel_asked = 0;
+		}
+		if (leaving && !left) {
+			/* The user quits: what the kernel still has in memory of
+			 * the profile goes to its image first. Asked here because
+			 * the main thread cannot ask the kernel anything. */
+			long none[6] = { 0 };
+
+			if (nx_profile_mounted && kernel_running)
+				lkl_syscall(__lkl__NR_sync, none);
+			left = 1;
+		}
+		svcSleepThread(100000000ULL);
+	}
+}
+
 static void run(void *arg)
 {
 	static char zone[4 + sizeof(((TimeLocationName *)0)->name)] = "TZ=";
@@ -226,7 +251,7 @@ static void run(void *arg)
 	};
 	struct __lkl__kernel_timespec now = { .tv_sec = time(NULL) };
 	long params[6] = { LKL_CLOCK_REALTIME, (long)&now };
-	int ret, net_id = -1, disk_id = -1, profile_id = -1;
+	int ret, net_id = -1;
 	TimeLocationName place;
 	Result rc = timeGetDeviceLocationName(&place);
 
@@ -239,62 +264,22 @@ static void run(void *arg)
 	/* Where LKL's virtio devices tell the kernel they exist. */
 	lkl_host_ops.virtio_devices = lkl_virtio_devs;
 	ret = lkl_init(&lkl_host_ops);
-	if (!ret)
-		net_id = nx_net_add();
 	if (!ret) {
-		char path[512];
-
-		snprintf(path, sizeof(path), GX_DIR "/%s", nx_root_image_name);
-		if (nx_image_open(&nx_root_image, path, FsOpenMode_Read))
-			disk_id = lkl_disk_add(&nx_root_disk);
-		if (disk_id < 0) {
-			host_log("gx: cannot use %s as a disk (%d)\n", path, disk_id);
-			host_exit(1);
-		}
-	}
-	if (!ret && profile_name && disk_id >= 0) {
-		snprintf(nx_old_profile_path, sizeof(nx_old_profile_path), GX_DIR "/%s", profile_name);
-		if (nx_image_open(&nx_profile_image, nx_old_profile_path, FsOpenMode_Read | FsOpenMode_Write | FsOpenMode_Append)) {
-			s64 size = 0;
-			Result rc;
-
-			if (nx_profile_damaged())
-				host_log("gx: %s is damaged: replace it\n", nx_old_profile_path);
-			rc = fsFileGetSize(&nx_profile_image, &size);
-			if (R_SUCCEEDED(rc) && size < PROFILE_SIZE)
-				rc = fsFileSetSize(&nx_profile_image, PROFILE_SIZE);
-			if (R_FAILED(rc))
-				host_log("gx: %s cannot be made larger (%#x)\n", nx_old_profile_path, rc);
-			profile_id = lkl_disk_add(&nx_profile_disk);
-		}
-		if (profile_id < 0)
-			host_log("gx: cannot use %s as a disk: nothing will be kept\n", nx_old_profile_path);
-	}
-	if (!ret)
+		net_id = nx_net_add();
+		nx_disks_add();
 		ret = lkl_start_kernel(KERNEL_ARGS);
+	}
 	if (ret) {
 		host_log("gx: the kernel did not start (%d)\n", ret);
 		host_exit(1);
 	}
-	nx_kernel_running = 1;
+	kernel_running = 1;
 	/* The kernel has no clock to read the date from and starts in 1970. */
 	lkl_syscall(__lkl__NR_clock_settime, params);
 	if (net_id >= 0)
 		nx_net_up(net_id);
 
-	nx_mount_root(disk_id, profile_id);
-	nx_populate_root();
-	/* The card reads large pieces far faster than small ones, and what is
-	 * read is mostly whole programs and libraries. */
-	for (int i = 0; i < 2; i++) {
-		int fd = lkl_sys_open(i ? "/sys/block/vdb/queue/read_ahead_kb" : "/sys/block/vda/queue/read_ahead_kb",
-				      LKL_O_WRONLY, 0);
-
-		if (fd >= 0) {
-			lkl_sys_write(fd, "2048\n", 5);
-			lkl_sys_close(fd);
-		}
-	}
+	nx_disks_mount();
 	gx_set_cpus(nx_core_count);
 	if (nx_profiling)
 		nx_bench_syscalls();
@@ -317,31 +302,6 @@ static void run(void *arg)
 /* Asks the kernel how its memory is, when the watchdog says so: on a thread
  * of its own, since a kernel that has stopped never answers and whoever asks
  * waits with it. */
-volatile int nx_kernel_asked;
-static volatile int leaving, left;
-
-static void kernel_probe(void *arg)
-{
-	for (;;) {
-		if (nx_kernel_asked) {
-			if (nx_kernel_running)
-				gx_check_kernel_memory(nx_profiling);
-			nx_kernel_asked = 0;
-		}
-		if (leaving && !left) {
-			/* The user quits: what the kernel still has in memory of
-			 * the profile goes to its image first. Asked here because
-			 * the main thread cannot ask the kernel anything. */
-			long none[6] = { 0 };
-
-			if (nx_profile_mounted && nx_kernel_running)
-				lkl_syscall(__lkl__NR_sync, none);
-			left = 1;
-		}
-		svcSleepThread(100000000ULL);
-	}
-}
-
 int main(int argc, char **argv)
 {
 	static Thread display_thread, watchdog_thread, probe_thread;
@@ -423,9 +383,9 @@ int main(int argc, char **argv)
 		else if (!guest_argc && !strcmp(word, "-p"))
 			nx_profiling = 1;
 		else if (!guest_argc && word[0] == '@')
-			nx_root_image_name = word + 1;
+			nx_root_name = word + 1;
 		else if (!guest_argc && word[0] == '=')
-			profile_name = word + 1;
+			nx_profile_name = word + 1;
 		else if (!guest_argc && word[0] == '>')
 			nx_export_path = word + 1;
 		else if (!guest_argc && word[0] == '-')
@@ -438,7 +398,7 @@ int main(int argc, char **argv)
 		nx_close_program();
 	}
 	nx_ask_about_updates(&pad);
-	if (!nx_is_there(nx_root_image_name, &pad) || (profile_name && !nx_have_data(profile_name, &pad)))
+	if (!nx_is_there(nx_root_name, &pad) || (nx_profile_name && !nx_have_data(nx_profile_name, &pad)))
 		nx_close_program();
 	/* Everything runs on created threads: on the main thread of a homebrew,
 	 * threadGetSelf() is not what LKL needs it to be. */
@@ -499,10 +459,7 @@ int main(int argc, char **argv)
 	leaving = 1;
 	for (int i = 0; i < 500 && nx_profile_mounted && !left; i++)
 		svcSleepThread(10000000ULL);   /* five seconds at most: the kernel may be stuck */
-	if (serviceIsActive(&nx_profile_image.s)) {
-		fsFileFlush(&nx_profile_image);
-		fsFileClose(&nx_profile_image);
-	}
+	nx_data_close();
 	int locked = 0;
 	for (int i = 0; i < 100 && !(locked = mutexTryLock(&nx_print_lock)); i++)
 		svcSleepThread(10000000ULL);

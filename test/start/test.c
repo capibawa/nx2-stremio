@@ -31,7 +31,7 @@ Result cpuwinPresentImage(CpuWindow *w, u32 image)
 	(void)w;
 	for (int y = 0; y < HEIGHT; y++)
 		for (int x = 0; x < WIDTH; x += 4)
-			if (memcmp(seen[image] + cpuwinPixelOffset(WIDTH, x, y), &picture[y * WIDTH + x], 16)) { printf("%s: the screen has something else at %d, %d\n", nx_start_text, x, y); return 1; }
+			if (memcmp(seen[image] + cpuwinPixelOffset(WIDTH, x, y), &picture[y * WIDTH + x], 16)) { printf("%s: the screen has something else at %d, %d\n", start_text, x, y); return 1; }
 	return 0;
 }
 
@@ -49,7 +49,7 @@ int main(void)
 		l[strcspn(l, "\n")] = 0;
 		for (char *c = l; *c; c++) if (c[0] == '\\' && c[1] == 'n') { *o++ = '\n'; c++; } else *o++ = *c;
 		*o = 0; b = strchr(text, '|'); *b++ = 0; w = strchr(b, '|'); *w++ = 0;
-		nx_start_done = atoi(text); strcpy(nx_start_text, w); start_buttons = *b ? strdup(b) : NULL;
+		start_done = atoi(text); strcpy(start_text, w); start_buttons = *b ? strdup(b) : NULL;
 		for (int k = 0; k < 31; k++)
 			start_screen_draw();
 		free((char *)start_buttons);

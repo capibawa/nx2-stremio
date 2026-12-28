@@ -132,7 +132,7 @@ void nx_report_kernel_use(void)
 		/* What the host itself uses of the heap it kept (HEAP_KEPT):
 		 * all in use but the pool and the kernel's memory. */
 		struct mallinfo mi = mallinfo();
-		size_t used = mi.uordblks - nx_pool_pages * GX_PAGE - nx_kernel_mem;
+		size_t used = mi.uordblks - nx_pool_pages * GX_PAGE - ((size_t)KERNEL_MEM_MB << 20);
 
 		if (used > peak_host_heap)
 			peak_host_heap = used;

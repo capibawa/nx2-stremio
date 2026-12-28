@@ -41,10 +41,7 @@ static int install_update(PadState *pad, const char **why)
 		if (s.state == UPDATE_DOWNLOADING && s.total) {
 			snprintf(text, sizeof(text), "Downloading the update\n\n%lu of %lu MB", (unsigned long)(s.done >> 20),
 				 (unsigned long)(s.total >> 20));
-			mutexLock(&nx_start_lock);
-			strcpy(nx_start_text, text);
-			nx_start_done = s.done * 100 / s.total;
-			mutexUnlock(&nx_start_lock);
+			nx_start_screen_progress(text, s.done * 100 / s.total);
 		}
 		padUpdate(pad);
 		if (!appletMainLoop()) {   /* as in nx_start_screen_ask() */

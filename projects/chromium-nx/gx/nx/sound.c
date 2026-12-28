@@ -65,7 +65,7 @@ static Result open_audio_device(Service *device)
 	return rc;
 }
 
-Service nx_audio_device;
+static Service audio_device;
 
 /*
  * How many channels the console plays: six if its sound goes to a surround
@@ -83,16 +83,16 @@ static int console_channels(void)
 	if (channels && host_now_ns() - asked < 1000000000ULL)
 		return channels;
 	asked = host_now_ns();
-	if (!serviceIsActive(&nx_audio_device))
-		rc = open_audio_device(&nx_audio_device);
+	if (!serviceIsActive(&audio_device))
+		rc = open_audio_device(&audio_device);
 	if (R_SUCCEEDED(rc))            /* GetActiveChannelCount */
-		rc = serviceDispatchOut(&nx_audio_device, 5, active);
+		rc = serviceDispatchOut(&audio_device, 5, active);
 	now = R_SUCCEEDED(rc) && active >= SOUND_CHANNELS ? SOUND_CHANNELS : 2;
 	if (now != channels && R_FAILED(rc)) {
 		host_log("gx: sound: the console does not say how many channels it plays (%#x): stereo\n", rc);
 	} else if (now != channels) {
 		/* GetActiveAudioDeviceNameAuto */
-		serviceDispatch(&nx_audio_device, 10, .buffer_attrs = { SfBufferAttr_HipcAutoSelect | SfBufferAttr_Out },
+		serviceDispatch(&audio_device, 10, .buffer_attrs = { SfBufferAttr_HipcAutoSelect | SfBufferAttr_Out },
 				.buffers = { { &name, sizeof(name) } });
 		host_log("gx: sound: the console plays %d channels, on %.64s\n", active, name.name);
 	}
@@ -358,4 +358,10 @@ void gx_audio_stream_close(long id)
 	audio_streams[id].used = 0;
 	mutexUnlock(&audio_lock);
 	host_log("gx: audio: stream %ld closed\n", id);
+}
+
+/* Once no thread is left that plays. */
+void nx_sound_close(void)
+{
+	serviceClose(&audio_device);
 }

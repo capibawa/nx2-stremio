@@ -14,25 +14,20 @@
  * own calls: no stdio buffer to copy through, to seek in and to lose with the
  * program, and no lock, so that the kernel's requests do not wait on each
  * other. */
-FsFile nx_root_image, nx_profile_image;
-struct lkl_disk nx_root_disk = { .handle = &nx_root_image };
-struct lkl_disk nx_profile_disk = { .handle = &nx_profile_image };
+const char *nx_root_name = "nx2-stremio.img";
+const char *nx_profile_name;
+static FsFile root_image, profile_image;
+static struct lkl_disk root_disk = { .handle = &root_image };
+static struct lkl_disk profile_disk = { .handle = &profile_image };
+static int root_id = -1, profile_id = -1;   /* the kernel's numbers for them */
+int nx_profile_mounted;
 
-int nx_image_open(FsFile *image, const char *path, u32 mode)
+static int image_open(FsFile *image, const char *path, u32 mode)
 {
 	FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
 
 	return sd && R_SUCCEEDED(fsFsOpenFile(sd, path + strlen("sdmc:"), mode, image));
 }
-
-/* As large as the profile's image has to be, for Stremio's app, its package
- * while it is unpacked, and what the app keeps. The one in the download is
- * smaller, and so are those of older versions, which have a sign-in to keep. */
-int nx_profile_mounted;
-/* Once the kernel has started: nothing may ask it anything before (the
- * watchdog did, while a first profile was being unpacked, and crashed on the
- * kernel's lock, which did not exist yet). */
-volatile int nx_kernel_running;
 
 static int image_capacity(struct lkl_disk disk, unsigned long long *res)
 {
@@ -89,7 +84,7 @@ long gx_card_app(void *data, long size, long at)
 	FsFile file;
 	u64 done = 0;
 
-	if (!nx_image_open(&file, GX_DIR "/stremio.apk", FsOpenMode_Read))
+	if (!image_open(&file, GX_DIR "/stremio.apk", FsOpenMode_Read))
 		return -1;
 	if (size > (long)sizeof(piece))
 		size = sizeof(piece);
@@ -106,14 +101,12 @@ int nx_profile_damaged(void)
 	uint8_t magic_state[4];   /* s_magic and s_state of the superblock */
 	u64 done = 0;
 
-	return serviceIsActive(&nx_profile_image.s) &&
-	       R_SUCCEEDED(fsFileRead(&nx_profile_image, 1024 + 0x38, magic_state, 4, FsReadOption_None, &done)) &&
+	return serviceIsActive(&profile_image.s) &&
+	       R_SUCCEEDED(fsFileRead(&profile_image, 1024 + 0x38, magic_state, 4, FsReadOption_None, &done)) &&
 	       done == 4 && magic_state[0] == 0x53 && magic_state[1] == 0xef && (magic_state[2] & 2);
 }
 
 /* The guest's home: /root is the profile's image. */
-char nx_old_profile_path[512];
-
 static void mount_home(int disk)
 {
 	int err = -1;
@@ -136,11 +129,11 @@ static void mount_home(int disk)
 		if (!err)
 			err = lkl_sys_mount((char *)profile_node, "/gx-root/root", "ext4", 0, "nodelalloc");
 		if (err)
-			host_log("gx: cannot mount %s (%d): nothing will be kept\n", nx_old_profile_path, err);
+			host_log("gx: cannot mount %s (%d): nothing will be kept\n", nx_profile_name, err);
 		else
-			host_log("gx: what is to last is kept in %s\n", nx_old_profile_path);
+			host_log("gx: what is to last is kept in %s\n", nx_profile_name);
 		if (!err)
-			gx_fill_disk("/gx-root/root", &nx_profile_disk);
+			gx_fill_disk("/gx-root/root", &profile_disk);
 	}
 	nx_profile_mounted = !err;
 	if (err && lkl_sys_mount("tmpfs", "/gx-root/root", "tmpfs", 0, "size=32m,mode=0755"))
@@ -155,7 +148,7 @@ struct lkl_dev_blk_ops lkl_dev_blk_ops = {
 
 /* What a program expects around its files, whatever the root is made of. The
  * mount points have to exist already when the root is a read-only image. */
-void nx_populate_root(void)
+static void populate_root(void)
 {
 	static const char *const dirs[] = { "/proc", "/sys", "/dev", "/tmp", "/run", "/root" };
 	static const struct {
@@ -209,8 +202,40 @@ void nx_export_file(void)
 	host_log("gx: %s copied to %s\n", nx_export_path, host);
 }
 
-/* The root image, and in it the guest's home. */
-void nx_mount_root(int disk_id, int profile_id)
+/* Before the kernel starts, which finds them then. */
+void nx_disks_add(void)
+{
+	char path[512];
+
+	snprintf(path, sizeof(path), GX_DIR "/%s", nx_root_name);
+	if (image_open(&root_image, path, FsOpenMode_Read))
+		root_id = lkl_disk_add(&root_disk);
+	if (root_id < 0) {
+		host_log("gx: cannot use %s as a disk (%d)\n", path, root_id);
+		host_exit(1);
+	}
+	if (!nx_profile_name)
+		return;
+	snprintf(path, sizeof(path), GX_DIR "/%s", nx_profile_name);
+	if (image_open(&profile_image, path, FsOpenMode_Read | FsOpenMode_Write | FsOpenMode_Append)) {
+		s64 size = 0;
+		Result rc;
+
+		if (nx_profile_damaged())
+			host_log("gx: %s is damaged: replace it\n", path);
+		rc = fsFileGetSize(&profile_image, &size);
+		if (R_SUCCEEDED(rc) && size < PROFILE_SIZE)
+			rc = fsFileSetSize(&profile_image, PROFILE_SIZE);
+		if (R_FAILED(rc))
+			host_log("gx: %s cannot be made larger (%#x)\n", path, rc);
+		profile_id = lkl_disk_add(&profile_disk);
+	}
+	if (profile_id < 0)
+		host_log("gx: cannot use %s as a disk: nothing will be kept\n", path);
+}
+
+/* The root image becomes the root, and in it the guest's home. */
+void nx_disks_mount(void)
 {
 	static const char node[] = "/gx-root-disk", mnt[] = "/gx-root";
 	long mknod_args[6] = { LKL_AT_FDCWD, (long)node, LKL_S_IFBLK | 0600 };
@@ -220,7 +245,7 @@ void nx_mount_root(int disk_id, int profile_id)
 	/* By hand rather than with lkl_mount_dev(): LKL's wrappers pass
 	 * the device number as a dev_t, which is 16 bits here and loses
 	 * the major number of virtio disks. */
-	ret = lkl_get_virtio_blkdev(disk_id, 0, &dev);
+	ret = lkl_get_virtio_blkdev(root_id, 0, &dev);
 	mknod_args[3] = dev;
 	if (!ret)
 		ret = lkl_syscall(__lkl__NR_mknodat, mknod_args);
@@ -237,8 +262,36 @@ void nx_mount_root(int disk_id, int profile_id)
 	if (!ret)
 		ret = lkl_sys_chdir("/");
 	if (ret) {
-		host_log("gx: cannot mount %s (%d)\n", nx_root_image_name, ret);
+		host_log("gx: cannot mount %s (%d)\n", nx_root_name, ret);
 		host_exit(1);
 	}
-	host_log("gx: root is %s\n", nx_root_image_name);
+	host_log("gx: root is %s\n", nx_root_name);
+	populate_root();
+	/* The card reads large pieces far faster than small ones, and what is
+	 * read is mostly whole programs and libraries. */
+	for (int i = 0; i < 2; i++) {
+		int fd = lkl_sys_open(i ? "/sys/block/vdb/queue/read_ahead_kb" : "/sys/block/vda/queue/read_ahead_kb",
+				      LKL_O_WRONLY, 0);
+
+		if (fd >= 0) {
+			lkl_sys_write(fd, "2048\n", 5);
+			lkl_sys_close(fd);
+		}
+	}
+}
+
+/* Once the kernel has written what it had for it. */
+void nx_data_close(void)
+{
+	if (serviceIsActive(&profile_image.s)) {
+		fsFileFlush(&profile_image);
+		fsFileClose(&profile_image);
+	}
+}
+
+/* Once no thread is left that reads it. */
+void nx_root_close(void)
+{
+	if (serviceIsActive(&root_image.s))
+		fsFileClose(&root_image);
 }

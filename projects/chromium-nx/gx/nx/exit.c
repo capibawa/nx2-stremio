@@ -446,11 +446,10 @@ void nx_hand_back(void)
 	if (threads_free + 1 < nx_threads_free_before)
 		return;
 
-	if (serviceIsActive(&nx_root_image.s))
-		fsFileClose(&nx_root_image);
+	nx_root_close();
 	appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
 	appletSetMediaPlaybackState(false);
-	serviceClose(&nx_audio_device);
+	nx_sound_close();
 	__nx_gpu_exit();
 	__nx_win_exit();
 	rc = nx_memory_give_back();
