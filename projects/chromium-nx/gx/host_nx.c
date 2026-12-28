@@ -4541,6 +4541,13 @@ static void kernel_print(const char *str, int len)
 	host_console_write(2, str, len);
 }
 
+/* It has said why. Left waiting, the app's last picture would stay. */
+static void kernel_panic(void)
+{
+	host_log("gx: the kernel panicked\n");
+	stop_here();
+}
+
 /* Lets a thread run on any of the three cores, keeping the one it prefers.
  * Horizon does not share a core between threads of one priority: whoever runs
  * keeps it until it waits for something, and the others tied to that core
@@ -4768,6 +4775,7 @@ static void run(void *arg)
 	 * console's memory is gone once a program has the screen: a kernel
 	 * warning in the middle of a program then stopped everything. */
 	lkl_host_ops.print = kernel_print;
+	lkl_host_ops.panic = kernel_panic;
 	kernel_thread_create = lkl_host_ops.thread_create;
 	lkl_host_ops.thread_create = create_kernel_thread;
 	ret = lkl_init(&lkl_host_ops);
