@@ -210,8 +210,6 @@ void host_thread_exit(void) __attribute__((noreturn));
 void host_yield(void);
 /* 0: as every guest thread; 1: before them; 2: before those too. */
 int host_thread_priority(uint64_t thread, int level);
-/* -xp in programs.txt: what the guest asks of priorities is not done. */
-extern int gx_no_priorities;
 /* The calling thread, as something host_thread_cpu_ns() takes from any
  * thread: the processor time the thread has used. */
 uint64_t host_thread_self(void);

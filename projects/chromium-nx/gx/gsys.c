@@ -497,17 +497,9 @@ static long set_thread_priority(struct gx_thread *self, int tid, int policy, int
 
 	if (!t)
 		return -3;   /* ESRCH */
-	/* Except the renderer's main thread, which runs the pages' scripts: a
-	 * browser in one process asks for it what it asks for display threads,
-	 * and above the time-sliced priority it held a core for as long as a
-	 * page's script ran, the video's threads waiting behind it. */
-	if (!strncmp(t->name, "Chrome_InProcRe", 15))
-		level = 0;
 	if (level && said < 40 && __atomic_fetch_add(&said, 1, __ATOMIC_SEQ_CST) < 40)
 		host_log("gx: thread %d (%s) asks for policy %d, priority %d, nice %d\n",
 			 t->tid, t->name, policy, rt, nice);
-	if (gx_no_priorities)
-		return 0;
 	/* The caller's own handle when it is the caller: another thread's is
 	 * only known once it has started. */
 	if (t == self)
@@ -517,7 +509,6 @@ static long set_thread_priority(struct gx_thread *self, int tid, int policy, int
 	return 0;
 }
 
-int gx_no_priorities;
 
 /* No handler is ever called here, but programs read back what they set (and
  * Android's runtime frees the signal stack it is told it had). */

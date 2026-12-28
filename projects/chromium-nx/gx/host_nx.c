@@ -3,15 +3,13 @@
  * host_nx.c - the host layer and entry point for Horizon (Nintendo Switch,
  * libnx). The LKL host operations are the ones of nro/source/nx_host.c.
  *
- * On the SD card:
- *   sdmc:/gx/sysroot/      copied to the root of the LKL filesystem
- *   sdmc:/gx/programs.txt  one command per line, offered as a menu, under the
- *                          name in brackets if it starts with one. Before the
- *                          program: -t traces the guest's syscalls, @<image>
- *                          takes an ext4 image of sdmc:/gx as the root instead
- *                          of the sysroot, ><file> copies a guest file to
- *                          sdmc:/gx when the guest exits
- *   sdmc:/gx/gx.log        everything gx and the guest print
+ * On the SD card, in /switch/nx2-stremio:
+ *   nx2-stremio.img       the root: everything that the guest runs
+ *   stremio-data.ext4     its /root, which lasts
+ *   log.txt               everything gx and the guest print
+ *   programs.txt          other command lines, one a line, for the debug menu,
+ *                         under the name in brackets if one starts with it.
+ *                         What can come before the program: see main()
  *
  * The screen is the start screen, or the text console, until the guest's window
  * has a picture (host_present()). Then text only goes to the log.
@@ -73,7 +71,7 @@
  * HeapMaxFree, as on Android devices: with the runtime's 2 MB it collects
  * garbage twice as often. */
 #define DEFAULT_COMMAND \
-	"-c3 @nx2-stremio.img =stremio-data.ext4 /usr/bin/stremio-start " \
+	"=stremio-data.ext4 /usr/bin/stremio-start " \
 	"/usr/bin/android-translation-layer /root/stremio/stremio-tv.apk -X -Xmx" STR(JAVA_HEAP_MB) "m -X -Xusejit:false " \
 	"-X -Xnoimage-dex2oat -X -XX:DisableHSpaceCompactForOOM -X -XX:HeapMaxFree=8m -w " STR(WL_SCREEN_WIDTH) " -h " STR(WL_SCREEN_HEIGHT)
 /* The kernel's memory holds every file that is not on the root image (its
@@ -91,15 +89,13 @@
  * take turns) it stopped and restarted its tick, each a wake of the host
  * thread that is its timer: two threads making syscalls at once paid 55 us a
  * call and 35 with it, and a page animating 400 boxes went from 27 to 38
- * pictures a second. -xh in programs.txt starts the kernel without it. */
+ * pictures a second. */
 #define KERNEL_MEM_MB 192
 #define STR_(x) #x
 #define STR(x) STR_(x)
 #define KERNEL_ARGS "mem=" STR(KERNEL_MEM_MB) "M loglevel=4 nohz=off"
-#define KERNEL_ARGS_NOHZ "mem=" STR(KERNEL_MEM_MB) "M loglevel=4"
 static const size_t kernel_mem = (size_t)KERNEL_MEM_MB << 20;
 static size_t peak_host_heap;
-extern int lkl_blk_sync;   /* gx/lkl/virtio_blk.c */
 /* Left to malloc for stacks (a megabyte a thread, eighty threads), libnx, the
  * GPU driver and the video decoder, whose pictures are here too: with 256 MB a
  * third 1080p video in a row left no stack for a new thread, and a game of a
@@ -2121,15 +2117,12 @@ void host_yield(void) { svcSleepThread(YieldType_WithCoreMigration); }
 #define KERNEL_PRIO 0x2C
 
 long __real_lkl_syscall(long no, long *params);
-static int no_kernel_prio;   /* -xb */
 
 long __wrap_lkl_syscall(long no, long *params)
 {
 	s32 prio = KERNEL_PRIO;
 	long ret;
 
-	if (no_kernel_prio)
-		return __real_lkl_syscall(no, params);
 	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
 	if (prio <= KERNEL_PRIO)
 		return __real_lkl_syscall(no, params);
@@ -4499,62 +4492,14 @@ void abort(void)
 	__builtin_unreachable();
 }
 
-/* ---------- sysroot import ---------- */
-
-static int import_tree(const char *host, const char *guest)
-{
-	static char buf[1 << 16];
-	DIR *d = opendir(host);
-	struct dirent *e;
-
-	if (!d) {
-		host_log("gx: cannot read %s\n", host);
-		return -1;
-	}
-	while ((e = readdir(d))) {
-		char hp[768], gp[768];
-		struct stat st;
-
-		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-			continue;
-		snprintf(hp, sizeof(hp), "%s/%s", host, e->d_name);
-		snprintf(gp, sizeof(gp), "%s/%s", guest, e->d_name);
-		if (stat(hp, &st))
-			continue;
-		if (S_ISDIR(st.st_mode)) {
-			lkl_sys_mkdir(gp, 0755);
-			import_tree(hp, gp);
-		} else if (S_ISREG(st.st_mode)) {
-			FILE *in = fopen(hp, "rb");
-			int out = lkl_sys_open(gp, LKL_O_WRONLY | LKL_O_CREAT | LKL_O_TRUNC, 0755);
-			size_t n;
-
-			if (!in || out < 0) {
-				host_log("gx: cannot import %s (%d)\n", hp, out);
-				if (in)
-					fclose(in);
-				continue;
-			}
-			while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
-				lkl_sys_write(out, buf, n);
-			fclose(in);
-			lkl_sys_close(out);
-		}
-	}
-	closedir(d);
-	return 0;
-}
-
 /* ---------- the menu and the run ---------- */
 
 #define MAX_COMMANDS 24
 #define MAX_ARGS 64
 
 static char commands[MAX_COMMANDS][4096];
-static const char *root_image_name;   /* @<image>: an ext4 image next to the program as the root */
+static const char *root_image_name = "nx2-stremio.img";   /* or @<image>: a squashfs image next to the program */
 static const char *profile_name;      /* =<image>: one that is the guest's /root, and written */
-static int cpu_count;                 /* -c<n>: processors the guest is told about */
-static const char *experiment = "";   /* -x<letters>: b no kernel priority, h the kernel tickless */
 static int command_count;
 static char *guest_argv[MAX_ARGS + 1];
 static int guest_argc;
@@ -4798,6 +4743,40 @@ static void set_language(char *out, size_t size)
 		*c = '_';
 }
 
+/* The root image, and in it the guest's home. */
+static void mount_root(int disk_id, int profile_id)
+{
+	static const char node[] = "/gx-root-disk", mnt[] = "/gx-root";
+	long mknod_args[6] = { LKL_AT_FDCWD, (long)node, LKL_S_IFBLK | 0600 };
+	uint32_t dev = 0;
+	int ret;
+
+	/* By hand rather than with lkl_mount_dev(): LKL's wrappers pass
+	 * the device number as a dev_t, which is 16 bits here and loses
+	 * the major number of virtio disks. */
+	ret = lkl_get_virtio_blkdev(disk_id, 0, &dev);
+	mknod_args[3] = dev;
+	if (!ret)
+		ret = lkl_syscall(__lkl__NR_mknodat, mknod_args);
+	if (!ret)
+		ret = lkl_sys_mkdir(mnt, 0755);
+	if (!ret)
+		ret = lkl_sys_mount((char *)node, (char *)mnt, "squashfs", LKL_MS_RDONLY, NULL);
+	/* Before the root is the root: its /root is where the profile
+	 * goes, and nothing can be made on a root that is read-only. */
+	if (!ret)
+		mount_home(profile_id);
+	if (!ret)
+		ret = lkl_sys_chroot(mnt);
+	if (!ret)
+		ret = lkl_sys_chdir("/");
+	if (ret) {
+		host_log("gx: cannot mount %s (%d)\n", root_image_name, ret);
+		host_exit(1);
+	}
+	host_log("gx: root is %s\n", root_image_name);
+}
+
 static void run(void *arg)
 {
 	static char zone[4 + sizeof(((TimeLocationName *)0)->name)] = "TZ=";
@@ -4825,7 +4804,7 @@ static void run(void *arg)
 	else   /* clocks show UTC then */
 		host_log("gx: the console does not say its time zone (0x%x)\n", rc);
 	set_language(language, sizeof(language));
-	host_log("gx: starting the kernel (%s)\n", strchr(experiment, 'h') ? KERNEL_ARGS_NOHZ : KERNEL_ARGS);
+	host_log("gx: starting the kernel (" KERNEL_ARGS ")\n");
 	/* Where LKL's virtio devices tell the kernel they exist. */
 	lkl_host_ops.virtio_devices = lkl_virtio_devs;
 	/* The kernel's messages go where ours do. The function nx_host.c has
@@ -4838,7 +4817,7 @@ static void run(void *arg)
 	ret = lkl_init(&lkl_host_ops);
 	if (!ret)
 		net_id = net_add();
-	if (!ret && root_image_name) {
+	if (!ret) {
 		char path[512];
 
 		snprintf(path, sizeof(path), GX_DIR "/%s", root_image_name);
@@ -4868,7 +4847,7 @@ static void run(void *arg)
 			host_log("gx: cannot use %s as a disk: nothing will be kept\n", old_profile_path);
 	}
 	if (!ret)
-		ret = lkl_start_kernel(strchr(experiment, 'h') ? KERNEL_ARGS_NOHZ : KERNEL_ARGS);
+		ret = lkl_start_kernel(KERNEL_ARGS);
 	if (ret) {
 		host_log("gx: the kernel did not start (%d)\n", ret);
 		host_exit(1);
@@ -4879,40 +4858,7 @@ static void run(void *arg)
 	if (net_id >= 0)
 		net_up(net_id);
 
-	if (disk_id >= 0) {
-		static const char node[] = "/gx-root-disk", mnt[] = "/gx-root";
-		long mknod_args[6] = { LKL_AT_FDCWD, (long)node, LKL_S_IFBLK | 0600 };
-		uint32_t dev = 0;
-
-		/* By hand rather than with lkl_mount_dev(): LKL's wrappers pass
-		 * the device number as a dev_t, which is 16 bits here and loses
-		 * the major number of virtio disks. */
-		ret = lkl_get_virtio_blkdev(disk_id, 0, &dev);
-		mknod_args[3] = dev;
-		if (!ret)
-			ret = lkl_syscall(__lkl__NR_mknodat, mknod_args);
-		if (!ret)
-			ret = lkl_sys_mkdir(mnt, 0755);
-		if (!ret)
-			ret = lkl_sys_mount((char *)node, (char *)mnt, "squashfs", LKL_MS_RDONLY, NULL);
-		/* Before the root is the root: its /root is where the profile
-		 * goes, and nothing can be made on a root that is read-only. */
-		if (!ret)
-			mount_home(profile_id);
-		if (!ret)
-			ret = lkl_sys_chroot(mnt);
-		if (!ret)
-			ret = lkl_sys_chdir("/");
-		if (ret) {
-			host_log("gx: cannot mount %s (%d)\n", root_image_name, ret);
-			host_exit(1);
-		}
-		host_log("gx: root is %s\n", root_image_name);
-	} else {
-		host_log("gx: copying %s\n", GX_DIR "/sysroot");
-		if (import_tree(GX_DIR "/sysroot", ""))
-			host_exit(1);
-	}
+	mount_root(disk_id, profile_id);
 	populate_root();
 	/* The card reads large pieces far faster than small ones, and what is
 	 * read is mostly whole programs and libraries. */
@@ -4925,8 +4871,7 @@ static void run(void *arg)
 			lkl_sys_close(fd);
 		}
 	}
-	if (cpu_count)
-		gx_set_cpus(cpu_count);
+	gx_set_cpus(core_count);
 	if (profiling)
 		bench_syscalls();
 	/* Descriptors 0-2 are the console; keep the kernel from handing those
@@ -5713,9 +5658,7 @@ int main(int argc, char **argv)
 			strlen(strchr(commands[choice], ']')));
 	/* The options, before the program:
 	 *   @img / =img   the root image / the data image, next to the NRO
-	 *   -c<n>         processors the guest is told about
 	 *   -p            diagnostics in the log; -t traces every syscall
-	 *   -x<letters>   experiments (b, h, p, d: see below)
 	 *   ><file>       a guest file to copy out at the end */
 	for (char *word = strtok(commands[choice], " "); word && guest_argc < MAX_ARGS;
 	     word = strtok(NULL, " ")) {
@@ -5723,18 +5666,6 @@ int main(int argc, char **argv)
 			gx_trace = 1;
 		else if (!guest_argc && !strcmp(word, "-p"))
 			profiling = 1;
-		else if (!guest_argc && !strncmp(word, "-x", 2)) {
-			experiment = word + 2;
-			no_kernel_prio = !!strchr(experiment, 'b');
-			gx_no_priorities = !!strchr(experiment, 'p');
-			lkl_blk_sync = !!strchr(experiment, 'd');
-		}
-		else if (!guest_argc && !strncmp(word, "-c", 2) && word[2]) {
-			cpu_count = atoi(word + 2);
-			/* -c3 is the Switch 1's three cores: as many as there are. */
-			if (cpu_count == 3 && core_count > 3)
-				cpu_count = core_count;
-		}
 		else if (!guest_argc && word[0] == '@')
 			root_image_name = word + 1;
 		else if (!guest_argc && word[0] == '=')
@@ -5746,11 +5677,13 @@ int main(int argc, char **argv)
 		else
 			guest_argv[guest_argc++] = word;
 	}
-	ask_about_updates(&pad);
-	if ((root_image_name && !is_there(root_image_name, &pad)) || (profile_name && !have_data(profile_name, &pad)))
+	if (!guest_argc) {
+		host_log("gx: no program in the command\n");
 		close_program();
-	if (!guest_argc)
-		guest_argv[guest_argc++] = "/bin/hello";
+	}
+	ask_about_updates(&pad);
+	if (!is_there(root_image_name, &pad) || (profile_name && !have_data(profile_name, &pad)))
+		close_program();
 	/* Everything runs on created threads: on the main thread of a homebrew,
 	 * threadGetSelf() is not what LKL needs it to be. */
 	free_cores(CUR_THREAD_HANDLE);

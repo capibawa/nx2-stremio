@@ -117,8 +117,6 @@ static struct lkl_mutex *jobs_lock;
 static struct lkl_sem *jobs_waiting;
 static struct blk_job *jobs, **jobs_tail = &jobs;
 static int blk_async;   /* the threads are there */
-/* Set by the host before the first disk: done in enqueue(), as LKL does. */
-int lkl_blk_sync;
 
 static void blk_thread(void *arg)
 {
@@ -149,8 +147,6 @@ static int blk_threads_up(void)
 	if (up)
 		return up > 0;
 	up = -1;
-	if (lkl_blk_sync)
-		return 0;
 	jobs_lock = lkl_host_ops.mutex_alloc(0);
 	jobs_waiting = lkl_host_ops.sem_alloc(0);
 	if (!jobs_lock || !jobs_waiting)
