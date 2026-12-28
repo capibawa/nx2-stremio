@@ -9,7 +9,7 @@ if [ out/nx2-stremio.img -nt $D.sqfs ]; then   # the image, but it takes this ma
 	cat out/image/etc/ssl/certs/ca-certificates.crt $D/ca.pem out/test/server/{ca,root}.pem > $T/etc/ssl/certs/ca-certificates.crt
 	rm -f $D.sqfs; mksquashfs $T $D.sqfs -comp zstd -Xcompression-level 3 -b 1M -all-root -no-xattrs -quiet -no-progress || exit 1
 fi
-one() { # "CASE SECONDS MB SERVER MESSAGE": MESSAGE is what the log has to have in the end. Without one, Stremio's home page has to come
+one() { # "CASE SECONDS MB SERVER MESSAGE": MESSAGE is what the log has to have in the end. Without one, Stremio's login page has to come
 	read -r name seconds mb server message <<< "$1"; R=out/test/first-$name; mkdir -p $R
 	ip link set lo up; bash build/disk.sh $R/empty.ext4 && truncate -s ${mb}M $R/empty.ext4   # as disk.c does with PROFILE_SIZE; gsys.c then has the file system fill it
 	case $server in
