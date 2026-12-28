@@ -2029,10 +2029,10 @@ index ccfbf23..0eeca2f 100644
  	gtk_snapshot_append_texture(snapshot, texture, &GRAPHENE_RECT_INIT(x, y, width, height));
  	g_object_unref(texture);
 diff --git a/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c b/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
-index 71bd89c..673cfa1 100644
+index 71bd89c..82de101 100644
 --- a/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
 +++ b/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
-@@ -1,6 +1,11 @@
+@@ -1,8 +1,14 @@
  #include <gtk/gtk.h>
 +#include <setjmp.h>
 +#include <stdio.h>
@@ -2043,8 +2043,11 @@ index 71bd89c..673cfa1 100644
 +
  #include "../defines.h"
  #include "../util.h"
++#include "painting.h"
  
-@@ -21,15 +26,15 @@ static gssize java_input_stream_read(GInputStream *gstream, void *buffer, gsize
+ #include "../generated_headers/android_graphics_BitmapFactory.h"
+ 
+@@ -21,15 +27,15 @@ static gssize java_input_stream_read(GInputStream *gstream, void *buffer, gsize
  	JavaInputStream *stream = ATL_JAVA_INPUT_STREAM(gstream);
  	JNIEnv *env = get_jni_env();
  
@@ -2066,7 +2069,7 @@ index 71bd89c..673cfa1 100644
  
  	return count;
  }
-@@ -54,13 +59,217 @@ static GInputStream *java_input_stream_new(JNIEnv *env, jobject is, jbyteArray s
+@@ -54,13 +60,218 @@ static GInputStream *java_input_stream_new(JNIEnv *env, jobject is, jbyteArray s
  	return &stream->parent_instance;
  }
  
@@ -2123,6 +2126,7 @@ index 71bd89c..673cfa1 100644
 +	GBytes *bytes = g_bytes_new_take(pixels, (gsize)width * height * 4);
 +	GdkTexture *texture = gdk_memory_texture_new(width, height, PIXEL_FORMAT, bytes, width * 4);
 +	g_bytes_unref(bytes);
++	painting_prepare(texture);
 +	return texture;
 +}
 +
@@ -3121,10 +3125,10 @@ index 915bb93..2fc8d75 100644
  	return _INTPTR(stub_node);
 diff --git a/src/api-impl-jni/graphics/painting.c b/src/api-impl-jni/graphics/painting.c
 new file mode 100644
-index 0000000..7dd9bdc
+index 0000000..0963b0c
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.c
-@@ -0,0 +1,1455 @@
+@@ -0,0 +1,1462 @@
 +/*
 + * GTK's cairo renderer copies every picture out of its texture each time it is
 + * drawn. Here a texture keeps a cairo surface over its own pixels. GTK has no
@@ -3386,23 +3390,30 @@ index 0000000..7dd9bdc
 +/* belongs to the texture */
 +static struct kept_surface *texture_surface(GdkTexture *texture)
 +{
-+	g_rec_mutex_lock(&surface_lock);
 +	struct kept_surface *kept = g_object_get_qdata(G_OBJECT(texture), surface_quark);
-+	if (!kept) {
-+		gsize stride;
-+		GdkTextureDownloader *downloader = gdk_texture_downloader_new(texture);
-+		gdk_texture_downloader_set_format(downloader, GDK_MEMORY_DEFAULT);
-+		kept = g_new0(struct kept_surface, 1);
-+		/* the layer's textures have this format already: no copy */
-+		kept->pixels = gdk_texture_downloader_download_bytes(downloader, &stride);
-+		gdk_texture_downloader_free(downloader);
-+		kept->opaque = is_opaque(g_bytes_get_data(kept->pixels, NULL), stride, gdk_texture_get_width(texture), gdk_texture_get_height(texture));
-+		kept->surface = cairo_image_surface_create_for_data((guchar *)g_bytes_get_data(kept->pixels, NULL), CAIRO_FORMAT_ARGB32,
-+		                                                    gdk_texture_get_width(texture), gdk_texture_get_height(texture), stride);
-+		g_object_set_qdata_full(G_OBJECT(texture), surface_quark, kept, kept_surface_free);
-+	}
-+	g_rec_mutex_unlock(&surface_lock);
-+	return kept;
++	if (kept)
++		return kept;
++
++	gsize stride;
++	GdkTextureDownloader *downloader = gdk_texture_downloader_new(texture);
++	gdk_texture_downloader_set_format(downloader, GDK_MEMORY_DEFAULT);
++	kept = g_new0(struct kept_surface, 1);
++	/* the layer's textures have this format already: no copy */
++	kept->pixels = gdk_texture_downloader_download_bytes(downloader, &stride);
++	gdk_texture_downloader_free(downloader);
++	kept->opaque = is_opaque(g_bytes_get_data(kept->pixels, NULL), stride, gdk_texture_get_width(texture), gdk_texture_get_height(texture));
++	kept->surface = cairo_image_surface_create_for_data((guchar *)g_bytes_get_data(kept->pixels, NULL), CAIRO_FORMAT_ARGB32,
++	                                                    gdk_texture_get_width(texture), gdk_texture_get_height(texture), stride);
++	if (g_object_replace_qdata(G_OBJECT(texture), surface_quark, NULL, kept, kept_surface_free, NULL))
++		return kept;
++	kept_surface_free(kept); /* another thread was faster */
++	return g_object_get_qdata(G_OBJECT(texture), surface_quark);
++}
++
++void painting_prepare(GdkTexture *texture)
++{
++	if (surface_quark) /* else GTK draws */
++		texture_surface(texture);
 +}
 +
 +/* FALSE if it is turned, mirrored or for a window with a scale of its own */
@@ -4582,15 +4593,20 @@ index 0000000..7dd9bdc
 +}
 diff --git a/src/api-impl-jni/graphics/painting.h b/src/api-impl-jni/graphics/painting.h
 new file mode 100644
-index 0000000..9a185d8
+index 0000000..fd1dbdf
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.h
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,12 @@
 +#ifndef PAINTING_H
 +#define PAINTING_H
 +
++#include <gdk/gdk.h>
++
 +/* call once GTK is initialized */
 +void painting_init(void);
++
++/* for a texture that will be drawn, on the thread that made it: what else its first drawing would wait for */
++void painting_prepare(GdkTexture *texture);
 +
 +#endif
 diff --git a/src/api-impl-jni/media/android_media_MediaCodec.c b/src/api-impl-jni/media/android_media_MediaCodec.c
