@@ -9,6 +9,6 @@ E=; while read l; do E="$E -e $l"; done < image/env.txt
 P=http://10.0.2.2:$port; E="$E -e HTTPS_PROXY=$P -e https_proxy=$P -e NO_PROXY=localhost,127.0.0.1"   # the only way out
 export GX_NO_SHARED=1 GX_KERNEL_ARGS="mem=192M loglevel=4 nohz=off" GX_FRAMES=$PWD/$R/frames GX=${GX:-/work/gx-out/gx}
 { timeout -s KILL $S qemu-aarch64 $GX -n -w -c 6 -p $R/home.ext4 $E -e NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt -e TZ=${ZONE:-America/New_York} -e LANG=${TALK:-en_US} ${XENV:+-e $XENV} "$@" \
-	${IMG:-out/test/app.sqfs} /usr/bin/stremio-start /usr/bin/android-translation-layer /root/stremio/stremio-tv.apk -X -Xmx${XMX:-512}m -X -Xusejit:false -X -Xnoimage-dex2oat -X -XX:DisableHSpaceCompactForOOM \
+	${IMG:-out/test/app.sqfs} /usr/bin/stremio-start /usr/bin/android-translation-layer /root/stremio/stremio-tv.apk -X -Xmx${XMX:-512}m -X -Xusejit:false -X -Xnoimage-dex2oat -X -XX:DisableHSpaceCompactForOOM -X -XX:HeapMaxFree=8m \
 	-X -Dhttps.proxyHost=10.0.2.2 -X -Dhttps.proxyPort=$port $ART ${SIZE:--w 1280 -h 720} > $R/log 2>&1; status=$?; } 2> /dev/null   # bash says so when the time is over
 kill $server; tr -c '[:print:]\n' '.' < $R/log > $R/log.text; mv $R/log.text $R/log; python3 test/pictures.py $R/frames; exit $status
