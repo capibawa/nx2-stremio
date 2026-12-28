@@ -28,7 +28,7 @@ These are the components of a build and their licences. The full licence texts a
 
 ## Alpine Linux packages
 
-These packages are unmodified, except for one function in musl, three in art_standalone's `libart.so`, and ICU, which includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports).
+These packages are unmodified, except for one function in musl, three functions and two Java classes in art_standalone, and ICU, which includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports).
 
 | Package | Version | Licence | Commit |
 | --- | --- | --- | --- |
