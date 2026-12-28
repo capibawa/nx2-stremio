@@ -3125,10 +3125,10 @@ index 915bb93..2fc8d75 100644
  	return _INTPTR(stub_node);
 diff --git a/src/api-impl-jni/graphics/painting.c b/src/api-impl-jni/graphics/painting.c
 new file mode 100644
-index 0000000..0963b0c
+index 0000000..4c66d2b
 --- /dev/null
 +++ b/src/api-impl-jni/graphics/painting.c
-@@ -0,0 +1,1462 @@
+@@ -0,0 +1,1473 @@
 +/*
 + * GTK's cairo renderer copies every picture out of its texture each time it is
 + * drawn. Here a texture keeps a cairo surface over its own pixels. GTK has no
@@ -4433,6 +4433,10 @@ index 0000000..0963b0c
 +	}
 +}
 +
++/* The last shadow's memory, with surface_lock. The allocator gives blocks as large as a poster's shadow back to the
++ * system at once, which had to map and unmap one for nearly each shadow of each frame. */
++static struct memory *mask_memory;
++
 +/*
 + * The shadow of a box: a pixel's share is that of its row times that of its
 + * column, at a round corner it depends on the distance. GTK blurs masks for nine
@@ -4509,9 +4513,15 @@ index 0000000..0963b0c
 +	cairo_rectangle(cr, middle_x1, hole_y2, middle_x2 - middle_x1, middle_y2 - hole_y2);
 +	cairo_clip(cr);
 +
-+	cairo_surface_t *mask = cairo_image_surface_create(CAIRO_FORMAT_A8, width, height);
-+	guint8 *pixels = cairo_image_surface_get_data(mask);
-+	int stride = cairo_image_surface_get_stride(mask);
++	int stride = cairo_format_stride_for_width(CAIRO_FORMAT_A8, width);
++	gsize size = (gsize)stride * height;
++	g_rec_mutex_lock(&surface_lock);
++	if (!mask_memory || mask_memory->size < size) {
++		g_free(mask_memory);
++		mask_memory = g_malloc(sizeof(*mask_memory) + size);
++		mask_memory->size = size;
++	}
++	guint8 *pixels = mask_memory->pixels; /* what the clip above leaves out stays as it was */
 +	guint32 *above = g_new(guint32, 2 * width), *beside = above + width; /* for a row above the box, and for one through it */
 +	for (int x = 0; x < width; x++) {
 +		above[x] = shadow.column[x] * 0xFF00;
@@ -4546,11 +4556,12 @@ index 0000000..0963b0c
 +		}
 +	}
 +	if (clip)
-+		cut_to(&edge, cairo_image_surface_get_data(mask), stride, width, height);
-+	cairo_surface_mark_dirty(mask);
++		cut_to(&edge, mask_memory->pixels, stride, width, height);
++	cairo_surface_t *mask = cairo_image_surface_create_for_data(mask_memory->pixels, CAIRO_FORMAT_A8, width, height, stride);
 +	cairo_set_source_rgba(cr, color->red, color->green, color->blue, color->alpha);
 +	cairo_mask_surface(cr, mask, 0, 0);
 +	cairo_surface_destroy(mask);
++	g_rec_mutex_unlock(&surface_lock);
 +	g_free(above);
 +	g_free(box.column);
 +	cairo_restore(cr);
