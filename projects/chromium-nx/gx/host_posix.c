@@ -1286,7 +1286,7 @@ static void toggle_trace(int sig)
 	gx_trace = !gx_trace;
 }
 
-/* The kernel's timers, on one thread as on the console (nro/source/nx_host.c). LKL's own start a
+/* The kernel's timers, on one thread as on the console (nx/kernel.c). LKL's own start a
  * thread each time one is due, and qemu keeps some memory for each: too much for a long run. */
 static struct {
 	pthread_mutex_t lock;

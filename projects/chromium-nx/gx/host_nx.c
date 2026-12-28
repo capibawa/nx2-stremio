@@ -1,7 +1,7 @@
 /* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * host_nx.c - the host layer and entry point for Horizon (Nintendo Switch,
- * libnx). The LKL host operations are the ones of nro/source/nx_host.c.
+ * libnx). What the kernel asks of the console is in nx/kernel.c.
  *
  * On the SD card, in /switch/nx2-stremio:
  *   nx2-stremio.img       the root: everything that the guest runs
@@ -58,6 +58,7 @@
 #include "overlay.h"
 #include "update.h"
 #include "version.h"
+#include "kernel.h"
 #include <math.h>
 
 /* Where everything is on the SD card: the root image next to the program, the
@@ -1672,7 +1673,7 @@ static struct {
 	const char *what;
 } known[MAX_KNOWN];
 
-static void know_thread(Handle handle, const char *what)
+void host_know_thread(Handle handle, const char *what)
 {
 	for (int i = 0; i < MAX_KNOWN; i++) {
 		Handle none = 0;
@@ -1682,12 +1683,6 @@ static void know_thread(Handle handle, const char *what)
 			break;
 		}
 	}
-}
-
-/* For nx_host.c, which makes the kernel's timer threads. */
-void gx_know_thread(Handle handle, const char *what)
-{
-	know_thread(handle, what);
 }
 
 static int count_threads(void)
@@ -1744,7 +1739,7 @@ static int start_thread(void (*fn)(void *), void *arg, size_t stack)
 		 * at a time, while the other cores sit idle (the picture ran at 28
 		 * frames a second with no thread above 40% of a processor). */
 		svcSetThreadCoreMask(s->thread.handle, core, cores);
-		know_thread(s->thread.handle, "ours");
+		host_know_thread(s->thread.handle, "ours");
 		rc = threadStart(&s->thread);
 		if (R_FAILED(rc))
 			threadClose(&s->thread);
@@ -1790,7 +1785,7 @@ static void *library_thread_start(void *p)
 	svcSetThreadCoreMask(CUR_THREAD_HANDLE, -3, cores);
 	if (t.first)
 		svcSetThreadPriority(CUR_THREAD_HANDLE, GUEST_PRIO - 1);
-	know_thread(me, library);
+	host_know_thread(me, library);
 	ret = t.func(t.arg);
 	forget_thread(me);
 	__atomic_fetch_add(&library_ns, host_thread_cpu_ns(me), __ATOMIC_RELAXED);
@@ -2629,7 +2624,7 @@ long gx_audio_stream_open(long rate, long channels)
 			rc = threadCreate(&thread, audio_feed, NULL, NULL, 0x8000, 0x2B, -2);
 		if (R_SUCCEEDED(rc)) {
 			svcSetThreadCoreMask(thread.handle, -3, cores);
-			know_thread(thread.handle, "audio");
+			host_know_thread(thread.handle, "audio");
 			rc = threadStart(&thread);
 		}
 		audio_started = R_SUCCEEDED(rc);
@@ -3980,7 +3975,7 @@ Result __wrap_vi2PresentLayer(Vi2Layer *layer, u8 slot, u32 image, const Vi2Pres
 
 			if (R_SUCCEEDED(made)) {
 				svcSetThreadCoreMask(thread.handle, -3, cores);
-				know_thread(thread.handle, "screen");
+				host_know_thread(thread.handle, "screen");
 				made = threadStart(&thread);
 			}
 			if (R_FAILED(made))
@@ -4536,13 +4531,13 @@ static int menu(PadState *pad)
 	return -1;
 }
 
-static void kernel_print(const char *str, int len)
+void host_kernel_print(const char *str, int len)
 {
 	host_console_write(2, str, len);
 }
 
 /* It has said why. Left waiting, the app's last picture would stay. */
-static void kernel_panic(void)
+void host_kernel_panic(void)
 {
 	host_log("gx: the kernel panicked\n");
 	stop_here();
@@ -4559,18 +4554,10 @@ static void free_cores(Handle thread)
 	svcSetThreadCoreMask(thread, -3, cores);
 }
 
-static lkl_thread_t (*kernel_thread_create)(void (*)(void *), void *);
-
-static lkl_thread_t create_kernel_thread(void (*fn)(void *), void *arg)
+void host_kernel_thread(Handle thread, const char *what)
 {
-	lkl_thread_t t = kernel_thread_create(fn, arg);
-
-	/* What nx_host.c hands out is a Thread of libnx. */
-	if (t) {
-		free_cores(((Thread *)t)->handle);
-		know_thread(((Thread *)t)->handle, "kernel");
-	}
-	return t;
+	free_cores(thread);
+	host_know_thread(thread, what);
 }
 
 /* What a syscall of the kernel costs here, alone and with a second thread
@@ -4651,10 +4638,12 @@ static void bench_syscalls(void)
 		return;
 	svcSleepThread(20000000ULL);
 	{
-		extern unsigned long nx_counts[6];
-		unsigned long before[6], calls = 0;
+		static const char *const names[KERNEL_COUNTS] = {
+			"sem_up", "sem_down", "sem_down that waited", "timer_set", "mutex_lock", "thread_create"
+		};
+		unsigned long before[KERNEL_COUNTS], calls = 0;
 
-		memcpy(before, nx_counts, sizeof(before));
+		memcpy(before, kernel_counts, sizeof(before));
 		t0 = host_now_ns();
 		for (int i = 0; i < n; i++)
 			lkl_sys_getppid();
@@ -4662,14 +4651,11 @@ static void bench_syscalls(void)
 			 (unsigned long)((host_now_ns() - t0) / n));
 		/* Both threads' calls: about twice ours. */
 		calls = 2 * n;
-		host_log("gx: per syscall then: %lu.%02lu sem_up, %lu.%02lu sem_down (%lu.%02lu waited), "
-			 "%lu.%02lu timer_set, %lu.%02lu mutex_lock, %lu thread_create\n",
-			 (nx_counts[0] - before[0]) / calls, (nx_counts[0] - before[0]) * 100 / calls % 100,
-			 (nx_counts[1] - before[1]) / calls, (nx_counts[1] - before[1]) * 100 / calls % 100,
-			 (nx_counts[2] - before[2]) / calls, (nx_counts[2] - before[2]) * 100 / calls % 100,
-			 (nx_counts[3] - before[3]) / calls, (nx_counts[3] - before[3]) * 100 / calls % 100,
-			 (nx_counts[4] - before[4]) / calls, (nx_counts[4] - before[4]) * 100 / calls % 100,
-			 nx_counts[5] - before[5]);
+		for (int i = 0; i < KERNEL_COUNTS; i++) {
+			unsigned long hundredths = (kernel_counts[i] - before[i]) * 100 / calls;
+
+			host_log("gx: per syscall then: %lu.%02lu %s\n", hundredths / 100, hundredths % 100, names[i]);
+		}
 	}
 	bench_other_run = 0;
 	while (bench_other_run != -1)
@@ -4770,14 +4756,6 @@ static void run(void *arg)
 	host_log("gx: starting the kernel (" KERNEL_ARGS ")\n");
 	/* Where LKL's virtio devices tell the kernel they exist. */
 	lkl_host_ops.virtio_devices = lkl_virtio_devs;
-	/* The kernel's messages go where ours do. The function nx_host.c has
-	 * for them writes to the console whether there is one or not, and the
-	 * console's memory is gone once a program has the screen: a kernel
-	 * warning in the middle of a program then stopped everything. */
-	lkl_host_ops.print = kernel_print;
-	lkl_host_ops.panic = kernel_panic;
-	kernel_thread_create = lkl_host_ops.thread_create;
-	lkl_host_ops.thread_create = create_kernel_thread;
 	ret = lkl_init(&lkl_host_ops);
 	if (!ret)
 		net_id = net_add();
@@ -5585,7 +5563,7 @@ int main(int argc, char **argv)
 	opened = host_now_ns();
 	if (R_SUCCEEDED(threadCreate(&display_thread, display, NULL, NULL, 0x8000, 0x2C, -2))) {
 		free_cores(display_thread.handle);
-		know_thread(display_thread.handle, "display");
+		host_know_thread(display_thread.handle, "display");
 		threadStart(&display_thread);
 	}
 	if (!enough_addresses(&pad))
@@ -5597,7 +5575,7 @@ int main(int argc, char **argv)
 		setvbuf(log_file, NULL, _IOFBF, 64 << 10);
 		if (R_SUCCEEDED(threadCreate(&writer, log_writer, NULL, NULL, 0x8000, 0x2C, -2))) {
 			free_cores(writer.handle);
-			know_thread(writer.handle, "log");
+			host_know_thread(writer.handle, "log");
 			threadStart(&writer);
 		} else {
 			host_log("gx: no thread for the log: it is written once it is full or synced\n");
@@ -5651,19 +5629,19 @@ int main(int argc, char **argv)
 	/* Everything runs on created threads: on the main thread of a homebrew,
 	 * threadGetSelf() is not what LKL needs it to be. */
 	free_cores(CUR_THREAD_HANDLE);
-	know_thread(envGetMainThreadHandle(), "main");
+	host_know_thread(envGetMainThreadHandle(), "main");
 	/* These two at the guest's priority, the lowest: what they do every ten
 	 * seconds (asking the kernel about every block of memory, writing the
 	 * log to the card) took the processor from the guest's threads for as
 	 * long, and a video being played stopped for a moment each time. */
 	if (R_SUCCEEDED(threadCreate(&watchdog_thread, watchdog, NULL, NULL, 0x10000, GUEST_PRIO, -2))) {
 		free_cores(watchdog_thread.handle);
-		know_thread(watchdog_thread.handle, "watchdog");
+		host_know_thread(watchdog_thread.handle, "watchdog");
 		threadStart(&watchdog_thread);
 	}
 	if (R_SUCCEEDED(threadCreate(&probe_thread, kernel_probe, NULL, NULL, 0x10000, GUEST_PRIO, -2))) {
 		free_cores(probe_thread.handle);
-		know_thread(probe_thread.handle, "probe");
+		host_know_thread(probe_thread.handle, "probe");
 		threadStart(&probe_thread);
 	}
 	if (profiling) {
@@ -5672,7 +5650,7 @@ int main(int argc, char **argv)
 		/* Above the guest, to catch it where it is. */
 		if (R_SUCCEEDED(threadCreate(&profiler_thread, profiler, NULL, NULL, 0x10000, 0x2C, -2))) {
 			free_cores(profiler_thread.handle);
-			know_thread(profiler_thread.handle, "profiler");
+			host_know_thread(profiler_thread.handle, "profiler");
 			threadStart(&profiler_thread);
 		}
 	}

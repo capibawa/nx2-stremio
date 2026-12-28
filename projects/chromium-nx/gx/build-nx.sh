@@ -114,7 +114,7 @@ CFLAGS="-g -O2 -Wall -ffunction-sections $ARCH $PLATFORM ${GX_1080P:+-DGX_1080P}
 	-iquote $OUT/lkl"
 objs=
 for f in "$SRC"/tramp.S "$SRC"/data.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/wl.c "$SRC"/video.c "$SRC"/video_nx2.c "$SRC"/rgb10.c "$SRC"/picture.c "$SRC"/pace.c "$SRC"/beam.c "$SRC"/overlay.c "$SRC"/update.c "$SRC"/host_nx.c \
-	"$SRC"/../nro/source/nx_host.c "$OUT"/lkl/iomem.c "$OUT"/lkl/jmp_buf.c \
+	"$SRC"/nx/kernel.c "$OUT"/lkl/iomem.c "$OUT"/lkl/jmp_buf.c \
 	"$OUT"/lkl/utils.c "$OUT"/lkl/virtio.c "$OUT"/lkl/virtio_net.c "$OUT"/lkl/virtio_blk.c \
 	"$OUT"/lkl/net.c "$OUT"/lkl/fs.c; do
 	o=$OUT/obj/$(basename "${f%.*}").o

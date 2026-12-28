@@ -52,7 +52,7 @@ $L/compile-core: $L/dex2oat $L/wolfssl build/compile.sh build/corejava.sh build/
 $L/compile-layer: $L/compile-core $L/layer-java; $(call in,tools,bash build/compile.sh layer)
 
 # what the console gets
-$L/console: $(wildcard $L/commit) $L/ffmpeg-console $L/downloads build/console.sh build/disk.sh $(call files,build/console $(GX) projects/chromium-nx/nro/source); $(call in,console,bash build/console.sh)
+$L/console: $(wildcard $L/commit) $L/ffmpeg-console $L/downloads build/console.sh build/disk.sh $(call files,build/console $(GX)); $(call in,console,bash build/console.sh)
 $L/image: $L/fonts $L/icu $L/libc $L/start $L/artcore $L/layer-c $L/compile-layer $(GX)/version.h build/image.sh $(call files,image build/image); $(call in,tools,bash build/image.sh)
 
 # what the tests get, and the one that needs Alpine's C library
