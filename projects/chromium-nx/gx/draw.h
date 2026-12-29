@@ -11,13 +11,32 @@
 /* For draw_open(): what a device has to be made with. */
 extern const VkPhysicalDeviceVulkan13Features draw_needs;
 
-/* 0, or -1 if it cannot draw: the log says why, here and below. The queue is
- * its own from here on, but between two calls. */
+/* The device has one queue, for the screen and for programs (vulkan.c): only
+ * who has the lock may use it. */
+void queue_lock(void);
+void queue_unlock(void);
+
+/* 0, or -1 if it cannot draw: the log says why, here and below. */
 int draw_open(VkPhysicalDevice gpu, VkDevice device, uint32_t family, VkQueue queue);
 
 /* The window's pixels, four bytes each and blue first. Of a picture as large as
  * the last only the rows from top to before bottom are taken. */
 int draw_window(const uint8_t *pixels, int width, int height, int stride, int top, int bottom);
+
+/* In place of draw_window(): these on top of each other, the later ones over the
+ * others, in a window so large. They are images to sample, blue first, with
+ * their alpha in their colours; what is submitted later may change them. */
+#define DRAW_LAYERS 17
+struct draw_layer {
+	VkImageView view;
+	int x, y, width, height;
+};
+int draw_layers(const struct draw_layer *layers, int count, int width, int height);
+/* The window's pixels, four bytes each, once they are drawn. Slow. */
+int draw_read(uint8_t *to);
+
+/* Memory of the GPU for an image, or none. */
+VkDeviceMemory draw_memory(VkImage image);
 
 /* Waits until there is room for another picture, and returns what is to be
  * signalled when the picture to draw into may be drawn into. */

@@ -55,6 +55,9 @@ struct picture;
 uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, int top, int bottom,
 		      const struct picture *video, int now);
 
+/* The same with the picture that draw.h's draw_layers() put together. */
+uint64_t host_present_drawn(int width, int height, const struct picture *video, int now);
+
 /* Whether the screen has had another size since the last picture (the dock):
  * what is on it is then to be shown again. */
 int host_screen_changed(void);

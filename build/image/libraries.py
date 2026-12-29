@@ -5,7 +5,7 @@ image,app=sys.argv[1:]; ALPINE='/arm64/image/usr/lib/'; HERE=image+'/usr/lib/'
 # Nothing calls these: the console draws without EGL and GL, and only a desktop has printing, X11, passwords, GStreamer, pictures decoded by helper programs, settings,
 # ALSA, mounted disks, compressed fonts and symbol tables... So they are empty: they have just the names that others want of them, to be loaded.
 # A function that is called all the same says so in the log and returns 0
-EMPTY='''libEGL.so.1 libGL.so.1 libGLESv2.so.2 libcups.so.2 libglycin-2.so.0 libharfbuzz-subset.so.0 libcairo-script-interpreter.so.2 libvulkan.so.1
+EMPTY='''libEGL.so.1 libGL.so.1 libGLESv2.so.2 libcups.so.2 libglycin-2.so.0 libharfbuzz-subset.so.0 libcairo-script-interpreter.so.2
 libtiff.so.6 libgstplay-1.0.so.0 libgstvideo-1.0.so.0 libgstreamer-1.0.so.0 libgstgl-1.0.so.0 libgstallocators-1.0.so.0
 libX11.so.6 libXext.so.6 libXrender.so.1 libXi.so.6 libXcursor.so.1 libXdamage.so.1 libXfixes.so.3 libXrandr.so.2 libXinerama.so.1 libxcb.so.1 libxcb-render.so.0 libxcb-shm.so.0
 libcrypto.so.3 libelf.so.1 liblzma.so.5 libbz2.so.1 libbrotlidec.so.1 libgraphite2.so.3'''.split()

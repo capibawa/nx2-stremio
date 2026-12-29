@@ -49,6 +49,10 @@
 #include "video.h"
 #include "pace.h"
 #include "picture.h"
+#ifdef GX_VULKAN
+#include "draw.h"
+#endif
+#include "vulkan.h"
 #include "sound.h"
 #include "gxhost.h"
 
@@ -579,7 +583,7 @@ void *host_symbol(const char *name)
 		return gx_start_ask;
 	if (!strcmp(name, "gx_card_app"))
 		return gx_card_app;
-	return NULL;
+	return vulkan_symbol(name);
 }
 
 /* ---------- files out of the guest ---------- */
@@ -759,6 +763,50 @@ uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, 
 		keep_picture(count, "frame", video);
 	return 0;
 }
+
+#ifdef GX_VULKAN
+const struct vulkan *host_vulkan(void)
+{
+	static struct vulkan it;
+	const VkInstanceCreateInfo wanted = {
+		VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+		.pApplicationInfo = &(VkApplicationInfo){ VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_3 },
+	};
+	VkPhysicalDeviceFeatures has, uses = { 0 };
+	const VkDeviceCreateInfo with = {
+		VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &draw_needs, .pEnabledFeatures = &uses, .queueCreateInfoCount = 1,
+		.pQueueCreateInfos = &(VkDeviceQueueCreateInfo){
+			VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = (float[]){ 1 } },
+	};
+	uint32_t one = 1;
+
+	if (vkCreateInstance(&wanted, NULL, &it.instance) || vkEnumeratePhysicalDevices(it.instance, &one, &it.gpu) < 0 || !one)
+		return NULL;
+	vkGetPhysicalDeviceFeatures(it.gpu, &has);
+	it.two_sources = uses.dualSrcBlend = has.dualSrcBlend;
+	if (vkCreateDevice(it.gpu, &with, NULL, &it.device))
+		return NULL;
+	vkGetDeviceQueue(it.device, 0, 0, &it.queue);
+	return draw_open(it.gpu, it.device, 0, it.queue) ? NULL : &it;
+}
+
+int host_trial_begin(const char *name) { return 1; }
+void host_trial_end(const char *name) { }
+
+uint64_t host_present_drawn(int width, int height, const struct picture *video, int now)
+{
+	static uint8_t *pixels;
+
+	pixels = pixels ? pixels : malloc((size_t)width * height * 4);
+	return !pixels || draw_read(pixels) ? 0 : host_present(pixels, width, height, width * 4, 0, height, video, now);
+}
+#else   /* without a driver for it the menus are GTK's own work (Cairo) */
+void *vulkan_symbol(const char *name) { return NULL; }
+int vulkan_commit(uint32_t surface) { return 0; }
+int vulkan_window(const struct vulkan_place *places, int count, int width, int height) { return -1; }
+int vulkan_size(uint32_t surface, int *width, int *height) { return 0; }
+uint64_t host_present_drawn(int width, int height, const struct picture *video, int now) { return 0; }
+#endif
 
 /* Is the window's dot at x, y of this colour, or nearly? */
 static int seen(int x, int y, unsigned colour)

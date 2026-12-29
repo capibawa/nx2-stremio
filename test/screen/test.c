@@ -1,6 +1,7 @@
 /* test FOLDER: draws the scenes with gx/draw.c, on this PC's Vulkan (Mesa's, on the processor), into FOLDER/NAME.rgba. Each is drawn three times, with the
  * window in parts, for what a picture has to keep of those before it */
 #include <stdarg.h>
+#include "gx.h"
 #include "draw.h"
 #include "scenes.h"
 
@@ -12,6 +13,9 @@ void host_log(const char *fmt, ...)
 	vprintf(fmt, ap);
 	va_end(ap);
 }
+struct host_lock *host_lock_new(void) { return calloc(1, 1); }   /* one thread draws here */
+void host_lock_acquire(struct host_lock *l) { }
+void host_lock_release(struct host_lock *l) { }
 #define MUST(call) do { VkResult r = call; if (r) { printf("%s: %d\n", #call, r); return 1; } } while (0)
 
 static VkDeviceMemory memory_for(VkPhysicalDevice gpu, VkDevice device, VkMemoryRequirements needs, VkMemoryPropertyFlags kind)

@@ -39,6 +39,7 @@ struct texture {
 	int width, height, filled;
 };
 
+static struct host_lock *queue_mutex;
 static VkPhysicalDeviceMemoryProperties memories;
 static VkDevice device;
 static VkQueue queue;
@@ -56,6 +57,15 @@ static struct under_way {
 	int top, bottom;                /* the rows of the window that are new */
 	int free;                       /* the GPU is done with it */
 } under_way[2], *next = under_way;
+static struct laying {                  /* the same for draw_layers() */
+	VkCommandBuffer commands;
+	VkFence done;
+	VkDescriptorSet sets[DRAW_LAYERS];
+	int free;
+} laying[2], *lay = laying;
+
+void queue_lock(void) { host_lock_acquire(host_lock_once(&queue_mutex)); }
+void queue_unlock(void) { host_lock_release(queue_mutex); }
 
 static int failed(const char *what, VkResult result)
 {
@@ -80,6 +90,14 @@ static VkDeviceMemory memory_new(const VkMemoryRequirements *of, VkMemoryPropert
 	return memory;
 }
 
+VkDeviceMemory draw_memory(VkImage image)
+{
+	VkMemoryRequirements needs;
+
+	vkGetImageMemoryRequirements(device, image, &needs);
+	return memory_new(&needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+}
+
 static int room_for(struct room *room, VkDeviceSize size, VkBufferUsageFlags use)
 {
 	const VkBufferCreateInfo info = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = use };
@@ -102,30 +120,30 @@ static int room_for(struct room *room, VkDeviceSize size, VkBufferUsageFlags use
 }
 
 /* 1 if it is another one now. */
-static int texture_for(struct texture *t, int width, int height, VkFormat format)
+static int texture_for(struct texture *t, int width, int height, VkFormat format, VkImageUsageFlags more)
 {
 	const VkImageCreateInfo info = {
 		VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format,
 		.extent = { width, height, 1 }, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
-		.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+		.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | more,
 	};
 	VkImageViewCreateInfo view = {
 		VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
 		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
 	};
-	VkMemoryRequirements needs;
 
 	if (t->view && t->width == width && t->height == height)
 		return 0;
+	queue_lock();
 	vkQueueWaitIdle(queue);
+	queue_unlock();
 	vkDestroyImageView(device, t->view, NULL);
 	vkDestroyImage(device, t->image, NULL);
 	vkFreeMemory(device, t->memory, NULL);
 	*t = (struct texture){ .width = width, .height = height };
 	if (FAILED(vkCreateImage(device, &info, NULL, &t->image)))
 		return -1;
-	vkGetImageMemoryRequirements(device, t->image, &needs);
-	t->memory = memory_new(&needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	t->memory = draw_memory(t->image);
 	view.image = t->image;
 	if (!t->memory || FAILED(vkBindImageMemory(device, t->image, t->memory, 0)) ||
 	    FAILED(vkCreateImageView(device, &view, NULL, &t->view)))
@@ -141,12 +159,17 @@ VkSemaphore draw_ready(void)
 	return next->ready;
 }
 
+static int window_for(int width, int height)
+{
+	return texture_for(&window, width, height, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+}
+
 int draw_window(const uint8_t *pixels, int width, int height, int stride, int top, int bottom)
 {
 	size_t row = (size_t)width * 4;
 	int made;
 
-	if (!draw_ready() || (made = texture_for(&window, width, height, VK_FORMAT_B8G8R8A8_UNORM)) < 0 ||
+	if (!draw_ready() || (made = window_for(width, height)) < 0 ||
 	    room_for(&next->window, row * height, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
 		return -1;
 	if (made || !window.filled) {
@@ -163,7 +186,7 @@ int draw_window(const uint8_t *pixels, int width, int height, int stride, int to
 	return 0;
 }
 
-static void image_becomes(VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 before, VkAccessFlags2 wrote,
+static void image_becomes(VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 before, VkAccessFlags2 wrote,
 			  VkPipelineStageFlags2 then, VkAccessFlags2 access)
 {
 	const VkImageMemoryBarrier2 barrier = {
@@ -172,7 +195,7 @@ static void image_becomes(VkImage image, VkImageLayout from, VkImageLayout to, V
 		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
 	};
 
-	vkCmdPipelineBarrier2(next->commands, &(VkDependencyInfo){
+	vkCmdPipelineBarrier2(commands, &(VkDependencyInfo){
 		VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier });
 }
 
@@ -185,10 +208,10 @@ static void fill(struct texture *t, const struct room *from, VkDeviceSize at, in
 		.imageOffset = { 0, top, 0 }, .imageExtent = { t->width, bottom - top, 1 },
 	};
 
-	image_becomes(t->image, t->filled ? sampled : VK_IMAGE_LAYOUT_UNDEFINED, written, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+	image_becomes(next->commands, t->image, t->filled ? sampled : VK_IMAGE_LAYOUT_UNDEFINED, written, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
 		      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 	vkCmdCopyBufferToImage(next->commands, from->buffer, t->image, written, 1, &copy);
-	image_becomes(t->image, written, sampled, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+	image_becomes(next->commands, t->image, written, sampled, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 		      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 	t->filled = 1;
 }
@@ -214,9 +237,10 @@ static const uint32_t window_vert[] = {
 };
 #define SHADER(a) { a, sizeof(a) }
 
-enum { WINDOW, FILM, FILM_HDR, FILM_DOVI, FILM_DOVI_HDR, PIPELINES };
+enum { WINDOW, LAYER, FILM, FILM_HDR, FILM_DOVI, FILM_DOVI_HDR, PIPELINES };
 static const struct { struct { const uint32_t *code; size_t size; } vertex, fragment; } shaders[PIPELINES] = {
 	[WINDOW] = { SHADER(window_vert), SHADER(window_frag) },
+	[LAYER] = { SHADER(window_vert), SHADER(window_frag) },   /* a window's into the window's texture */
 	[FILM] = { SHADER(film_vert), SHADER(film_frag) },
 	[FILM_HDR] = { SHADER(film_vert_hdr), SHADER(film_frag_hdr) },
 	[FILM_DOVI] = { SHADER(film_vert), SHADER(film_frag_dovi) },
@@ -235,10 +259,10 @@ static VkPipeline pipeline(int which)
 		{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .pName = "main" },
 		{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .pName = "main" },
 	};
-	const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+	const VkFormat format = which == LAYER ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
 	const VkDynamicState dynamic[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
 	const VkPipelineColorBlendAttachmentState over = {   /* the window's colours have its alpha in them already */
-		.blendEnable = which == WINDOW, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+		.blendEnable = which <= LAYER, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
 		.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
 		.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, .colorWriteMask = 15,
 	};
@@ -274,6 +298,8 @@ static VkPipeline pipeline(int which)
 	return made[which];
 }
 
+enum { SETS = COUNT(under_way) + COUNT(laying) * DRAW_LAYERS };
+
 int draw_open(VkPhysicalDevice gpu, VkDevice with, uint32_t family, VkQueue on)
 {
 	const VkSamplerCreateInfo smooth = {
@@ -282,10 +308,10 @@ int draw_open(VkPhysicalDevice gpu, VkDevice with, uint32_t family, VkQueue on)
 		.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
 	};
 	const VkDescriptorPoolSize sizes[] = {
-		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, COUNT(under_way) }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * COUNT(under_way) },
+		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SETS }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * SETS },
 	};
 	const VkDescriptorPoolCreateInfo sets = {
-		VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = COUNT(under_way), .poolSizeCount = COUNT(sizes), .pPoolSizes = sizes,
+		VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = SETS, .poolSizeCount = COUNT(sizes), .pPoolSizes = sizes,
 	};
 	const VkCommandPoolCreateInfo commands = {
 		VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = family,
@@ -320,6 +346,18 @@ int draw_open(VkPhysicalDevice gpu, VkDevice with, uint32_t family, VkQueue on)
 		    room_for(&u->numbers, sizeof(struct film), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT))
 			return -1;
 		u->free = 1;
+	}
+	for (struct laying *l = laying; l < laying + COUNT(laying); l++) {
+		if (FAILED(vkAllocateCommandBuffers(device, &(VkCommandBufferAllocateInfo){
+				VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = command_pool, .commandBufferCount = 1 }, &l->commands)) ||
+		    FAILED(vkCreateFence(device, &(VkFenceCreateInfo){ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }, NULL, &l->done)))
+			return -1;
+		for (int i = 0; i < DRAW_LAYERS; i++)
+			if (FAILED(vkAllocateDescriptorSets(device, &(VkDescriptorSetAllocateInfo){
+					VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = set_pool, .descriptorSetCount = 1,
+					.pSetLayouts = &set_layout }, &l->sets[i])))
+				return -1;
+		l->free = 1;
 	}
 	return pipeline(WINDOW) && pipeline(FILM) ? 0 : -1;
 }
@@ -411,8 +449,8 @@ static int take_film(const struct picture *f)
 
 	if (luma.filled && f->serial == drawn)
 		return 0;
-	if (texture_for(&luma, f->width, f->height, VK_FORMAT_R8_UNORM) < 0 ||
-	    texture_for(&chroma, f->width / 2, f->height / 2, VK_FORMAT_R8G8_UNORM) < 0 ||
+	if (texture_for(&luma, f->width, f->height, VK_FORMAT_R8_UNORM, 0) < 0 ||
+	    texture_for(&chroma, f->width / 2, f->height / 2, VK_FORMAT_R8G8_UNORM, 0) < 0 ||
 	    room_for(&next->film, dots + dots / 2, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
 		return -1;
 	memcpy(next->film.at, f->y, dots + dots / 2);
@@ -422,30 +460,125 @@ static int take_film(const struct picture *f)
 	return 0;
 }
 
-static void use(const struct texture *t, int binding)
+static void use(VkDescriptorSet set, VkImageView view, int binding)
 {
 	vkUpdateDescriptorSets(device, 1, &(VkWriteDescriptorSet){
-		VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = next->set, .dstBinding = binding, .descriptorCount = 1,
+		VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = binding, .descriptorCount = 1,
 		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-		.pImageInfo = &(VkDescriptorImageInfo){ .imageView = t->view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } }, 0, NULL);
+		.pImageInfo = &(VkDescriptorImageInfo){ .imageView = view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } }, 0, NULL);
 }
 
-static void paint(VkPipeline with)
+static void paint(VkCommandBuffer to, VkPipeline with)
 {
-	vkCmdBindPipeline(next->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, with);
-	vkCmdDraw(next->commands, 4, 1, 0, 0);
+	vkCmdBindPipeline(to, VK_PIPELINE_BIND_POINT_GRAPHICS, with);
+	vkCmdDraw(to, 4, 1, 0, 0);
+}
+
+static void begin(VkCommandBuffer to, VkImageView view, VkRect2D all, const VkClearColorValue *of)
+{
+	vkCmdBeginRendering(to, &(VkRenderingInfo){
+		VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = all, .layerCount = 1, .colorAttachmentCount = 1,
+		.pColorAttachments = &(VkRenderingAttachmentInfo){
+			VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = view, .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue.color = *of } });
+	vkCmdSetScissor(to, 0, 1, &all);
+}
+
+static const VkCommandBufferBeginInfo once = {
+	VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+};
+
+static int submit(const VkSubmitInfo2 *info, VkFence done)
+{
+	VkResult result;
+
+	if (FAILED(vkResetFences(device, 1, &done)))
+		return -1;
+	queue_lock();
+	result = vkQueueSubmit2(queue, 1, info, done);
+	queue_unlock();
+	return failed("vkQueueSubmit2", result) ? -1 : 0;
+}
+
+/* A `lay` that the GPU is done with. */
+static int lay_ready(void)
+{
+	if (!lay->free && FAILED(vkWaitForFences(device, 1, &lay->done, 1, UINT64_MAX)))
+		return -1;
+	lay->free = 1;
+	return FAILED(vkBeginCommandBuffer(lay->commands, &once)) ? -1 : 0;
+}
+
+static int lay_submit(void)
+{
+	if (FAILED(vkEndCommandBuffer(lay->commands)) ||
+	    submit(&(VkSubmitInfo2){
+			VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = 1, .pCommandBufferInfos = &(VkCommandBufferSubmitInfo){
+				VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = lay->commands } }, lay->done))
+		return -1;
+	lay->free = 0;
+	return 0;
+}
+
+int draw_layers(const struct draw_layer *layers, int count, int width, int height)
+{
+	const VkImageLayout sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, painted = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	const struct window how = { .see_through = 1, .light = 1 };
+	VkPipeline with = pipeline(LAYER);
+
+	if (!with || window_for(width, height) < 0 || lay_ready())
+		return -1;
+	image_becomes(lay->commands, window.image, VK_IMAGE_LAYOUT_UNDEFINED, painted, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+		      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT);
+	begin(lay->commands, window.view, (VkRect2D){ .extent = { width, height } }, &(VkClearColorValue){ { 0, 0, 0, 0 } });
+	vkCmdPushConstants(lay->commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(how), &how);
+	for (int i = 0; i < count && i < DRAW_LAYERS; i++) {
+		const struct draw_layer *l = &layers[i];
+
+		use(lay->sets[i], l->view, 3);
+		vkCmdBindDescriptorSets(lay->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &lay->sets[i], 0, NULL);
+		vkCmdSetViewport(lay->commands, 0, 1, &(VkViewport){ l->x, l->y, l->width, l->height, 0, 1 });
+		paint(lay->commands, with);
+	}
+	vkCmdEndRendering(lay->commands);
+	image_becomes(lay->commands, window.image, painted, sampled, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+	if (lay_submit())
+		return -1;
+	lay = lay == laying ? laying + 1 : laying;
+	window.filled = 1;
+	next->bottom = 0;       /* what draw_window() had is not wanted any more */
+	return 0;
+}
+
+int draw_read(uint8_t *to)
+{
+	static struct room room;
+	const VkImageLayout sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, read = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	const size_t size = (size_t)window.width * window.height * 4;
+
+	if (!window.filled || room_for(&room, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT) || lay_ready())
+		return -1;
+	image_becomes(lay->commands, window.image, sampled, read, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+		      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+	vkCmdCopyImageToBuffer(lay->commands, window.image, read, room.buffer, 1, &(VkBufferImageCopy){
+		.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { window.width, window.height, 1 } });
+	image_becomes(lay->commands, window.image, read, sampled, VK_PIPELINE_STAGE_2_COPY_BIT, 0,
+		      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+	vkCmdPipelineBarrier2(lay->commands, &(VkDependencyInfo){
+		VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &(VkMemoryBarrier2){
+			VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+			.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT } });
+	if (lay_submit() || FAILED(vkWaitForFences(device, 1, &lay->done, 1, UINT64_MAX)))
+		return -1;
+	memcpy(to, room.at, size);
+	return 0;
 }
 
 int draw(const struct draw *d)
 {
-	const VkCommandBufferBeginInfo once = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
 	const VkImageLayout painted = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-	const VkRect2D all = { .extent = { d->width, d->height } };
-	const VkRenderingAttachmentInfo onto = {
-		VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = d->view, .imageLayout = painted,
-		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-		.clearValue.color.float32 = { 0, 0, 0, d->hdr ? 192 / 255.0f : 1 },   /* with HDR blue has the other bits */
-	};
+	const VkClearColorValue black = { { 0, 0, 0, d->hdr ? 192 / 255.0f : 1 } };   /* with HDR blue has the other bits */
 	const VkSemaphoreSubmitInfo wait = {
 		VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = d->ready, .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
 	}, signal = {
@@ -468,35 +601,33 @@ int draw(const struct draw *d)
 			VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = next->set, .descriptorCount = 1,
 			.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
 			.pBufferInfo = &(VkDescriptorBufferInfo){ next->numbers.buffer, 0, sizeof(struct film) } }, 0, NULL);
-		use(&luma, 1);
-		use(&chroma, 2);
+		use(next->set, luma.view, 1);
+		use(next->set, chroma.view, 2);
 	}
 	if (window.filled)
-		use(&window, 3);
+		use(next->set, window.view, 3);
 
-	image_becomes(d->image, VK_IMAGE_LAYOUT_UNDEFINED, painted, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+	image_becomes(next->commands, d->image, VK_IMAGE_LAYOUT_UNDEFINED, painted, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
 		      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT);
-	vkCmdBeginRendering(next->commands, &(VkRenderingInfo){
-		VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = all, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &onto });
+	begin(next->commands, d->view, (VkRect2D){ .extent = { d->width, d->height } }, &black);
 	vkCmdSetViewport(next->commands, 0, 1, &(VkViewport){ 0, 0, d->width, d->height, 0, 1 });
-	vkCmdSetScissor(next->commands, 0, 1, &all);
 	vkCmdBindDescriptorSets(next->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &next->set, 0, NULL);
 	if (d->film && window.filled)
-		paint(film);
+		paint(next->commands, film);
 	if (window.filled && !d->hdr) {   /* else it went with the film */
 		set_enlarged(how.enlarged, &window, d->width);
 		vkCmdPushConstants(next->commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(how), &how);
-		paint(pipeline(WINDOW));
+		paint(next->commands, pipeline(WINDOW));
 	}
 	vkCmdEndRendering(next->commands);
-	image_becomes(d->image, painted, d->after, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+	image_becomes(next->commands, d->image, painted, d->after, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 		      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
-	if (FAILED(vkEndCommandBuffer(next->commands)) || FAILED(vkResetFences(device, 1, &next->done)) ||
-	    FAILED(vkQueueSubmit2(queue, 1, &(VkSubmitInfo2){
+	if (FAILED(vkEndCommandBuffer(next->commands)) ||
+	    submit(&(VkSubmitInfo2){
 			VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = d->ready != VK_NULL_HANDLE, .pWaitSemaphoreInfos = &wait,
 			.commandBufferInfoCount = 1, .pCommandBufferInfos = &(VkCommandBufferSubmitInfo){
 				VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = next->commands },
-			.signalSemaphoreInfoCount = d->drawn != VK_NULL_HANDLE, .pSignalSemaphoreInfos = &signal }, next->done)))
+			.signalSemaphoreInfoCount = d->drawn != VK_NULL_HANDLE, .pSignalSemaphoreInfos = &signal }, next->done))
 		return -1;
 	next->free = 0;
 	next = next == under_way ? under_way + 1 : under_way;

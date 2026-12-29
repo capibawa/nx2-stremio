@@ -10,7 +10,7 @@ unzip -q -j out/downloads/stremio.apk 'lib/arm64-v8a/*.so' -d $P/lib
 # programs
 cp $B/android-translation-layer out/start/stremio-start out/art/dex2oat $S/usr/bin/
 # the Android layer
-cp $B/libtranslation_layer_main.so $B/libandroid.so.0 $LAYER/natives/; cp $B/libgxhost.so $B/libOpenSLES.so.1 $S/usr/lib/
+cp $B/libtranslation_layer_main.so $B/libandroid.so.0 $LAYER/natives/; cp $B/libgxhost.so $B/libOpenSLES.so.1 $B/libvulkan.so.1 $S/usr/lib/
 cp out/java/{api-impl,ghax}.jar $LAYER/; cp out/java/api-impl.{odex,vdex} $LAYER/oat/arm64/
 store $B/res/framework-res/framework-res.apk $LAYER/framework-res.apk; store $B/gstub.jar $LAYER/gstub.jar .depend/
 # Java. The core library's code is in core.vdex
@@ -28,7 +28,6 @@ python3 -I build/image/muslpatch.py $S/lib/ld-musl-aarch64.so.1
 # ICU's data (icu.sh): the names of months, languages... in the app's languages
 D=$(cd $A; echo usr/share/icu/*); mkdir -p $S/$D; cp out/icu/icudt*.dat $S/$D/
 python3 -I build/image/libraries.py $S $P
-python3 -I build/image/gtkvk.py $S/usr/lib/libgtk-4.so.1
 
 # what Alpine's programs make of the image's files
 alpine() { $A/lib/ld-musl-aarch64.so.1 --library-path $A/lib:$A/usr/lib $A/usr/bin/"$@"; }

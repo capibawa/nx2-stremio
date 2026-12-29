@@ -74,6 +74,9 @@ void host_trial_end(const char *name) { trials_ended++; }
 Result nx_thread_helper(const char *what, void (*run)(void *), size_t stack, int priority) { return 0; }
 uint64_t host_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ULL + t.tv_nsec; }
 void host_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); }
+struct host_lock *host_lock_new(void) { return calloc(1, 1); }   /* one thread draws here */
+void host_lock_acquire(struct host_lock *l) { }
+void host_lock_release(struct host_lock *l) { }
 void update_watch(void) { }
 uint64_t picture_time(void) { return host_now_ns(); }
 void pace_screen(int hz, int variable) { }

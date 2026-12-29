@@ -71,6 +71,7 @@ shared_includes_dir = include_directories('src/api-impl-jni/')
 gx = get_option('gx')
 add_project_arguments('-I' + gx, language: 'c')
 gxhost = shared_library('gxhost', gx / 'guest/gxhost.c', install: true)
+shared_library('vulkan', gx / 'guest/vulkan.c', soversion: 1, dependencies: [ dependency('wayland-client') ], install: true)   # GTK's
 shared_library('OpenSLES', 'src/libandroid/opensles.c', soversion: 1, install: true)
 
 # libandroid

@@ -40,7 +40,7 @@ $L/fonts: $L/downloads build/fonts.sh image/usr/share/atl/system/etc/fonts.xml $
 $L/icu: $L/art build/icu.sh build/image/icudata.py; $(call in,tools,bash build/icu.sh)
 $L/libc: $L/container-tools build/libc.sh $(call files,src/libc); $(call in,tools,bash build/libc.sh)
 $L/wolfssl: $L/downloads build/wolfssl.sh $(call files,$(ART)/external/wolfssljni); $(call in,tools,bash build/wolfssl.sh)
-$L/start: $L/wolfssl build/start.sh src/start.c $(GX)/gxhost.h $(GX)/guest/gxhost.c; $(call in,tools,bash build/start.sh)
+$L/start: $L/wolfssl build/start.sh src/start.c $(GX)/gxhost.h $(GX)/guest/gxhost.c $(GX)/guest/host_functions.h; $(call in,tools,bash build/start.sh)
 $L/art: $L/downloads build/art.sh $(filter-out %.java,$(call files,$(addprefix $(ART)/,art bionic bionic_translation external/fdlibm incfs libandroidfw libbase libcore libnativehelper libziparchive system))); $(call in,tools,bash build/art.sh)
 $L/corejava: $L/downloads build/corejava.sh $(filter-out %.c %.cpp %.h %.S,$(call files,$(ART)/libcore $(ART)/external)); $(call in,tools,bash build/corejava.sh)
 $L/ffmpeg-console: $L/container-console build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,console,bash build/ffmpeg.sh console)
@@ -48,7 +48,7 @@ $L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh $(call files,projects/ffmpeg sr
 
 # the Android layer: its Java, its C; what the core library has to have for it and for the app; and the compiled Java of both libraries
 $L/layer-java: $L/downloads $L/corejava build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)
-$L/layer-c: $L/layer-java $(GX)/gxhost.h $(GX)/guest/gxhost.c $(filter %.c %.h,$(call files,$(LAYER)/src)); $(call in,tools,bash build/layer.sh c)
+$L/layer-c: $L/layer-java $(GX)/gxhost.h $(GX)/vulkan_functions.h $(call files,$(GX)/guest) $(filter %.c %.h,$(call files,$(LAYER)/src)); $(call in,tools,bash build/layer.sh c)
 $L/shrink: $L/art $L/wolfssl $L/layer-c build/shrink.sh $(call files,build/shrink); $(call in,tools,bash build/shrink.sh)
 out/java/core.jar: $L/shrink;   # only written when it is another
 $L/compile-core: $L/art out/java/core.jar build/compile.sh $(call files,build/compile); $(call in,tools,bash build/compile.sh core)

@@ -23,6 +23,7 @@
 #include "wl.h"
 #include "pace.h"
 #include "picture.h"
+#include "vulkan.h"
 
 #define SOCKET_PATH "/run/wayland-0"
 #define KEYMAP_PATH "/usr/share/gx/keymap.xkb"
@@ -74,6 +75,7 @@ struct object {
 	uint32_t pool, surface, pending, xdg, toplevel;
 	int32_t offset, width, height, stride;
 	uint8_t attached, configured;
+	uint8_t drawn;         /* wl_surface: its pictures are Vulkan's (vulkan.c) */
 	uint8_t full_screen;   /* wl_surface of a window: asked for and not undone */
 	int32_t top, bottom;   /* wl_surface: the rows it says changed */
 };
@@ -304,6 +306,51 @@ static void show_window(const uint8_t *pixels, int width, int height, int stride
 	copy_ns += host_present(pixels, width, height, stride, top, bottom, wait ? NULL : picture_take(), !wait);
 }
 
+/* How smooth it is, every five seconds something was shown. */
+static void count_picture(uint64_t start, int width, int height)
+{
+	if (!frames++ || gx_trace)
+		host_log("gx: wayland: picture %d, %dx%d\n", frames, width, height);
+	if (!count_since)
+		count_since = start;
+	counted++;
+	present_ns += host_now_ns() - start;
+	if (start - count_since >= 5000000000ULL) {
+		host_log("gx: wayland: %d pictures in %lu ms, %lu us each to show, %lu of them to copy %lu rows\n",
+			 counted, (unsigned long)((start - count_since) / 1000000),
+			 (unsigned long)(present_ns / counted / 1000), (unsigned long)(copy_ns / counted / 1000),
+			 (unsigned long)(rows / counted));
+		count_since = start;
+		counted = 0;
+		present_ns = copy_ns = rows = 0;
+	}
+}
+
+/* The same as compose_changed(), below, when the windows are drawn with
+ * Vulkan: the GPU puts them together. */
+static void compose_drawn(void)
+{
+	struct vulkan_place places[8 + 1 + MAX_POPUPS];
+	uint64_t start = host_now_ns(), due;
+	int count = 0, wait;
+
+	for (int i = 0; i < behind_count; i++)
+		places[count++].surface = behind[i].surface;
+	places[count++].surface = main_surface;
+	for (int i = 0; i < count; i++)
+		places[i].x = places[i].y = 0;
+	for (int i = 0; i < MAX_POPUPS; i++)
+		if (popups[i].id && popups[i].width)
+			places[count++] = (struct vulkan_place){ popups[i].surface, popups[i].x, popups[i].y };
+	if (vulkan_window(places, count, WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT))
+		return;
+	due = picture_due();
+	wait = pace_together(due);
+	window_due = wait ? due : UINT64_MAX;
+	copy_ns += host_present_drawn(WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT, wait ? NULL : picture_take(), !wait);
+	count_picture(start, WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT);
+}
+
 /* Puts the screen together and shows it: the window, over the ones behind it
  * (a dialog leaves them visible around it), and the popups over it in the
  * order they came. The rows are those of the window that changed: the rest is
@@ -312,9 +359,13 @@ static void compose_changed(int top, int bottom)
 {
 	struct object *buffer = &objects[main_buffer < MAX_OBJECTS ? main_buffer : 0];
 	uint8_t *window = buffer_pixels(main_buffer);
-	uint64_t start = host_now_ns(), took;
+	uint64_t start = host_now_ns();
 	int others = behind_count;
 
+	if (main_surface < MAX_OBJECTS && objects[main_surface].drawn) {
+		compose_drawn();
+		return;
+	}
 	if (!window)
 		return;
 	for (int i = 0; i < MAX_POPUPS; i++)
@@ -349,23 +400,7 @@ static void compose_changed(int top, int bottom)
 				    popups[i].width, popups[i].height, top, bottom);
 		show_window(canvas, WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT, WL_SCREEN_WIDTH * 4, top, bottom);
 	}
-	took = host_now_ns() - start;
-	if (!frames++ || gx_trace)
-		host_log("gx: wayland: picture %d, %dx%d\n", frames, buffer->width, buffer->height);
-	/* How smooth it is, every five seconds something was shown. */
-	if (!count_since)
-		count_since = start;
-	counted++;
-	present_ns += took;
-	if (start - count_since >= 5000000000ULL) {
-		host_log("gx: wayland: %d pictures in %lu ms, %lu us each to show, %lu of them to copy %lu rows\n",
-			 counted, (unsigned long)((start - count_since) / 1000000),
-			 (unsigned long)(present_ns / counted / 1000), (unsigned long)(copy_ns / counted / 1000),
-			 (unsigned long)(rows / counted));
-		count_since = start;
-		counted = 0;
-		present_ns = copy_ns = rows = 0;
-	}
+	count_picture(start, buffer->width, buffer->height);
 }
 
 static void compose(void)
@@ -507,13 +542,21 @@ static void commit(uint32_t id)
 			event(id, 0, "u", output_id);    /* wl_surface.enter */
 		keyboard_focus();
 	}
+	if (vulkan_commit(id)) {
+		struct popup *p = popup_of(id);
+
+		surface->drawn = 1;
+		if (p)
+			vulkan_size(id, &p->width, &p->height);
+		compose();
+	}
 	if (surface->attached) {
 		struct popup *p = popup_of(id);
 
 		surface->attached = 0;
 		if (surface->pending) {
 			show(surface, id);
-		} else if (p && p->pixels) {
+		} else if (p && p->width) {
 			free(p->pixels);
 			p->pixels = NULL;
 			p->width = p->height = 0;

@@ -2,9 +2,11 @@
 /* screen.c - the console's screen, for the pictures that draw.c makes. */
 #include <string.h>
 #include "nx.h"
+#include <stdlib.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_vi.h>
 #include "draw.h"
+#include "vulkan.h"
 #include "pace.h"
 #include "picture.h"
 #include "update.h"
@@ -17,7 +19,6 @@
  * hardware). All of it happens on the thread that calls screen_show() first.
  */
 #define IMAGES 8                        /* more than any driver has (OunceVK: 3) */
-static VkInstance instance;
 static VkPhysicalDevice gpu;
 static VkDevice device;
 static VkQueue queue;
@@ -301,7 +302,7 @@ static float light_now(void)
 	return appears ? (float)(now - since) / APPEARS_NS : 1;
 }
 
-static int screen_open(void)
+static int open_device(struct vulkan *to)
 {
 	const VkInstanceCreateInfo wanted = {
 		VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -309,27 +310,67 @@ static int screen_open(void)
 		.enabledExtensionCount = 2,
 		.ppEnabledExtensionNames = (const char *[]){ VK_KHR_SURFACE_EXTENSION_NAME, VK_NN_VI_SURFACE_EXTENSION_NAME },
 	};
+	VkPhysicalDeviceFeatures has, uses = { 0 };
 	const VkDeviceCreateInfo with = {
-		VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &draw_needs, .queueCreateInfoCount = 1,
+		VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &draw_needs, .pEnabledFeatures = &uses, .queueCreateInfoCount = 1,
 		.pQueueCreateInfos = &(VkDeviceQueueCreateInfo){   /* the first family can do all */
 			VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = (float[]){ 1 } },
 		.enabledExtensionCount = 1, .ppEnabledExtensionNames = (const char *[]){ VK_KHR_SWAPCHAIN_EXTENSION_NAME },
 	};
-	const VkViSurfaceCreateInfoNN on = { VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN, .window = nwindowGetDefault() };
 	u32 one = 1;
+
+	if (FAILED(vkCreateInstance(&wanted, NULL, &to->instance)) || FAILED(vkEnumeratePhysicalDevices(to->instance, &one, &to->gpu)))
+		return -1;
+	vkGetPhysicalDeviceFeatures(to->gpu, &has);
+	to->two_sources = uses.dualSrcBlend = has.dualSrcBlend;
+	if (FAILED(vkCreateDevice(to->gpu, &with, NULL, &to->device)))
+		return -1;
+	vkGetDeviceQueue(to->device, 0, 0, &to->queue);
+	return draw_open(to->gpu, to->device, 0, to->queue);
+}
+
+const struct vulkan *host_vulkan(void)
+{
+	static struct host_lock *lock;
+	static struct vulkan it;
+	static int opened;      /* or -1: it cannot be */
+
+	host_lock_acquire(host_lock_once(&lock));
+	if (!opened) {
+		nx_screen_thread = threadGetCurHandle();
+		opened = open_device(&it) ? -1 : 1;
+		nx_screen_thread = 0;
+	}
+	host_lock_release(lock);
+	return opened > 0 ? &it : NULL;
+}
+
+static int screen_open(void)
+{
+	const VkViSurfaceCreateInfoNN on = { VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN, .window = nwindowGetDefault() };
+	const struct vulkan *v = host_vulkan();
 
 	appears = nx_console_on == SCREEN_START;
 	nx_console_off();
 	dark_since = host_now_ns();
-	if (FAILED(vkCreateInstance(&wanted, NULL, &instance)) || FAILED(vkEnumeratePhysicalDevices(instance, &one, &gpu)) ||
-	    FAILED(vkCreateDevice(gpu, &with, NULL, &device)) || FAILED(vkCreateViSurfaceNN(instance, &on, NULL, &surface)))
+	if (!v || FAILED(vkCreateViSurfaceNN(v->instance, &on, NULL, &surface)))
 		return -1;
-	vkGetDeviceQueue(device, 0, 0, &queue);
+	gpu = v->gpu;
+	device = v->device;
+	queue = v->queue;
+	nx_screen_thread = threadGetCurHandle();
 	if (nx_trial_failed(LARGE_SCREEN))
 		large_screen = NO_LARGE;
 	size_window();
 	window_changed();
-	return draw_open(gpu, device, 0, queue);
+	return 0;
+}
+
+static void wait_idle(void)
+{
+	queue_lock();
+	vkQueueWaitIdle(queue);
+	queue_unlock();
 }
 
 /* Draws a picture and gives it to the screen. */
@@ -360,17 +401,20 @@ static void show(const struct picture *film)
 			d.height = chain.height;
 			if (draw(&d))
 				break;
-			if (!FAILED(vkQueuePresentKHR(queue, &(VkPresentInfoKHR){
+			queue_lock();
+			result = vkQueuePresentKHR(queue, &(VkPresentInfoKHR){
 					VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &chain.drawn[i],
-					.swapchainCount = 1, .pSwapchains = &chain.chain, .pImageIndices = &i }))) {
+					.swapchainCount = 1, .pSwapchains = &chain.chain, .pImageIndices = &i });
+			queue_unlock();
+			if (!failed("vkQueuePresentKHR", result)) {
 				if (was_chain.chain) {
-					vkQueueWaitIdle(queue);
+					wait_idle();
 					chain_end(&was_chain);
 				}
 				return;
 			}
 		}
-		vkDeviceWaitIdle(device);
+		wait_idle();
 		chain_end(&chain);
 	}
 	if (not_shown++ < 10)
@@ -387,7 +431,6 @@ static u64 screen_show(const u8 *pixels, int width, int height, int stride, int 
 	u64 copying = 0;
 
 	if (screen == NOT_OPEN) {
-		nx_screen_thread = threadGetCurHandle();
 		screen = screen_open() ? NO_SCREEN : OPEN;
 		if (screen == OPEN)
 			update_watch();
@@ -424,6 +467,20 @@ uint64_t host_present(const uint8_t *pixels, int width, int height, int stride, 
 	if (nx_console_on == SCREEN_START && (!pixels || is_empty(pixels, width, height, stride)))
 		return 0;
 	return screen_show(pixels, width, height, stride, top, bottom, now, video);
+}
+
+/* The same, but its picture is what draw_layers() made. */
+uint64_t host_present_drawn(int width, int height, const struct picture *video, int now)
+{
+	if (nx_console_on == SCREEN_START) {
+		uint8_t *pixels = malloc((size_t)width * height * 4);
+		int empty = !pixels || draw_read(pixels) || is_empty(pixels, width, height, width * 4);
+
+		free(pixels);
+		if (empty)
+			return 0;
+	}
+	return screen_show(NULL, 0, 0, 0, 0, 0, now, video);
 }
 
 /*

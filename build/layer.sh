@@ -17,5 +17,5 @@ java)
 	ninja -C $B api-impl.jar ghax.jar gstub.jar 2>&1 | tee $L/ninja.log || {
 		grep -oP '/\S+\.java:\d+(?=: error)' $L/ninja.log | sort -u | while IFS=: read -r file line; do sed -n "${line}s|.*// \(android/\)|\1|p" $file; done > $L/refused.txt
 		[ ! -s $L/refused.txt ] || { echo "The compiler refuses these stand-ins. Add them to build/layer/refused.txt, or write them in projects/android_translation_layer:"; cat $L/refused.txt; }; exit 1; };;
-c)	copy --exclude=/src/api-impl; ninja -C $B libandroid.so.0 libtranslation_layer_main.so android-translation-layer libgxhost.so libOpenSLES.so.1;;
+c)	copy --exclude=/src/api-impl; ninja -C $B libandroid.so.0 libtranslation_layer_main.so android-translation-layer libgxhost.so libOpenSLES.so.1 libvulkan.so.1;;
 esac

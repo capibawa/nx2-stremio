@@ -3,7 +3,8 @@
 # Builds gx for an aarch64 Linux host, prepares a sysroot and runs the tests
 # (hello, threads, disk, memory, or those named) under qemu-user.
 # FFMPEG: a folder with an FFmpeg of one's own (include, lib) to link in place
-# of the image's. GX_TRACE=1 traces the guest's syscalls.
+# of the image's. SHADERS: the folder of the compiled shaders, for programs that
+# draw with Vulkan. GX_TRACE=1 traces the guest's syscalls.
 set -u
 
 SRC=$(cd "$(dirname "$0")" && pwd)
@@ -21,6 +22,7 @@ echo "== gx"
 # Dynamically linked: qemu finds the loader and the libraries in the arm64
 # packages of the image.
 $CC -O2 -g -Wall -Wextra -Wno-unused-parameter ${GX_1080P:+-DGX_1080P} -DGX_ARENA_SIZE='(256UL << 30)' \
+	${SHADERS:+-DGX_VULKAN -Wno-missing-field-initializers -I"$SHADERS" "$SRC"/draw.c "$SRC"/vulkan.c -l:libvulkan.so.1} \
 	-I"$LKL/include" ${FFMPEG:+-I"$FFMPEG/include" -L"$FFMPEG/lib"} -I"$SRC" \
 	"$SRC"/tramp.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/wl.c "$SRC"/video.c "$SRC"/picture.c "$SRC"/pace.c "$SRC"/host_posix.c \
 	"$LKL/liblkl.a" -lavcodec ${FFMPEG:+-ldav1d} -lavutil -lpthread -lrt -ldl -lm \
