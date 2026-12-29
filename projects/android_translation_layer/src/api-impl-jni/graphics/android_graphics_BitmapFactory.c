@@ -268,7 +268,8 @@ JNIEXPORT jlong JNICALL Java_android_graphics_BitmapFactory_nativeDecodeStream(J
 		g_bytes_unref(bytes);
 	}
 	if (error) {
-		g_warning("BitmapFactory: %s", error->message);
+		if (!(*env)->ExceptionCheck(env)) /* else the app does not want the picture any more, or gets to know why */
+			g_warning("BitmapFactory: %s", error->message);
 		g_error_free(error);
 	}
 	g_object_unref(memory);
