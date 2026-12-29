@@ -26,6 +26,7 @@ The build runs in containers with fixed versions of all tools and packages, so t
 | Test | What it tests |
 | --- | --- |
 | `walks` | The whole app, using the button presses in `test/presses/` |
+| `vulkan` | The same with menus drawn with Vulkan, as on the console |
 | `first` | The first start, and how it handles errors |
 | `decoder` | The video decoders |
 | `hevc` | HEVC against FFmpeg's checksums, with the official test streams (81 MB, downloaded once) |

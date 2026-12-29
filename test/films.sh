@@ -1,12 +1,14 @@
 # films.sh: the films of the tests, into out/test/films/: a test picture and a 440 Hz tone. long.mkv (12 minutes), h264.mp4 and phone.mp4 (upright, but stored on its side, in full range) are for runs (walk.sh), the short ones for test/decoder/run.sh
 O=out/test/films
-set -e; mkdir -p $O; cd $O; export SVT_LOG=1   # the AV1 encoder: errors only
+set -e; mkdir -p $O; cd $O; exec 9> .lock; flock 9; export SVT_LOG=1   # the AV1 encoder: errors only
 f() { local out=${!#}; [ -e $out ] || { ffmpeg -v error -y "${@:1:$#-1}" part.$out && mv part.$out $out; }; }
 p() { echo "-f lavfi -i testsrc2=s=$1:r=$2:d=$3"; }   # SIZE RATE SECONDS
 X="-c:v libx264 -preset veryfast -pix_fmt yuv420p" H="-c:v libx265 -preset ultrafast -x265-params log-level=error"
 
 f $(p 1280x720 24000/1001 40) -f lavfi -i sine=440:r=48000:d=40 $X -g 48 -b:v 3M -c:a aac -ac 2 seg.mkv
 f -stream_loop 17 -i seg.mkv -c copy long.mkv; f -i long.mkv -c copy h264.mp4
+f $(p 320x180 24 300) -f lavfi -i sine=440:r=48000:d=300 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 48 -c:a aac -ac 2 tiny.mkv   # for vulkan.sh, with these subtitles
+[ -e addon.srt ] || for i in 0 1 2 3 4; do printf "$((i+1))\n00:0$i:00,000 --> 00:0$i:59,900\nI told you already, we do not have the time\nto wait here until somebody opens the door.\n\n"; done > addon.srt
 f $(p 640x360 25 8) $X -bf 3 -g 50 h264s.mp4
 f $(p 640x360 25 8) $X -bf 3 -x264-params open-gop=1:keyint=50 opengop.mkv
 f $(p 320x180 25 4) -c:v libvpx-vp9 -deadline realtime -cpu-used 8 vp9.webm
