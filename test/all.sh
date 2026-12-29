@@ -18,7 +18,7 @@ decoder() { bash test/films.sh && bash test/decoder/run.sh; }
 walks() { # the longest first
 	bash test/films.sh && printf '%s\n' walk.sh\ {leave,browse,osd43,pages14,set9} {home,search}.sh walk.sh\ {scroll,search14} | xargs -P${AT_ONCE:-3} -I{} bash -c 'bash test/{}'; }
 vulkan() { bash test/films.sh && bash test/vulkan.sh; }
-first() { AT_ONCE=${AT_ONCE:-2} bash test/first.sh; }
+first() { AT_ONCE=1 bash test/first.sh; }   # it compiles the app, beside the walks
 
 # at the same time what does not disturb each other: pace measures time. vulkan draws with the processors, all of them. All one by one if there are fewer than four processors, or less than 12 GB of free memory
 awk '/MemAvailable/ {exit $2<12e6}' /proc/meminfo && [ $(nproc) -ge 4 ] && groups=("log update start screen hevc decoder" pace vulkan "walks first") || { groups=(${names[@]}); export AT_ONCE=1; }
