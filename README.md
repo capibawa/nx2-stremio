@@ -48,7 +48,7 @@ The touch screen works too.
 - For 5.1, set the TV sound to surround in the console's settings. Dolby and DTS are decoded on the console, so passthrough isn't possible.
 - Trailers and web links show a QR code to scan with your phone.
 
-You can change the player in Stremio's settings or during playback. The default one (ExoPlayer) is the best choice for most films, and the only one with the right colours for Dolby Vision profile 5. VLC handles styled subtitles (SSA/ASS) best. MPV is a fallback for files the others can't play.
+You can change the player in Stremio's settings or during playback. The default one (ExoPlayer) is the best choice for most films, and the only one with the right colours for Dolby Vision profile 5. VLC handles styled subtitles (SSA/ASS) best: the default player draws lines on top of each other when two people talk at once, and signs as text. MPV is a fallback for files the others can't play.
 
 ## Updates
 
