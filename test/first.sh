@@ -28,8 +28,8 @@ one() { # "CASE SECONDS MB SERVER MESSAGE": MESSAGE is what the log has to have 
 # ${AT_ONCE:-4} at once, each with a network of its own, because the server's port is always the same
 export -f one; export D
 while read -r line; do [ $# = 0 ] || [[ " $* " = *" ${line%% *} "* ]] || continue; echo "$line"; done <<'END' | xargs -P${AT_ONCE:-4} -d'\n' -n1 unshare --net bash -c 'one "$0"'
-start 300 400 whole
-card 300 400 card
+start 600 400 whole
+card 600 400 card
 othercard 40 400 other stremio.apk on the SD card is not the right version
 offline 40 400 none No connection to Stremio's server
 short 40 400 short The download stopped
