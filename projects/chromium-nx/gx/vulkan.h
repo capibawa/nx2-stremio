@@ -29,8 +29,6 @@ int vulkan_commit(uint32_t surface);
  * window's (draw_layers()). 0, or -1 if there is none yet. */
 struct vulkan_place { uint32_t surface; int x, y; };
 int vulkan_window(const struct vulkan_place *places, int count, int width, int height);
-/* The program is about to be closed, and not because it failed. */
-void vulkan_leave(void);
 /* How large the last picture of a surface is: 0 if there is none. */
 int vulkan_size(uint32_t surface, int *width, int *height);
 

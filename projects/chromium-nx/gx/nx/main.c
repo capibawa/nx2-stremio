@@ -265,13 +265,12 @@ static void run(void *arg)
 {
 	static char zone[4 + sizeof(((TimeLocationName *)0)->name)] = "TZ=";
 	static char language[16];
-	static char renderer[32] = "GSK_RENDERER=vulkan";
 	static char *guest_env[] = {
 		zone, language, "PATH=/bin:/usr/bin", "HOME=/root", "TMPDIR=/tmp",
 		"LD_LIBRARY_PATH=/usr/lib/java/dex/android_translation_layer/natives:/usr/lib/art:/usr/lib",
 		"ANDROID_APP_DATA_DIR=/root/d",
 		"XDG_RUNTIME_DIR=/run", "WAYLAND_DISPLAY=wayland-0",
-		"GDK_BACKEND=wayland", renderer, "GTK_A11Y=none", "GSETTINGS_BACKEND=memory",
+		"GDK_BACKEND=wayland", "GSK_RENDERER=vulkan", "GTK_A11Y=none", "GSETTINGS_BACKEND=memory",
 		"NODE_OPTIONS=--jitless", "GIO_USE_NETWORK_MONITOR=base",
 		"GX_VERSION=" GX_VERSION,   /* stremio-start compares the image's */
 		NULL,
@@ -287,11 +286,6 @@ static void run(void *arg)
 	else   /* clocks show UTC then */
 		host_log("gx: the console does not say its time zone (0x%x)\n", rc);
 	set_language(language, sizeof(language));
-	if (nx_trial_failed("menus")) {   /* vulkan.c's */
-		host_trial_end("menus");
-		strcpy(renderer, "GSK_RENDERER=cairo");
-	}
-	host_log("gx: %s\n", renderer);
 	host_log("gx: starting the kernel (" KERNEL_ARGS ")\n");
 	/* Where LKL's virtio devices tell the kernel they exist. */
 	lkl_host_ops.virtio_devices = lkl_virtio_devs;
@@ -416,7 +410,6 @@ int main(int argc, char **argv)
 	}
 	/* Not when the HOME menu closes us: it waits for the process to end. */
 	to_menu = __atomic_load_n(&nx_quit_wanted, __ATOMIC_SEQ_CST);
-	vulkan_leave();
 	/* The program first: asked to close, it writes what it was keeping in
 	 * memory and ends by itself. */
 	wl_close();

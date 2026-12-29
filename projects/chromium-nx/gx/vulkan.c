@@ -21,8 +21,6 @@
 #define IMAGES 4
 #define MAX_SURFACES 32
 #define FORMAT VK_FORMAT_B8G8R8A8_UNORM
-#define TRIAL "menus"
-#define TRIED 60        /* pictures, after which it is taken to work */
 
 struct window { void *display, *surface; };   /* guest/vulkan.c's */
 
@@ -51,7 +49,6 @@ static struct host_lock *lock;          /* all of these */
 static struct host_cond *changed;
 static const struct vulkan *v;
 static VkCommandPool pool;
-static int pictures;
 
 static void take_lock(void) { host_lock_acquire(host_lock_once(&lock)); }
 static void leave_lock(void) { host_lock_release(lock); }
@@ -76,7 +73,6 @@ static void destroy_instance(VkInstance instance, const VkAllocationCallbacks *w
 
 static VkResult create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info, const VkAllocationCallbacks *with, VkDevice *made)
 {
-	host_trial_begin(TRIAL);
 	*made = v->device;
 	return VK_SUCCESS;
 }
@@ -403,21 +399,9 @@ int vulkan_commit(uint32_t surface)
 		host_cond_signal(changed);
 		new = 1;
 		say_waits();
-		if (++pictures == TRIED)
-			host_trial_end(TRIAL);
 	}
 	leave_lock();
 	return new;
-}
-
-/* Closed before so many pictures, but with some: that works too, and the next
- * start is not to do without. */
-void vulkan_leave(void)
-{
-	int shown = __atomic_load_n(&pictures, __ATOMIC_RELAXED);
-
-	if (shown && shown < TRIED)
-		host_trial_end(TRIAL);
 }
 
 int vulkan_window(const struct vulkan_place *places, int count, int width, int height)
