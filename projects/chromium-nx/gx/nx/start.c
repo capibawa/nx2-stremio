@@ -149,17 +149,17 @@ long gx_start_ask(const char *text, int again)
 }
 
 /* For whoever takes the screen from the console or the start screen, whose
- * thread draws under nx_screen_lock, and only under it: should it stop for good
- * in there, nothing else may depend on it. Then -1. */
+ * thread draws under nx_screen_lock, and only under it. -1 if it does not come
+ * out of there: then there is no picture at all, so it gets plenty of time. */
 int nx_console_off(void)
 {
 	int locked = 0;
 
 	/* start_screen() draws all the time: it has to leave the lock alone first. */
 	start_ends = 1;
-	for (int i = 0; i < 100 && nx_console_on == SCREEN_START && start_ends == 1; i++)
+	for (int i = 0; i < 1000 && nx_console_on == SCREEN_START && start_ends == 1; i++)
 		svcSleepThread(5000000ULL);
-	for (int i = 0; i < 50 && !(locked = mutexTryLock(&nx_screen_lock)); i++)
+	for (int i = 0; i < 1000 && !(locked = mutexTryLock(&nx_screen_lock)); i++)
 		svcSleepThread(10000000ULL);
 	if (!locked) {
 		nx_console_on = SCREEN_GIVEN;

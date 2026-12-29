@@ -26,6 +26,7 @@ static VkResult fake_wait(VkDevice, uint32_t, const VkFence *, VkBool32, uint64_
 #include <unistd.h>
 
 static u32 console_width = 1920, console_height = 1080, chain_width, chain_height;
+static volatile int slow_next;   /* ms that one picture takes longer */
 static int hdr_tv, refused_large, lose_next, chains, trials_begun, trials_ended, bad;
 static volatile int shown, libnx_has_it, light;   /* of the start screen's last picture */
 
@@ -66,6 +67,8 @@ static VkResult fake_present(VkQueue q, const VkPresentInfoKHR *info)
 {
 	VkResult r = vkQueuePresentKHR(q, info);
 
+	usleep(slow_next * 1000);
+	slow_next = 0;
 	if (lose_next) {
 		lose_next--;
 		return VK_ERROR_OUT_OF_DATE_KHR;
@@ -265,10 +268,11 @@ int main(void)
 	}
 	printf("the start screen: %d pictures\n", shown);
 	pixels[0] = 9;
+	slow_next = 1500;   /* the window waits for the start screen all the same */
 	host_present(pixels, 1920, 1080, 1920 * 4, 0, 1080, NULL, 1);
-	if (nx_console_on != SCREEN_GIVEN || light) {
-		bad++;
+	if (nx_console_on != SCREEN_GIVEN || light || screen != OPEN) {
 		printf("WRONG: the start screen is still there\n");
+		return 1;
 	}
 	usleep(300000);   /* until it is out of the dark */
 	show_some("in the hand", 10, NULL, 1920, 0, 0);
