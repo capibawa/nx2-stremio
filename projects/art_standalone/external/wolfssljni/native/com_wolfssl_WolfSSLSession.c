@@ -356,33 +356,6 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setFd(JNIEnv* jenv,
         }
         /* Get SocketImpl 'impl' object */
         impl = (*jenv)->GetObjectField(jenv, jsock, fid);
-
-        /* SocketImpl object may hold a delegate object inside on
-         * some Java versions. Delegate SocketImpl is held inside 'impl'
-         * object in field 'delegate'. Here we try to get the 'delegate'
-         * field ID. If NULL, there is no 'delegate' member and we fall back
-         * to using 'impl' directly. */
-        jcls = (*jenv)->GetObjectClass(jenv, impl);
-        fid = (*jenv)->GetFieldID(jenv, jcls, "delegate", "Ljava/net/SocketImpl;");
-        if (fid != NULL) {
-            /* delegate field exists, try to get object */
-            impl = (*jenv)->GetObjectField(jenv, impl, fid);
-            if ((*jenv)->ExceptionOccurred(jenv)) {
-                (*jenv)->ExceptionDescribe(jenv);
-                (*jenv)->ExceptionClear(jenv);
-                /* Exception while getting delegate field, but does exist */
-                printf("Error: Exception while getting SocketImpl delegate\n");
-                return SSL_FAILURE;
-            }
-        } else {
-            /* if delegate field does not exist, can cause NoSuchFieldError
-             * exception. Clear out before continuing, but don't
-             * print exception description (we expect it to happen). */
-            if ((*jenv)->ExceptionOccurred(jenv)) {
-                (*jenv)->ExceptionClear(jenv);
-            }
-        }
-
     } else if (type == 2) {
         fid = (*jenv)->GetFieldID(jenv, jcls, "impl",
                 "Ljava/net/DatagramSocketImpl;");
