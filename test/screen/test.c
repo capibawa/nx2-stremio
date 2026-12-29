@@ -64,6 +64,8 @@ int main(int count, char **args)
 			.width = s->width, .height = s->height, .after = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, .film = s->film ? &film : NULL,
 			.light = s->light, .hdr = s->hdr, .peak = PEAK, .white = WHITE,
 		};
+		const size_t size = (size_t)s->width * s->height * 4;
+		uint8_t *before = malloc(size);
 		VkMemoryRequirements needs;
 		VkDeviceMemory memory, seen;
 		VkBuffer buffer;
@@ -79,7 +81,7 @@ int main(int count, char **args)
 			VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = d.image, .viewType = VK_IMAGE_VIEW_TYPE_2D,
 			.format = VK_FORMAT_R8G8B8A8_UNORM, .subresourceRange = all }, NULL, &d.view));
 		MUST(vkCreateBuffer(device, &(VkBufferCreateInfo){
-			VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (size_t)s->width * s->height * 4, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT }, NULL, &buffer));
+			VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT }, NULL, &buffer));
 		vkGetBufferMemoryRequirements(device, buffer, &needs);
 		seen = memory_for(gpu, device, needs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 		MUST(vkBindBufferMemory(device, buffer, seen, 0));
@@ -91,13 +93,27 @@ int main(int count, char **args)
 		    draw_window(pixels, WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT, stride, half - 10, half) || draw(&d) ||
 		    draw_window(pixels, WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT, stride, half, WL_SCREEN_HEIGHT) || draw(&d))
 			return 1;
-		MUST(vkAllocateCommandBuffers(device, &(VkCommandBufferAllocateInfo){
-			VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1 }, &commands));
-		MUST(vkBeginCommandBuffer(commands, &(VkCommandBufferBeginInfo){ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO }));
-		vkCmdCopyImageToBuffer(commands, d.image, d.after, buffer, 1, &copy);
-		MUST(vkEndCommandBuffer(commands));
-		MUST(vkQueueSubmit(queue, 1, &(VkSubmitInfo){ VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &commands }, NULL));
-		vkDeviceWaitIdle(device);
+		/* Without a film the start screen's pixels, red first, have to look like the window's. */
+		for (d.start = 0; d.start <= !s->film; d.start++) {
+			if (d.start) {
+				for (int i = 0; i < stride * WL_SCREEN_HEIGHT; i += 4)
+					memcpy(wrong + i, (uint8_t[]){ pixels[i + 2], pixels[i + 1], pixels[i], pixels[i + 3] }, 4);
+				if (draw_start((uint32_t *)wrong, WL_SCREEN_WIDTH, WL_SCREEN_HEIGHT) || draw(&d))
+					return 1;
+				memcpy(before, out, size);
+			}
+			MUST(vkAllocateCommandBuffers(device, &(VkCommandBufferAllocateInfo){
+				VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1 }, &commands));
+			MUST(vkBeginCommandBuffer(commands, &(VkCommandBufferBeginInfo){ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO }));
+			vkCmdCopyImageToBuffer(commands, d.image, d.after, buffer, 1, &copy);
+			MUST(vkEndCommandBuffer(commands));
+			MUST(vkQueueSubmit(queue, 1, &(VkSubmitInfo){ VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &commands }, NULL));
+			vkDeviceWaitIdle(device);
+			if (d.start && memcmp(before, out, size)) {
+				printf("%s: another picture from the start screen\n", s->name);
+				return 1;
+			}
+		}
 		scene_write(args[1], s, out);
 		vkDestroyImageView(device, d.view, NULL);
 		vkDestroyImage(device, d.image, NULL);
@@ -106,6 +122,7 @@ int main(int count, char **args)
 		vkFreeMemory(device, seen, NULL);
 		free(pixels);
 		free(wrong);
+		free(before);
 		free(film.y);
 	}
 	printf("%d scenes\n", SCENES);

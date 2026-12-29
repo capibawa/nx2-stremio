@@ -14,9 +14,10 @@
 #include "wl.h"
 
 /*
- * The screen once the console has given it up, through Vulkan: a plain libnx
- * framebuffer made after the console is gone fails on its first frame (seen on
- * hardware). All of it happens on the thread that calls screen_show() first.
+ * The screen, through Vulkan: the start screen's thread has it first (start.c),
+ * then the one that calls screen_show(). Nothing of libnx's may draw on it from
+ * nx_screen_open() on, nor have it then: the display service takes only one who
+ * shows pictures at a time, and refuses the GPU's to the other.
  */
 #define IMAGES 8                        /* more than any driver has (OunceVK: 3) */
 static VkPhysicalDevice gpu;
@@ -30,7 +31,7 @@ static struct chain {                   /* the pictures that take turns on the s
 	VkSemaphore drawn[IMAGES];
 	u32 count, width, height;
 } chain, was_chain;                     /* the last one, until the screen has a picture of the new one */
-static enum { NOT_OPEN, OPEN, NO_SCREEN } screen;
+static enum { NOT_OPEN, AT_START, OPEN, NO_SCREEN } screen;
 
 /*
  * The window has the screen's size, also when that changes (the dock). By
@@ -182,6 +183,13 @@ static int failed(const char *what, VkResult result)
 }
 #define FAILED(call) failed(#call, call)
 
+static void wait_idle(void)
+{
+	queue_lock();
+	vkQueueWaitIdle(queue);
+	queue_unlock();
+}
+
 static void chain_end(struct chain *c)
 {
 	for (int i = 0; i < IMAGES; i++) {
@@ -205,7 +213,7 @@ static int new_images(int hdr)
 	};
 
 	__atomic_store_n(&hdr_wanted, hdr, __ATOMIC_RELAXED);
-	vkDeviceWaitIdle(device);
+	wait_idle();
 	chain_end(&was_chain);
 	was_chain = chain;
 	memset(&chain, 0, sizeof(chain));
@@ -276,7 +284,7 @@ static void choose_light(const struct picture *video)
 }
 
 /* The first picture after the start screen comes out of the dark that this
- * one went into, while the GPU was opened. */
+ * one went into. */
 #define APPEARS_NS 250000000ULL
 static int appears;
 static u64 dark_since;
@@ -339,46 +347,47 @@ const struct vulkan *host_vulkan(void)
 	if (!opened) {
 		nx_screen_thread = threadGetCurHandle();
 		opened = open_device(&it) ? -1 : 1;
-		nx_screen_thread = 0;
 	}
 	host_lock_release(lock);
 	return opened > 0 ? &it : NULL;
 }
 
-static int screen_open(void)
+/* For the start screen. Not while libnx's console is there. */
+int nx_screen_open(void)
 {
 	const VkViSurfaceCreateInfoNN on = { VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN, .window = nwindowGetDefault() };
 	const struct vulkan *v = host_vulkan();
 
-	appears = nx_console_on == SCREEN_START;
-	nx_console_off();
-	dark_since = host_now_ns();
 	if (!v || FAILED(vkCreateViSurfaceNN(v->instance, &on, NULL, &surface)))
 		return -1;
 	gpu = v->gpu;
 	device = v->device;
 	queue = v->queue;
-	nx_screen_thread = threadGetCurHandle();
 	if (nx_trial_failed(LARGE_SCREEN))
 		large_screen = NO_LARGE;
 	size_window();
 	window_changed();
+	screen = AT_START;
 	return 0;
 }
 
-static void wait_idle(void)
+/* From the start screen, for the window. */
+static void take_screen(void)
 {
-	queue_lock();
-	vkQueueWaitIdle(queue);
-	queue_unlock();
+	screen = nx_console_off() ? NO_SCREEN : OPEN;
+	appears = 1;
+	dark_since = host_now_ns();
+	update_watch();
 }
 
-/* Draws a picture and gives it to the screen. */
-static void show(const struct picture *film)
+/* Draws a picture and gives it to the screen: the start screen's, or the
+ * window's over a film if there is one. */
+static void show(int start, const struct picture *film)
 {
+	nx_screen_thread = threadGetCurHandle();
 	for (int tries = 0; tries < 3; tries++) {
 		struct draw d = {
-			.after = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, .film = film, .light = film ? 1 : light_now(), .hdr = screen_hdr,
+			.after = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, .start = start, .film = film, .light = start || film ? 1 : light_now(), .hdr = screen_hdr,
 			.peak = hdr_peak, .white = hdr_white, .ready = draw_ready(),
 		};
 		VkResult result;
@@ -421,6 +430,18 @@ static void show(const struct picture *film)
 		host_log("gx: screen: a picture is not shown\n");
 }
 
+/* The next picture of the start screen, red first. It waits for the screen to
+ * take the last one but one, which keeps the pace. How long the pixels took. */
+u64 nx_screen_show_start(const u32 *pixels, int width, int height)
+{
+	u64 start = host_now_ns(), copying;
+
+	draw_start(pixels, width, height);
+	copying = host_now_ns() - start;
+	show(1, NULL);
+	return copying;
+}
+
 /* Shows pixels of four bytes, blue first (NULL: those of last time), over a
  * film if there is one; not yet if now is 0. Of a picture as large as the
  * last only the rows from top to before bottom are taken. The time that took,
@@ -430,12 +451,9 @@ static u64 screen_show(const u8 *pixels, int width, int height, int stride, int 
 {
 	u64 copying = 0;
 
-	if (screen == NOT_OPEN) {
-		screen = screen_open() ? NO_SCREEN : OPEN;
-		if (screen == OPEN)
-			update_watch();
-	}
-	if (screen == NO_SCREEN)
+	if (screen == AT_START)
+		take_screen();
+	if (screen != OPEN)
 		return 0;
 	if (now)   /* else the film comes with the next picture */
 		choose_light(film);
@@ -446,7 +464,7 @@ static u64 screen_show(const u8 *pixels, int width, int height, int stride, int 
 		copying = host_now_ns() - start;
 	}
 	if (now)
-		show(film);
+		show(0, film);
 	return copying;
 }
 

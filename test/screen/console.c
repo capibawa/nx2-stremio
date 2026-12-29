@@ -1,5 +1,5 @@
-/* console: nx/screen.c as it is, with a console that is made up: the window is one of Vulkan's that nobody sees. For what screen.c does when the console is put
- * into the dock and taken out, when a film has HDR, and when the console refuses a picture. It counts the pictures that reach the screen, and how each is */
+/* console: nx/screen.c and nx/start.c as they are, with a console that is made up: the window is one of Vulkan's that nobody sees. For who has the screen when,
+ * from the menu's text to the app's window, what screen.c does when the console is put into the dock and taken out, when a film has HDR, and when the console refuses a picture. It counts the pictures that reach the screen, and how each is */
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_vi.h>
 static VkResult fake_instance(const VkInstanceCreateInfo *, const void *, VkInstance *);
@@ -10,21 +10,27 @@ static VkResult fake_present(VkQueue, const VkPresentInfoKHR *);
 #define vkCreateViSurfaceNN fake_surface
 #define vkCreateSwapchainKHR fake_chain
 #define vkQueuePresentKHR fake_present
+#include "nx/start.c"
 #include "nx/screen.c"
 #undef vkCreateInstance
 #undef vkCreateSwapchainKHR
 #undef vkQueuePresentKHR
+#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 
 static u32 console_width = 1920, console_height = 1080, chain_width, chain_height;
-static int hdr_tv, refused_large, lose_next, shown, chains, trials_begun, trials_ended, bad;
+static int hdr_tv, refused_large, lose_next, chains, trials_begun, trials_ended, bad;
+static volatile int shown, libnx_has_it, light;   /* of the start screen's last picture */
 
 /* ---------- the window ---------- */
 static VkResult fake_instance(const VkInstanceCreateInfo *info, const void *a, VkInstance *made)
 {
 	VkInstanceCreateInfo mine = *info;
 
+	/* The display service lets only one register for pictures (gsvRegisterFrame()), and the driver does it here. */
+	if (libnx_has_it)
+		return VK_ERROR_INITIALIZATION_FAILED;
 	mine.ppEnabledExtensionNames = (const char *[]){ VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME };
 	mine.enabledLayerCount = 1;
 	mine.ppEnabledLayerNames = (const char *[]){ "VK_LAYER_KHRONOS_validation" };
@@ -65,18 +71,37 @@ static VkResult fake_present(VkQueue q, const VkPresentInfoKHR *info)
 }
 
 /* ---------- the console ---------- */
-volatile int nx_console_on = SCREEN_START;
 Handle nx_screen_thread;
-void nx_console_off(void) { nx_console_on = SCREEN_GIVEN; }
+void consoleInit(void *c) { libnx_has_it = 1; bad += screen != NOT_OPEN; }
+void consoleExit(void *c) { libnx_has_it = 0; }
+int splash_open(void) { return 0; }
+void splash_close(void) { }
+void splash_say(const char *what, const char *buttons) { }
+void splash_draw(uint32_t *picture, int stride, float seconds, long done, int brightness, int whole)
+{
+	light = brightness;
+	memset(picture, brightness * 255 / 256, stride * SPLASH_HEIGHT * 4);
+}
+bool appletMainLoop(void) { return true; }
+void padUpdate(PadState *pad) { }
+u64 padGetButtonsDown(PadState *pad) { return 0; }
+NX_NORETURN void nx_leave(void) { exit(1); }
+void nx_hand_back(void) { }
+Result svcSetThreadPriority(Handle thread, int priority) { return 0; }
+static void (*thread_runs)(void *);
+static void *thread_start(void *arg) { thread_runs(arg); return NULL; }
+int host_thread_start(void (*fn)(void *), void *arg) { pthread_t t; thread_runs = fn; return pthread_create(&t, NULL, thread_start, arg); }
+void host_thread_exit(void) { pthread_exit(NULL); }
 int nx_trial_failed(const char *name) { return 0; }
 int host_trial_begin(const char *name) { trials_begun++; return 1; }
 void host_trial_end(const char *name) { trials_ended++; }
 Result nx_thread_helper(const char *what, void (*run)(void *), size_t stack, int priority) { return 0; }
 uint64_t host_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ULL + t.tv_nsec; }
 void host_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); }
-struct host_lock *host_lock_new(void) { return calloc(1, 1); }   /* one thread draws here */
-void host_lock_acquire(struct host_lock *l) { }
-void host_lock_release(struct host_lock *l) { }
+struct host_lock { Mutex lock; };
+struct host_lock *host_lock_new(void) { return calloc(1, sizeof(struct host_lock)); }
+void host_lock_acquire(struct host_lock *l) { mutexLock(&l->lock); }
+void host_lock_release(struct host_lock *l) { mutexUnlock(&l->lock); }
 void update_watch(void) { }
 uint64_t picture_time(void) { return host_now_ns(); }
 void pace_screen(int hz, int variable) { }
@@ -100,11 +125,12 @@ Result nwindowGetDimensions(NWindow *w, u32 *width, u32 *height) { *width = cons
 Result nwindowGetVi2Display(NWindow *w, Vi2Display **display) { static Vi2Display d; *display = &d; return 0; }
 Service *vi2GetServiceSession(void) { return NULL; }
 Handle threadGetCurHandle(void) { return 1; }
-void svcSleepThread(int64_t ns) { }
-void mutexLock(Mutex *m) { }
-void mutexUnlock(Mutex *m) { }
-void condvarWait(CondVar *c, Mutex *m) { }
-void condvarWakeOne(CondVar *c) { }
+void svcSleepThread(int64_t ns) { usleep(ns / 1000); }
+void mutexLock(Mutex *m) { pthread_mutex_lock(m); }
+bool mutexTryLock(Mutex *m) { return !pthread_mutex_trylock(m); }
+void mutexUnlock(Mutex *m) { pthread_mutex_unlock(m); }
+void condvarWait(CondVar *c, Mutex *m) { pthread_cond_wait(c, m); }
+void condvarWakeOne(CondVar *c) { pthread_cond_signal(c); }
 Result gsvOpenSync(GsvSync *s) { return 1; }
 Result gsvSyncCheckNative(GsvSync *s, Vi2Dependency *d, bool *is) { return 1; }
 Result vi2QueryDisplayRefreshRate(Vi2Display *d, u32 *hz, bool *variable) { return 1; }
@@ -135,10 +161,30 @@ int main(void)
 		.colours = { .space = GX_BT2020, .transfer = GX_PQ, .primaries = GX_BT2020 },
 	};
 
+	nx_console_back();   /* the menu's text, before the start screen */
+	if (nx_start_screen_open()) {
+		printf("WRONG: the start screen is not there\n");
+		return 1;
+	}
+	while (light < 256 || shown < 10)
+		usleep(1000);
 	pixels = calloc(1920 * 1080, 4);
-	show_some("nothing to see yet", 5, NULL, 0, 0, 5);
+	for (int i = 0; i < 5; i++) {   /* nothing to see yet, however it is drawn: the start screen stays */
+		host_present(pixels, 1920, 1080, 1920 * 4, 0, 1080, NULL, 1);
+		bad += draw_layers(NULL, 0, 1920, 1080) != 0;
+		host_present_drawn(1920, 1080, NULL, 1);
+	}
+	if (nx_console_on != SCREEN_START || light < 256 || chain_width != 1920) {
+		bad++;
+		printf("WRONG: ");
+	}
+	printf("the start screen: %d pictures\n", shown);
 	pixels[0] = 9;
 	host_present(pixels, 1920, 1080, 1920 * 4, 0, 1080, NULL, 1);
+	if (nx_console_on != SCREEN_GIVEN || light) {
+		bad++;
+		printf("WRONG: the start screen is still there\n");
+	}
 	usleep(300000);   /* until it is out of the dark */
 	show_some("in the hand", 10, NULL, 1920, 0, 0);
 	console_width = 3840, console_height = 2160;

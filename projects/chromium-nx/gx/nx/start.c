@@ -9,6 +9,7 @@
 #include <string.h>
 #include "nx.h"
 #include "gxhost.h"
+#include "draw.h"
 #include "splash.h"
 
 /* What of ours is on the screen; changed under nx_screen_lock. The start screen
@@ -18,7 +19,7 @@ volatile int nx_console_on;
 Mutex nx_screen_lock;
 
 /* What the start screen says: the guest sets it (gx_start_say(),
- * gx_start_ask()), nx_display() draws it, the main thread answers. */
+ * gx_start_ask()), start_screen() draws it, the main thread answers. */
 #define START_COMES_NS 350000000ULL
 #define START_FADES_NS 150000000ULL
 static Mutex start_lock;
@@ -26,68 +27,23 @@ static char start_text[400] = "Starting";
 static long start_done = SPLASH_WORKS;
 static const char *start_buttons;   /* a line "A Try again" each; NULL: nothing is asked */
 static volatile char start_answer;   /* the button pressed, or 0 */
-static Framebuffer start_screen;
+static u32 *start_picture;
+static volatile int start_opened;   /* or -1: it cannot be */
 static volatile int start_ends;   /* 1: it is to fade out; 2: it has */
 
-/* libounce's own (display/cpu_window.h). */
-typedef struct CpuWindow CpuWindow;
-CpuWindow *cpuwinGet(NWindow *window);
-u32 cpuwinPixelOffset(u32 width, u32 x, u32 y);
-Result cpuwinPresentImage(CpuWindow *window, u32 image);
-
-/* framebufferEnd() converts all of the picture, dot by dot, which takes longer
- * than the screen shows one: this only what moves in it, unless it is whole.
- * Where a dot of the image is, is the sum of what its column and its row say;
- * blocks of 16 x 128 dots are 8 KB, one after another from the left. */
-static void start_screen_show(const u32 *picture, u32 stride, int whole)
-{
-	enum { WIDTH = SPLASH_WIDTH, HEIGHT = SPLASH_HEIGHT, BLOCK = 128 };
-	static u32 columns[WIDTH / 4], rows[HEIGHT];
-	NWindow *window = start_screen.win;
-	u8 *image = (u8 *)start_screen.buf + window->cur_slot * start_screen.fb_size;
-	Result rc;
-
-	if (!columns[1]) {
-		for (int x = 0; x < WIDTH; x += 4)
-			columns[x / 4] = cpuwinPixelOffset(WIDTH, x, 0);
-		for (int y = 0; y < HEIGHT; y++)
-			rows[y] = cpuwinPixelOffset(WIDTH, 0, y);
-	}
-	for (int top = 0; top < HEIGHT; top += BLOCK) {
-		int widest = 0;
-
-		for (int y = top; y < top + BLOCK && y < HEIGHT; y++) {
-			int width = whole ? WIDTH : splash_moves(y);
-
-			for (int x = 0; x < width; x += 4)
-				memcpy(image + rows[y] + columns[x / 4], picture + y * stride + x, 16);
-			if (width > widest)
-				widest = width;
-		}
-		armDCacheFlush(image + rows[top], widest * BLOCK * sizeof(u32));
-	}
-	rc = cpuwinPresentImage(cpuwinGet(window), window->cur_slot);
-	if (R_FAILED(rc))
-		diagAbortWithResult(rc);
-}
-
-/* The next picture of the start screen. It waits for the screen to take the last
- * one, which keeps the pace. */
 static void start_screen_draw(void)
 {
 	static char drawn_text[sizeof(start_text)];
 	static const char *drawn_buttons;
 	static int drawn_brightness;
-	static int behind;   /* how many of the two images lack more than what moves */
 	static u64 clock, opened_at, ends_at, work, most;
 	static unsigned count;
 	const u64 frame = 1000000000 / 60;
 	char text[sizeof(start_text)];
 	const char *buttons;
-	int brightness;
+	int brightness, whole = 0;
 	long done;
 	s64 late;
-	u32 stride, *picture;
 	u64 began;
 
 	mutexLock(&start_lock);
@@ -99,10 +55,8 @@ static void start_screen_draw(void)
 		splash_say(text, buttons);
 		strcpy(drawn_text, text);
 		drawn_buttons = buttons;
-		behind = 2;
+		whole = 1;
 	}
-	picture = framebufferBegin(&start_screen, &stride);
-	stride /= sizeof(u32);
 	/* In even steps, though the thread does not wake at the same moment of each. */
 	began = host_now_ns();
 	late = began - (clock + frame);
@@ -114,14 +68,12 @@ static void start_screen_draw(void)
 	brightness = 256 * fminf(1, (float)(clock - opened_at) / START_COMES_NS) *
 		     (ends_at ? fmaxf(0, 1 - (float)(clock - ends_at) / START_FADES_NS) : 1);
 	if (brightness != drawn_brightness)
-		behind = 2;
+		whole = 1;
 	drawn_brightness = brightness;
 
-	splash_draw(picture, stride, (clock - opened_at) / 1e9f, done, brightness, behind > 0);
-	start_screen_show(picture, stride, behind > 0);
-	if (behind)
-		behind--;
+	splash_draw(start_picture, SPLASH_WIDTH, (clock - opened_at) / 1e9f, done, brightness, whole);
 	began = host_now_ns() - began;
+	began += nx_screen_show_start(start_picture, SPLASH_WIDTH, SPLASH_HEIGHT);
 	work += began;
 	count++;
 	if (began > most)
@@ -132,30 +84,13 @@ static void start_screen_draw(void)
 	}
 }
 
-/* In the place of the log. */
-Result nx_start_screen_open(void)
-{
-	Result r;
-
-	mutexLock(&nx_screen_lock);
-	if (nx_console_on == SCREEN_LOG)
-		consoleExit(NULL);
-	/* As large as the Switch 2's own screen. */
-	r = splash_open() ? MAKERESULT(Module_Libnx, LibnxError_OutOfMemory) :
-	    framebufferCreate(&start_screen, nwindowGetDefault(), SPLASH_WIDTH, SPLASH_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
-	if (R_SUCCEEDED(r))
-		r = framebufferMakeLinear(&start_screen);
-	nx_console_on = R_SUCCEEDED(r) ? SCREEN_START : SCREEN_GIVEN;
-	mutexUnlock(&nx_screen_lock);
-	return r;
-}
-
 static void screen_close(void)
 {
 	if (nx_console_on == SCREEN_LOG) {
 		consoleExit(NULL);
 	} else if (nx_console_on == SCREEN_START) {
-		framebufferClose(&start_screen);
+		draw_start_end();
+		free(start_picture);
 		splash_close();
 	}
 	nx_console_on = SCREEN_GIVEN;
@@ -213,30 +148,27 @@ long gx_start_ask(const char *text, int again)
 	return answer == 'A';
 }
 
-/*
- * The console and whoever takes the screen from it. The console draws under
- * nx_screen_lock, and only under it: when libnx fails to get a buffer to draw in
- * (which happens, for a reason still unknown), the thread that draws stops
- * for good inside libnx, lock in hand, and nothing else may depend on it.
- */
-void nx_console_off(void)
+/* For whoever takes the screen from the console or the start screen, whose
+ * thread draws under nx_screen_lock, and only under it: should it stop for good
+ * in there, nothing else may depend on it. Then -1. */
+int nx_console_off(void)
 {
 	int locked = 0;
 
-	/* nx_display() draws all the time: it has to leave the lock alone first. */
+	/* start_screen() draws all the time: it has to leave the lock alone first. */
 	start_ends = 1;
 	for (int i = 0; i < 100 && nx_console_on == SCREEN_START && start_ends == 1; i++)
 		svcSleepThread(5000000ULL);
 	for (int i = 0; i < 50 && !(locked = mutexTryLock(&nx_screen_lock)); i++)
 		svcSleepThread(10000000ULL);
 	if (!locked) {
-		/* The thread that draws is stuck: take the window as it is. */
 		nx_console_on = SCREEN_GIVEN;
-		nwindowReleaseBuffers(nwindowGetDefault());
-		return;
+		host_log("gx: the thread that draws the start screen is stuck\n");
+		return -1;
 	}
 	screen_close();
 	mutexUnlock(&nx_screen_lock);
+	return 0;
 }
 
 void nx_console_back(void)
@@ -250,25 +182,44 @@ void nx_console_back(void)
 	mutexUnlock(&nx_screen_lock);
 }
 
-/* The only thread that draws: consoleUpdate() is not thread-safe, and the
- * console may stop for good in there (see nx_console_off()). */
-void nx_display(void *arg)
+/* The start screen's thread, which opens the screen too: the graphics driver
+ * needs a larger stack than the main thread may have. */
+static void start_screen(void *arg)
 {
-	for (;;) {
+	int opened;
+
+	(void)arg;
+	svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2C);
+	start_picture = malloc(SPLASH_WIDTH * SPLASH_HEIGHT * sizeof(u32));
+	opened = start_picture && !splash_open() && !nx_screen_open();
+	if (opened)
+		nx_console_on = SCREEN_START;
+	start_opened = opened ? 1 : -1;
+	while (nx_console_on == SCREEN_START) {
 		int drawn;
 
 		mutexLock(&nx_screen_lock);
 		drawn = nx_console_on == SCREEN_START && start_ends < 2;
 		if (drawn)
 			start_screen_draw();
-		else if (nx_console_on == SCREEN_LOG)
-			consoleUpdate(NULL);
 		mutexUnlock(&nx_screen_lock);
-		if (nx_console_on == SCREEN_GIVEN)
-			return;   /* for good: only the Switch gets it back (nx_console_back()) */
 		if (!drawn)
-			svcSleepThread(16666666ULL);
+			svcSleepThread(5000000ULL);
 	}
+	host_thread_exit();
+}
+
+/* In the place of the console. */
+int nx_start_screen_open(void)
+{
+	mutexLock(&nx_screen_lock);
+	screen_close();
+	mutexUnlock(&nx_screen_lock);
+	if (host_thread_start(start_screen, NULL))
+		return -1;
+	while (!start_opened)
+		svcSleepThread(1000000ULL);
+	return start_opened > 0 ? 0 : -1;
 }
 
 /* The start screen until Linux starts: the button pressed. */

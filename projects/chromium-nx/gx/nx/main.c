@@ -140,21 +140,26 @@ static void read_options(char *command)
 	}
 }
 
-/* The system's error dialog, over the app's last picture. */
-static void say_crashed(void)
+#define LOG_IS "The log is " GX_DIR "/log.txt."
+
+/* The system's error dialog, over the last picture. */
+static void say(const char *what, const char *more)
 {
 	ErrorApplicationConfig c;
+
+	if (R_SUCCEEDED(errorApplicationCreate(&c, what, more)))
+		errorApplicationShow(&c);
+}
+
+static void say_crashed(void)
+{
 	int damaged = nx_profile_damaged();
 
-	if (R_FAILED(errorApplicationCreate(&c,
-			damaged ? "Stremio's saved data is damaged."
-			: nx_ran_out ? "Stremio ran out of memory and has to close."
-				: "Stremio stopped working and has to close.",
-			damaged ? "Delete /switch/nx2-stremio/stremio-data.ext4 from the SD card, start Stremio again "
-				  "and sign in.\n\nThe log is sdmc:/switch/nx2-stremio/log.txt."
-				: "The log is sdmc:/switch/nx2-stremio/log.txt.")))
-		return;
-	errorApplicationShow(&c);
+	say(damaged ? "Stremio's saved data is damaged."
+	    : nx_ran_out ? "Stremio ran out of memory and has to close."
+		    : "Stremio stopped working and has to close.",
+	    damaged ? "Delete /switch/nx2-stremio/stremio-data.ext4 from the SD card, start Stremio again "
+		      "and sign in.\n\n" LOG_IS : LOG_IS);
 }
 
 /* Returns the command chosen with the d-pad and A, or -1 if + was pressed. */
@@ -330,10 +335,9 @@ static void run(void *arg)
  * waits with it. */
 int main(int argc, char **argv)
 {
-	u64 begun = host_now_ns(), opened;
+	u64 begun = host_now_ns();
 	PadState pad;
 	int choice = 0;
-	Result r = 0;
 	int to_menu;
 
 	nx_cores_init();
@@ -356,15 +360,18 @@ int main(int argc, char **argv)
 			nx_close_program();
 		consoleClear();
 	}
-	/* Before all that takes time: the screen is black until then. */
-	r = nx_start_screen_open();
-	opened = host_now_ns();
-	nx_thread_helper("display", nx_display, 0x8000, 0x2C);
-	if (!nx_enough_addresses(&pad))
-		nx_close_program();
 	nx_log_open();
+	if (!nx_enough_addresses()) {
+		say("Stremio cannot run from here.", "Hold R while you open a Switch 2 game, then start Stremio from the homebrew menu.");
+		nx_close_program();
+	}
+	/* Before all that takes time: the screen is black until then. */
+	if (nx_start_screen_open()) {
+		say("Stremio cannot use the screen and has to close.", LOG_IS);
+		nx_close_program();
+	}
+	host_log("gx: the screen was open %lu ms after the program began\n", (host_now_ns() - begun) / 1000000);
 	nx_booster_start();   /* its thread logs: once there is a log */
-	host_log("gx: the screen was open %lu ms after the program began (%#x)\n", (opened - begun) / 1000000, r);
 	host_log("gx: %d cores (mask %#lx)\n", nx_core_count, (unsigned long)nx_cores);
 	read_options(commands[choice]);
 	if (!guest_argc) {

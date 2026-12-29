@@ -1,5 +1,6 @@
-/* switch.h - as much of the console as nx/screen.c asks for, for console.c. It takes the place of libounce's here */
+/* switch.h - as much of the console as nx/screen.c and nx/start.c ask for, for console.c. It takes the place of libounce's here */
 #pragma once
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -12,7 +13,10 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 typedef uint32_t Result, Handle;
-typedef int Mutex, CondVar, PadState, GsvSync, Vi2Layer, NWindow, Service;
+typedef pthread_mutex_t Mutex;
+typedef pthread_cond_t CondVar;
+typedef int64_t s64;
+typedef int PadState, GsvSync, Vi2Layer, NWindow, Service;
 typedef struct { int name; } Vi2Display;
 typedef struct { u32 pixel_format; } GsvImageLayout;
 typedef struct { int at; } Vi2Dependency;
@@ -42,3 +46,12 @@ Result vi2QueryDisplayRefreshRate(Vi2Display *d, u32 *hz, bool *variable);
 Result vi2QueryDisplayModeCapability(Vi2Display *d, Vi2DisplayModeCapability *can);
 Result vi2QueryDisplayBufferMaxResolution(Vi2Display *d, u32 *level);
 Result vi2SetDisplay120HzCapability(Vi2Display *d, bool on);
+bool mutexTryLock(Mutex *m);
+void consoleInit(void *c);
+void consoleExit(void *c);
+bool appletMainLoop(void);
+void padUpdate(PadState *pad);
+u64 padGetButtonsDown(PadState *pad);
+enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_Plus = 4 };
+#define CUR_THREAD_HANDLE 0
+Result svcSetThreadPriority(Handle thread, int priority);

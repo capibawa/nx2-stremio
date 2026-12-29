@@ -17,10 +17,9 @@ void splash_close(void);
  * whenever they change. */
 void splash_say(const char *what, const char *buttons);
 /* The next picture, seconds after the first one. done: how much, 0 to 100, or one
- * of these. brightness: 0 to 256. Not whole: only what moves has to be drawn, in
- * row y that is left of splash_moves(y). */
+ * of these. brightness: 0 to 256. Not whole: only what moves, over
+ * the last one. */
 enum { SPLASH_WORKS = -1, SPLASH_WAITS = -2 };
 void splash_draw(uint32_t *picture, int stride, float seconds, long done, int brightness, int whole);
-int splash_moves(int y);
 
 #endif

@@ -22,6 +22,10 @@ int draw_open(VkPhysicalDevice gpu, VkDevice device, uint32_t family, VkQueue qu
 /* The window's pixels, four bytes each and blue first. Of a picture as large as
  * the last only the rows from top to before bottom are taken. */
 int draw_window(const uint8_t *pixels, int width, int height, int stride, int top, int bottom);
+/* The start screen's, red first. Another thread may draw it than the one whose
+ * window comes together in draw_layers() meanwhile. */
+int draw_start(const uint32_t *pixels, int width, int height);
+void draw_start_end(void);
 
 /* In place of draw_window(): these on top of each other, the later ones over the
  * others, in a window so large. They are images to sample, blue first, with
@@ -49,6 +53,7 @@ struct draw {
 	VkSemaphore ready;      /* draw_ready()'s, or none if it is ready */
 	VkSemaphore drawn;      /* signalled then; or none */
 	VkImageLayout after;    /* what the image is left as */
+	int start;              /* the start screen, not the window */
 	const struct picture *film;   /* or NULL */
 	float light;            /* how much of it the window has, 0 to 1 */
 	int hdr;                /* the image is for HDR: its bits are RGB10A2's */

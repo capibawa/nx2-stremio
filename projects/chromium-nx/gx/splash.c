@@ -401,11 +401,6 @@ void splash_draw(uint32_t *picture, int stride, float seconds, long done, int br
 	}
 	for (int y = 0; y < START_H; y++)
 		beam_mix(picture + y * stride, start_dark + y * START_W, start_lit + y * START_W, light, brightness,
-			 whole ? START_W : splash_moves(y), y);
+			 whole ? START_W : beam_end(&start_beam, y), y);
 	beam_dust(&start_beam, picture, stride, light, brightness, seconds);
-}
-
-int splash_moves(int y)
-{
-	return beam_end(&start_beam, y);
 }

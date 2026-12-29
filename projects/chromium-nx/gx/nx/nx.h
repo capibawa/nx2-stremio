@@ -29,7 +29,7 @@ extern volatile int nx_kernel_asked;   /* how its memory is */
 /* ---------- check.c ---------- */
 
 void nx_ask_about_updates(PadState *pad);
-int nx_enough_addresses(PadState *pad);
+int nx_enough_addresses(void);
 int nx_is_there(const char *name, PadState *pad);
 int nx_have_data(const char *name, PadState *pad);
 
@@ -51,16 +51,20 @@ void nx_kernel_print(const char *str, int len);
 enum { SCREEN_GIVEN, SCREEN_LOG, SCREEN_START };
 extern volatile int nx_console_on;
 extern Mutex nx_screen_lock;
-Result nx_start_screen_open(void);
+int nx_start_screen_open(void);
 void nx_start_screen_set(const char *text, long done, const char *buttons);
 void nx_start_screen_progress(const char *text, long done);
 char nx_start_screen_pressed(PadState *pad);
-void nx_console_off(void);
+int nx_console_off(void);
 void nx_console_back(void);
-void nx_display(void *arg);
 char nx_start_screen_ask(PadState *pad, const char *text, long done, const char *buttons);
 void nx_say_and_wait(PadState *pad, const char *text);
 NX_NORETURN void nx_close_program(void);
+
+/* ---------- screen.c ---------- */
+
+int nx_screen_open(void);
+u64 nx_screen_show_start(const u32 *pixels, int width, int height);
 
 /* ---------- kernel.c ---------- */
 

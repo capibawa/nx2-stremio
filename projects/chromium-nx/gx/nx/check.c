@@ -100,18 +100,13 @@ void nx_ask_about_updates(PadState *pad)
 /* Linux and the programs on it are spread over more addresses than a process
  * of 36 bits (64 GB) has. The homebrew menu, and what is started from it, has
  * as many as the game it was opened with: 39 bits (512 GB) from a Switch 2
- * game. Says so and waits for + if these are too few; returns whether they
- * are enough. */
-int nx_enough_addresses(PadState *pad)
+ * game. Returns whether these are enough. */
+int nx_enough_addresses(void)
 {
 	u64 size = 0;
 
 	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
-	if (size >= (256ULL << 30))
-		return 1;
-	nx_say_and_wait(pad, "Stremio cannot run from here\n\nHold R while you open a Switch 2 game, then start Stremio from the "
-		     "homebrew menu.");
-	return 0;
+	return size >= (256ULL << 30);
 }
 
 /* A file that Stremio needs next to the program. */
