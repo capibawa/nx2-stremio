@@ -8,7 +8,6 @@
 #include "../api-impl-jni/app/android_app_Activity.h"
 #include "../api-impl-jni/content/android_content_Context.h"
 #include "../api-impl-jni/graphics/AndroidPaint.h"
-#include "../api-impl-jni/graphics/painting.h"
 
 #include "libc_bio_path_overrides.h"
 
@@ -263,7 +262,6 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 
 	/* -- misc -- */
 
-	painting_init();
 	android_paint_init();
 	window = gtk_application_window_new(app);
 	GtkWidget *stack = gtk_stack_new();

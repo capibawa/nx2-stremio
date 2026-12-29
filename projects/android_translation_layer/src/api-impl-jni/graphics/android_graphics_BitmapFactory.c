@@ -8,7 +8,6 @@
 
 #include "../defines.h"
 #include "../util.h"
-#include "painting.h"
 
 #include "../generated_headers/android_graphics_BitmapFactory.h"
 
@@ -60,7 +59,7 @@ static GInputStream *java_input_stream_new(JNIEnv *env, jobject is, jbyteArray s
 	return &stream->parent_instance;
 }
 
-/* what cairo draws, so that showing a picture doesn't convert it each time */
+/* what scale_pixels() and Java want */
 #define PIXEL_FORMAT GDK_MEMORY_DEFAULT
 
 /* reads the size from the file's header; false if it is no WebP, PNG or JPEG */
@@ -113,7 +112,6 @@ static GdkTexture *texture_new_take(uint8_t *pixels, int width, int height)
 	GBytes *bytes = g_bytes_new_take(pixels, (gsize)width * height * 4);
 	GdkTexture *texture = gdk_memory_texture_new(width, height, PIXEL_FORMAT, bytes, width * 4);
 	g_bytes_unref(bytes);
-	painting_prepare(texture);
 	return texture;
 }
 
