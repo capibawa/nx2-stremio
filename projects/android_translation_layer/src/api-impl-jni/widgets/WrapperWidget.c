@@ -524,6 +524,8 @@ static struct {
 	guint key;
 } timing;
 
+gint64 frame_time;
+
 #define STILL (300 * 1000) /* so long without a picture, nothing was moving */
 #define LATE (25 * 1000)   /* a picture of the screen's sixty a second was left out */
 #define SLOW (150 * 1000)  /* a button that long without a picture is said */
@@ -607,6 +609,7 @@ static void on_frame_phase(GdkFrameClock *clock, gpointer phase)
 			timing.frame.pixels = timing_lap() - views_time;
 			views_time = 0;
 			gint64 time = spent_time(&timing.frame);
+			frame_time = time;
 			timing.frames++;
 			spent_add(&timing.all, &timing.frame);
 			timing.longest = MAX(timing.longest, time);

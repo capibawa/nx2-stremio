@@ -49,6 +49,7 @@ struct _WrapperWidgetClass {
 };
 
 extern GtkWidget *currently_unmapping;
+extern gint64 frame_time; /* of the last frame, until the messages after it have begun */
 
 GtkWidget *wrapper_widget_new(void);
 void wrapper_widget_set_window_root(WrapperWidget *wrapper);

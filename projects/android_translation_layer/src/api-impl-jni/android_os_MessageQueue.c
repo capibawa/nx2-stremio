@@ -9,6 +9,7 @@
 
 #include "generated_headers/android_os_MessageQueue.h"
 #include "../libandroid/looper.h"
+#include "widgets/WrapperWidget.h"
 
 struct native_message_queue {
 	ALooper *looper;
@@ -18,9 +19,14 @@ struct native_message_queue {
 
 GThread *main_thread_id;
 
-/* A frame that is due goes in between messages, as on Android, however many are waiting. */
+/*
+ * A frame that is due goes in between messages, as on Android, however many are waiting.
+ * What the last one took beyond its time they get too: with 0.4 s for a frame and a message or two after
+ * each, the player's that took subtitles away waited behind hundreds that had added one.
+ */
 #define MESSAGES_TIME (8 * 1000)
-static gint64 dispatch_start;
+#define MESSAGES_MORE (250 * 1000) /* at most */
+static gint64 dispatch_end;
 
 /* A message came from another thread since the queue began to run. Java has let go of the queue's lock when nativePollOnce()
  * sets the time of the next message: a wake just before would be lost, and its message wait until that time. */
@@ -36,7 +42,8 @@ static gboolean dispatch_func(GSource *source, GSourceFunc callback, gpointer us
 	(*jvm)->GetEnv(jvm, (void **)&env, JNI_VERSION_1_6);
 	g_source_set_ready_time(source, -1); // clear previous timeout
 	g_atomic_int_set(&woken, FALSE);
-	dispatch_start = g_get_monotonic_time();
+	dispatch_end = g_get_monotonic_time() + MESSAGES_TIME + CLAMP(frame_time - G_USEC_PER_SEC / 60, 0, MESSAGES_MORE);
+	frame_time = 0;
 	J__Looper__loop(env);
 	report_exception(env);
 
@@ -94,7 +101,7 @@ JNIEXPORT jboolean JNICALL Java_android_os_MessageQueue_nativePollOnce(JNIEnv *e
 			if (g_atomic_int_get(&woken))
 				g_source_set_ready_time(source, 0);
 			return true; // indicate that java side should return to block in glib managed loop
-		} else if (g_get_monotonic_time() - dispatch_start >= MESSAGES_TIME) {
+		} else if (g_get_monotonic_time() >= dispatch_end) {
 			g_source_set_ready_time(source, 0); // the rest after the frame
 			return true;
 		} else {
