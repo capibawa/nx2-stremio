@@ -20,7 +20,7 @@ one() { # "CASE SECONDS MB SERVER MESSAGE": MESSAGE is what the log has to have 
 	esac
 	[ -n "$message" ] || export GX_INPUT=$PWD/test/presses/first.txt
 	IMG=$D.sqfs HOME_DISK=$R/empty.ext4 GX_FRAMES_EACH=200 GX_VIDEO=1 UNTIL=$message bash test/run.sh first-$name $seconds; [ -z "$!" ] || kill $! 2> /dev/null
-	: ${message:=gx: seen at}
+	: ${message:=gx: seen:}
 	if ! grep -aqF "$message" $R/log; then echo "never said \"$message\": first-$name; last: $(grep -a 'start screen\|stremio-start:' $R/log | tail -n 1)"; return 1
 	elif grep -aq 'gx: fault' $R/log; then echo "a fault: first-$name"; return 1
 	else echo "ok: first-$name, \"$message\""; fi

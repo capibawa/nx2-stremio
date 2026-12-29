@@ -782,6 +782,7 @@ static int seen(int x, int y, unsigned colour)
  *   <ms> see <x> <y> <rrggbb> (waits for a dot of the window to have that
  *        colour, and the times after this one count from then. It is a fault
  *        if it has not by <ms>)
+ *   <ms> see film (the same, for the first picture of a film)
  *   <ms> stop (the end, without asking the app to close)
  */
 int host_input(struct input *in)
@@ -828,13 +829,15 @@ int host_input(struct input *in)
 	}
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	elapsed = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
-	if (sscanf(action, "see %d %d %x", &x1, &y1, &colour) == 3) {
-		if (seen(x1, y1, colour)) {
-			host_log("gx: seen at %d, %d after %ld ms\n", x1, y1, elapsed);
+	if (!strncmp(action, "see ", 4)) {
+		int film = !strcmp(action, "see film");
+
+		if (film ? window.video : sscanf(action, "see %d %d %x", &x1, &y1, &colour) == 3 && seen(x1, y1, colour)) {
+			host_log("gx: seen: %s, after %ld ms\n", action + 4, elapsed);
 			start = now;
 			due = -1;
 		} else if (elapsed >= due) {
-			host_log("gx: fault: no %06x at %d, %d after %ld ms\n", colour, x1, y1, elapsed);
+			host_log("gx: fault: not seen: %s, after %ld ms\n", action + 4, elapsed);
 			host_exit(1);
 		}
 		return 0;
