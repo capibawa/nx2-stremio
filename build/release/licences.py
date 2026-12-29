@@ -1,10 +1,11 @@
 # licences.py TEXT INSTALLED IMAGE: TEXT with @TABLE@ replaced by Alpine's packages (apk's database INSTALLED) that have a file in the folder IMAGE
 import os,subprocess,sys
-ours={'art_standalone','bionic_translation','android-translation-layer','libopensles-standalone'}   # what this repository makes in place of these has their files' names
+ours={'art_standalone','bionic_translation','android-translation-layer','libopensles-standalone','vulkan-loader'}   # what this repository makes in place of these has their files' names
 
 def real(path):
-    # neither missing nor one of the empty libraries that build/image/libraries.py makes
-    return os.path.islink(path) or os.path.isfile(path) and b'empty library called:' not in open(path,'rb').read()
+    # neither missing, nor one of the empty libraries that build/image/libraries.py makes, nor a link of image/usr/lib for Android's name of a library
+    if os.path.islink(path): return not path.endswith('.so')
+    return os.path.isfile(path) and b'empty library called:' not in open(path,'rb').read()
 
 def shipped(installed,image):
     packages=[]; package={}; folder=''
