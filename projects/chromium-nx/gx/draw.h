@@ -42,15 +42,13 @@ int draw_read(uint8_t *to);
 /* Memory of the GPU for an image, or none. */
 VkDeviceMemory draw_memory(VkImage image);
 
-/* Waits until there is room for another picture, and returns what is to be
- * signalled when the picture to draw into may be drawn into. */
-VkSemaphore draw_ready(void);
+/* Waits until there is room for another picture. 0, or -1 if there is none. */
+int draw_ready(void);
 
 struct draw {
-	VkImage image;          /* RGBA8, all of whose old contents may go */
+	VkImage image;          /* RGBA8, free now, all of whose old contents may go */
 	VkImageView view;
 	int width, height;
-	VkSemaphore ready;      /* draw_ready()'s, or none if it is ready */
 	VkSemaphore drawn;      /* signalled then; or none */
 	VkImageLayout after;    /* what the image is left as */
 	int start;              /* the start screen, not the window */

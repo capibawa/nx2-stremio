@@ -52,7 +52,6 @@ static unsigned drawn;                  /* the film's picture in the last two */
 static struct under_way {
 	VkCommandBuffer commands;
 	VkFence done;
-	VkSemaphore ready;
 	VkDescriptorSet set;
 	struct room window, film, numbers;
 	int top, bottom;                /* the rows of the window that are new */
@@ -159,12 +158,12 @@ static int texture_for(struct texture *t, int width, int height, VkFormat format
 	return 1;
 }
 
-VkSemaphore draw_ready(void)
+int draw_ready(void)
 {
 	if (!next->free && FAILED(vkWaitForFences(device, 1, &next->done, 1, UINT64_MAX)))
-		return VK_NULL_HANDLE;
+		return -1;
 	next->free = 1;
-	return next->ready;
+	return 0;
 }
 
 static int window_for(int width, int height)
@@ -197,13 +196,13 @@ static int take_rows(const struct texture *t, int made, const uint8_t *pixels, i
 int draw_window(const uint8_t *pixels, int width, int height, int stride, int top, int bottom)
 {
 	laid = 0;
-	return draw_ready() ? take_rows(&window, window_for(width, height), pixels, stride, top, bottom) : -1;
+	return draw_ready() ? -1 : take_rows(&window, window_for(width, height), pixels, stride, top, bottom);
 }
 
 int draw_start(const uint32_t *pixels, int width, int height)
 {
-	return draw_ready() ? take_rows(&start, texture_for(&start, width, height, VK_FORMAT_R8G8B8A8_UNORM, 0), (const uint8_t *)pixels,
-					width * 4, 0, height) : -1;
+	return draw_ready() ? -1 : take_rows(&start, texture_for(&start, width, height, VK_FORMAT_R8G8B8A8_UNORM, 0), (const uint8_t *)pixels,
+					     width * 4, 0, height);
 }
 
 void draw_start_end(void) { texture_end(&start); }
@@ -365,7 +364,6 @@ int draw_open(VkPhysicalDevice gpu, VkDevice with, uint32_t family, VkQueue on)
 				VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = set_pool, .descriptorSetCount = 1,
 				.pSetLayouts = &set_layout }, &u->set)) ||
 		    FAILED(vkCreateFence(device, &(VkFenceCreateInfo){ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }, NULL, &u->done)) ||
-		    FAILED(vkCreateSemaphore(device, &(VkSemaphoreCreateInfo){ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }, NULL, &u->ready)) ||
 		    room_for(&u->numbers, sizeof(struct film), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT))
 			return -1;
 		u->free = 1;
@@ -602,16 +600,14 @@ int draw(const struct draw *d)
 {
 	const VkImageLayout painted = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	const VkClearColorValue black = { { 0, 0, 0, d->hdr ? 192 / 255.0f : 1 } };   /* with HDR blue has the other bits */
-	const VkSemaphoreSubmitInfo wait = {
-		VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = d->ready, .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-	}, signal = {
+	const VkSemaphoreSubmitInfo signal = {
 		VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = d->drawn, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
 	};
 	struct window how = { .see_through = d->film != NULL, .light = d->light };
 	struct texture *over = d->start ? &start : &window;
 	VkPipeline film = VK_NULL_HANDLE;
 
-	if (!draw_ready() || (d->film && !(film = pipeline(FILM + d->hdr + 2 * d->film->has_dovi))) ||
+	if (draw_ready() || (d->film && !(film = pipeline(FILM + d->hdr + 2 * d->film->has_dovi))) ||
 	    FAILED(vkBeginCommandBuffer(next->commands, &once)))
 		return -1;
 	if (next->bottom && (d->start || !laid))
@@ -648,8 +644,7 @@ int draw(const struct draw *d)
 		      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
 	if (FAILED(vkEndCommandBuffer(next->commands)) ||
 	    submit(&(VkSubmitInfo2){
-			VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = d->ready != VK_NULL_HANDLE, .pWaitSemaphoreInfos = &wait,
-			.commandBufferInfoCount = 1, .pCommandBufferInfos = &(VkCommandBufferSubmitInfo){
+			VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = 1, .pCommandBufferInfos = &(VkCommandBufferSubmitInfo){
 				VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = next->commands },
 			.signalSemaphoreInfoCount = d->drawn != VK_NULL_HANDLE, .pSignalSemaphoreInfos = &signal }, next->done))
 		return -1;

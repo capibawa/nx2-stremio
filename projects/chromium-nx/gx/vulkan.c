@@ -118,6 +118,34 @@ static VkResult queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo *
 	return result;
 }
 
+/* What programs waited for since the log last said it: a free picture, the GPU. */
+static uint64_t for_picture, for_gpu, said;
+static int pictures_since;
+
+static VkResult wait_for_fences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 all, uint64_t most)
+{
+	uint64_t start = host_now_ns();
+	VkResult result = vkWaitForFences(device, count, fences, all, most);
+
+	__atomic_add_fetch(&for_gpu, host_now_ns() - start, __ATOMIC_RELAXED);
+	return result;
+}
+
+static void say_waits(void) /* locked, at each picture */
+{
+	uint64_t now = host_now_ns();
+
+	pictures_since++;
+	if (now - said < 5000000000ULL)
+		return;
+	if (said)
+		host_log("gx: vulkan: %d pictures in %lu ms, each waited %lu us for the last ones and %lu us for the GPU\n", pictures_since,
+			 (unsigned long)((now - said) / 1000000), (unsigned long)(for_picture / pictures_since / 1000),
+			 (unsigned long)(__atomic_exchange_n(&for_gpu, 0, __ATOMIC_RELAXED) / pictures_since / 1000));
+	said = now;
+	for_picture = pictures_since = 0;
+}
+
 static VkResult wait_idle(VkDevice device)
 {
 	VkResult result;
@@ -316,6 +344,7 @@ static VkResult chain_next(VkDevice device, VkSwapchainKHR chain, uint64_t wait,
 	struct chain *c = (struct chain *)chain;
 	struct image *i;
 	VkResult result;
+	uint64_t start = host_now_ns();
 
 	take_lock();
 	for (;;) {
@@ -325,6 +354,7 @@ static VkResult chain_next(VkDevice device, VkSwapchainKHR chain, uint64_t wait,
 			break;
 		host_cond_wait(changed, lock, 100000000);
 	}
+	for_picture += host_now_ns() - start;
 	result = queue_submit(v->queue, 1, &(VkSubmitInfo){
 		VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = i->drawn, .pCommandBuffers = &i->to_draw,
 		.signalSemaphoreCount = ready != VK_NULL_HANDLE, .pSignalSemaphores = &ready }, fence);
@@ -372,6 +402,7 @@ int vulkan_commit(uint32_t surface)
 		clear_away(s);
 		host_cond_signal(changed);
 		new = 1;
+		say_waits();
 		if (++pictures == TRIED)
 			host_trial_end(TRIAL);
 	}
@@ -423,7 +454,7 @@ void *vulkan_symbol(const char *name)
 		{ "vkEnumerateInstanceExtensionProperties", instance_extensions }, { "vkEnumerateDeviceExtensionProperties", device_extensions },
 		{ "vkGetInstanceProcAddr", no_function }, { "vkGetDeviceProcAddr", no_function },
 		{ "vkGetPhysicalDeviceExternalSemaphoreProperties", no_shared_semaphores }, { "vkGetPhysicalDeviceFeatures2", features },
-		{ "vkQueueSubmit", queue_submit }, { "vkDeviceWaitIdle", wait_idle },
+		{ "vkQueueSubmit", queue_submit }, { "vkDeviceWaitIdle", wait_idle }, { "vkWaitForFences", wait_for_fences },
 		{ "vkDestroySurfaceKHR", surface_end }, { "vkGetPhysicalDeviceSurfaceSupportKHR", surface_support },
 		{ "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", surface_can }, { "vkGetPhysicalDeviceSurfaceFormatsKHR", surface_formats },
 		{ "vkGetPhysicalDeviceSurfacePresentModesKHR", surface_modes }, { "vkCreateSwapchainKHR", chain_new },

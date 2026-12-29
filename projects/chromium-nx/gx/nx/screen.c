@@ -24,6 +24,7 @@ static VkPhysicalDevice gpu;
 static VkDevice device;
 static VkQueue queue;
 static VkSurfaceKHR surface;
+static VkFence let_go;                  /* next_image() */
 static struct chain {                   /* the pictures that take turns on the screen */
 	VkSwapchainKHR chain;
 	VkImage images[IMAGES];
@@ -358,7 +359,8 @@ int nx_screen_open(void)
 	const VkViSurfaceCreateInfoNN on = { VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN, .window = nwindowGetDefault() };
 	const struct vulkan *v = host_vulkan();
 
-	if (!v || FAILED(vkCreateViSurfaceNN(v->instance, &on, NULL, &surface)))
+	if (!v || FAILED(vkCreateViSurfaceNN(v->instance, &on, NULL, &surface)) ||
+	    FAILED(vkCreateFence(v->device, &(VkFenceCreateInfo){ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }, NULL, &let_go)))
 		return -1;
 	gpu = v->gpu;
 	device = v->device;
@@ -380,6 +382,17 @@ static void take_screen(void)
 	update_watch();
 }
 
+/* An image that the screen has let go of. This thread waits for that, not the
+ * GPU: it has one queue, where all that the menus draw next would wait too. */
+static VkResult next_image(u32 *i)
+{
+	VkResult result = vkAcquireNextImageKHR(device, chain.chain, UINT64_MAX, VK_NULL_HANDLE, let_go, i);
+
+	if (result >= 0 && !(result = vkWaitForFences(device, 1, &let_go, 1, UINT64_MAX)))
+		result = vkResetFences(device, 1, &let_go);
+	return result;
+}
+
 /* Draws a picture and gives it to the screen: the start screen's, or the
  * window's over a film if there is one. */
 static void show(int start, const struct picture *film)
@@ -388,12 +401,12 @@ static void show(int start, const struct picture *film)
 	for (int tries = 0; tries < 3; tries++) {
 		struct draw d = {
 			.after = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, .start = start, .film = film, .light = start || film ? 1 : light_now(), .hdr = screen_hdr,
-			.peak = hdr_peak, .white = hdr_white, .ready = draw_ready(),
+			.peak = hdr_peak, .white = hdr_white,
 		};
 		VkResult result;
 		u32 i;
 
-		if (!d.ready)
+		if (draw_ready())
 			break;
 		if ((window_changed() || !chain.chain) && new_images(screen_hdr)) {
 			chain_end(&chain);   /* and with nothing of before once more */
@@ -401,7 +414,7 @@ static void show(int start, const struct picture *film)
 			continue;
 		}
 		/* The size may change after this: then the next picture has it. */
-		result = vkAcquireNextImageKHR(device, chain.chain, UINT64_MAX, d.ready, VK_NULL_HANDLE, &i);
+		result = next_image(&i);
 		if (!failed("the next image", result)) {
 			d.image = chain.images[i];
 			d.view = chain.views[i];
@@ -434,8 +447,10 @@ static void show(int start, const struct picture *film)
  * take the last one but one, which keeps the pace. How long the pixels took. */
 u64 nx_screen_show_start(const u32 *pixels, int width, int height)
 {
-	u64 start = host_now_ns(), copying;
+	u64 start, copying;
 
+	draw_ready();   /* the wait is no work */
+	start = host_now_ns();
 	draw_start(pixels, width, height);
 	copying = host_now_ns() - start;
 	show(1, NULL);

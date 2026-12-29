@@ -6,15 +6,21 @@ static VkResult fake_instance(const VkInstanceCreateInfo *, const void *, VkInst
 static VkResult fake_surface(VkInstance, const void *, const void *, VkSurfaceKHR *);
 static VkResult fake_chain(VkDevice, const VkSwapchainCreateInfoKHR *, const void *, VkSwapchainKHR *);
 static VkResult fake_present(VkQueue, const VkPresentInfoKHR *);
+static VkResult fake_next(VkDevice, VkSwapchainKHR, uint64_t, VkSemaphore, VkFence, uint32_t *);
+static VkResult fake_wait(VkDevice, uint32_t, const VkFence *, VkBool32, uint64_t);
 #define vkCreateInstance fake_instance
 #define vkCreateViSurfaceNN fake_surface
 #define vkCreateSwapchainKHR fake_chain
 #define vkQueuePresentKHR fake_present
+#define vkAcquireNextImageKHR fake_next
+#define vkWaitForFences fake_wait
 #include "nx/start.c"
 #include "nx/screen.c"
 #undef vkCreateInstance
 #undef vkCreateSwapchainKHR
 #undef vkQueuePresentKHR
+#undef vkAcquireNextImageKHR
+#undef vkWaitForFences
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
@@ -68,6 +74,53 @@ static VkResult fake_present(VkQueue q, const VkPresentInfoKHR *info)
 		return VK_ERROR_SURFACE_LOST_KHR;
 	shown++;
 	return r;
+}
+
+/* The screen has the picture that is asked for next until `until`: what is to be signalled then, a fence or a semaphore, is not before. */
+static uint64_t until;
+static volatile int asked;
+static VkFence with_it;
+static VkEvent let_it_go;
+static void hold_queue(VkSemaphore then)   /* all on the queue waits, as on the console */
+{
+	VkCommandPool pool;
+	VkCommandBuffer waits;
+
+	vkCreateCommandPool(device, &(VkCommandPoolCreateInfo){ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO }, NULL, &pool);
+	vkAllocateCommandBuffers(device, &(VkCommandBufferAllocateInfo){ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1 }, &waits);
+	vkCreateEvent(device, &(VkEventCreateInfo){ VK_STRUCTURE_TYPE_EVENT_CREATE_INFO }, NULL, &let_it_go);
+	vkBeginCommandBuffer(waits, &(VkCommandBufferBeginInfo){ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO });
+	vkCmdWaitEvents(waits, 1, &let_it_go, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, NULL, 0, NULL, 0, NULL);
+	vkEndCommandBuffer(waits);
+	queue_lock();
+	vkQueueSubmit(queue, 1, &(VkSubmitInfo){ VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &waits,
+		.signalSemaphoreCount = 1, .pSignalSemaphores = &then }, VK_NULL_HANDLE);
+	queue_unlock();
+}
+static VkResult fake_next(VkDevice d, VkSwapchainKHR of, uint64_t wait, VkSemaphore ready, VkFence fence, uint32_t *i)
+{
+	VkResult r;
+
+	with_it = fence;
+	if (!ready || host_now_ns() >= until) {
+		r = vkAcquireNextImageKHR(d, of, wait, ready, fence, i);
+		asked = 1;
+		return r;
+	}
+	vkCreateFence(d, &(VkFenceCreateInfo){ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }, NULL, &fence);
+	r = vkAcquireNextImageKHR(d, of, wait, VK_NULL_HANDLE, fence, i);
+	vkWaitForFences(d, 1, &fence, 1, UINT64_MAX);
+	hold_queue(ready);
+	asked = 1;
+	return r;
+}
+static VkResult fake_wait(VkDevice d, uint32_t count, const VkFence *fences, VkBool32 all, uint64_t wait)
+{
+	uint64_t now = host_now_ns();
+
+	if (fences[0] == with_it && now < until)
+		usleep((until - now) / 1000);
+	return vkWaitForFences(d, count, fences, all, wait);
 }
 
 /* ---------- the console ---------- */
@@ -154,6 +207,38 @@ static void show_some(const char *what, int pictures, const struct picture *film
 	       screen_hdr ? " with HDR" : "", chains, trials_begun, trials_ended);
 }
 
+/* What the menus draw while the screen still has the picture that comes next: it does not wait for the screen. */
+static void *show_one(void *film) { host_present(pixels, 1920, 1080, 1920 * 4, 0, 1080, film, 1); return NULL; }
+static void draw_meanwhile(const struct picture *film)
+{
+	enum { HELD = 500 };   /* ms */
+	VkFence done;
+	pthread_t shows;
+	uint64_t start;
+	int ms;
+
+	vkCreateFence(device, &(VkFenceCreateInfo){ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }, NULL, &done);
+	asked = 0;
+	until = host_now_ns() + HELD * 1000000ULL;
+	pthread_create(&shows, NULL, show_one, (void *)film);
+	while (!asked)
+		usleep(1000);
+	start = host_now_ns();
+	queue_lock();
+	vkQueueSubmit(queue, 1, &(VkSubmitInfo){ VK_STRUCTURE_TYPE_SUBMIT_INFO }, done);
+	queue_unlock();
+	vkWaitForFences(device, 1, &done, 1, HELD * 1000000ULL);
+	if (let_it_go)
+		vkSetEvent(device, let_it_go);
+	ms = (host_now_ns() - start) / 1000000;
+	pthread_join(shows, NULL);
+	if (ms > 50) {
+		bad++;
+		printf("WRONG: ");
+	}
+	printf("the menus' drawing while the screen has the next picture: %d ms\n", ms);
+}
+
 int main(void)
 {
 	struct picture film = {
@@ -196,6 +281,7 @@ int main(void)
 	console_width = 1920, console_height = 1080, hdr_tv = 0;
 	usleep(1100000);   /* it is asked once a second */
 	show_some("in the hand, that film", 5, &film, 1920, 0, 0);
+	draw_meanwhile(&film);
 	lose_next = 1;
 	show_some("the window is lost once", 5, NULL, 1920, 0, 0);
 	lose_next = 3;

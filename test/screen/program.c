@@ -31,6 +31,7 @@ int host_cond_wait(struct host_cond *c, struct host_lock *l, int64_t ns)
 	until.tv_nsec %= 1000000000;
 	return pthread_cond_timedwait(&c->c, &l->m, &until);
 }
+uint64_t host_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ULL + t.tv_nsec; }
 void host_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); }
 static int trials;
 int host_trial_begin(const char *name) { return ++trials; }
