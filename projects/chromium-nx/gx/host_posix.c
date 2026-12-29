@@ -64,11 +64,13 @@ static const char *export_spec;
 static char *reserved;
 static size_t reserved_len;
 
+/* Not in the midst of the host's own memory: code that the graphics driver makes
+ * has to be within 4 GB of its data (test/vulkan.sh). */
 void *host_reserve(size_t *len)
 {
 	void *p;
 
-	p = mmap(NULL, *len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	p = mmap((void *)(1UL << 40), *len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	reserved = p == MAP_FAILED ? NULL : p;
 	reserved_len = reserved ? *len : 0;
 	return reserved;
