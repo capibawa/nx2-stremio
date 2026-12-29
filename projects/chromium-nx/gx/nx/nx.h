@@ -82,7 +82,7 @@ extern int nx_core_list[64];
 extern int nx_core_count;
 extern u64 nx_cores;
 extern struct known nx_known[MAX_KNOWN];
-extern Handle nx_opening_screen;
+extern Handle nx_screen_thread;
 void nx_cores_init(void);
 void nx_bury_threads(void);
 int nx_count_threads(void);

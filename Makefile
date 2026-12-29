@@ -26,7 +26,7 @@ ART := projects/art_standalone
 all: nx2-stremio.nro nx2-stremio.img
 nx2-stremio.nro: $L/console; cp out/gx/gx-nx2/$@ $@
 nx2-stremio.img: $L/image; cp out/$@ $@
-test: $L/test-gx $L/test-image $L/test-libc $L/test-java; bash build/in.sh tests 'bash test/all.sh $(only)'
+test: $L/shaders $L/test-gx $L/test-image $L/test-libc $L/test-java; bash build/in.sh tests 'bash test/all.sh $(only)'
 release: all; bash build/in.sh tools 'bash build/release.sh'
 .PHONY: all test release
 
@@ -55,7 +55,8 @@ $L/compile-core: $L/art out/java/core.jar build/compile.sh $(call files,build/co
 $L/compile-layer: $L/compile-core $L/layer-java; $(call in,tools,bash build/compile.sh layer)
 
 # what the console gets
-$L/console: $(wildcard $L/commit) $L/ffmpeg-console $L/downloads build/console.sh build/disk.sh $(call files,build/console $(GX)); $(call in,console,bash build/console.sh)
+$L/shaders: $L/container-tools build/shaders.sh $(call files,$(GX)/shaders); $(call in,tools,bash build/shaders.sh)
+$L/console: $(wildcard $L/commit) $L/ffmpeg-console $L/downloads $L/shaders build/console.sh build/disk.sh $(call files,build/console $(GX)); $(call in,console,bash build/console.sh)
 $L/image: $L/fonts $L/icu $L/libc $L/start $L/layer-c $L/compile-layer $(GX)/version.h build/image.sh $(call files,image build/image); $(call in,tools,bash build/image.sh)
 
 # what the tests get, and the two that need Alpine's C library or its compiler

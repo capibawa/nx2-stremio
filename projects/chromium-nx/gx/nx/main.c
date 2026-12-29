@@ -48,10 +48,9 @@
  * pictures a second. */
 #define KERNEL_ARGS "mem=" STR(KERNEL_MEM_MB) "M loglevel=4 nohz=off"
 
-/* Host functions called for the guest (the GL driver) run on these too. On
- * the Switch 2 the driver is Zink over NVK, whose shader compiler (NIR, NAK)
- * wants more than Mesa for the Switch did, and an overflow there is a fault,
- * which ends the process without a word. Not more: the stacks
+/* Host functions called for the guest run on these too, and the graphics
+ * driver, whose shader compiler (NIR, NAK) wants much: an overflow there is a
+ * fault, which ends the process without a word. Not more: the stacks
  * are in the stack region, of which the images take most (host_reserve()). */
 #define MAIN_STACK (4UL << 20)
 

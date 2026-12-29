@@ -1,7 +1,7 @@
 # all.sh [NAME...]: all tests, or these, with a summary: in the container tests (make test, make test only="walks decoder"). What each says is in out/test/NAME.txt,
 # what the walks and first starts leave in a folder for each, out/test/WALK
 G=projects/chromium-nx/gx; mkdir -p out/test
-names=(log pace update start hevc decoder walks first)
+names=(log pace update start screen hevc decoder walks first)
 log() { gcc -Wall -fsanitize=address,undefined -I$G test/log/test.c $G/print.c -o out/test/log && out/test/log; }
 pace() { # the time in the first is made up, the second compares every number, the third looks for races
 	cat > out/test/pace.sh <<-END
@@ -12,6 +12,7 @@ pace() { # the time in the first is made up, the second compares every number, t
 	xargs -P3 -d'\n' -n1 bash -c < out/test/pace.sh; }
 update() { python3 test/update/test.py; }
 start() { bash test/start/run.sh; }
+screen() { bash test/screen/run.sh; }
 hevc() { nice -n 19 bash test/hevc.sh; }   # the decoder's test beside it measures time
 decoder() { bash test/films.sh && bash test/decoder/run.sh; }
 walks() { # the longest first
@@ -19,7 +20,7 @@ walks() { # the longest first
 first() { AT_ONCE=${AT_ONCE:-2} bash test/first.sh; }
 
 # at the same time what does not disturb each other: pace measures time. All one by one if there are fewer than four processors, or less than 12 GB of free memory
-awk '/MemAvailable/ {exit $2<12e6}' /proc/meminfo && [ $(nproc) -ge 4 ] && groups=("log update start hevc decoder" pace "walks first") || { groups=(${names[@]}); export AT_ONCE=1; }
+awk '/MemAvailable/ {exit $2<12e6}' /proc/meminfo && [ $(nproc) -ge 4 ] && groups=("log update start screen hevc decoder" pace "walks first") || { groups=(${names[@]}); export AT_ONCE=1; }
 one() { local t=$SECONDS r=ok; $1 > out/test/$1.txt 2>&1 || r=FAILED; printf '%-8s %-7s %4d s\n' $1 $r $((SECONDS-t)) > out/test/$1.result; echo "== $1"; cat out/test/$1.txt out/test/$1.result; }
 wanted=" ${*:-${names[*]}} "; for n in $wanted; do rm -f out/test/$n.result; done
 for group in "${groups[@]}"; do for n in $group; do [[ $wanted != *" $n "* ]] || one $n & done; wait; done

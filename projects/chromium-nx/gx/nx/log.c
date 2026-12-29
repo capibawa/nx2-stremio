@@ -222,8 +222,7 @@ static ssize_t stderr_to_log(struct _reent *r, void *fd, const char *ptr, size_t
 
 void nx_log_open(void)
 {
-	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
-	 * with its EGL messages in full, while EGL on the Switch 2 is new. */
+	/* What the graphics driver (OunceVK, Mesa) says goes to stderr: into the log. */
 	static const devoptab_t dotab_log = { .name = "log", .write_r = stderr_to_log };
 
 	nx_log_file = fopen(GX_DIR "/log.txt", "w");
@@ -233,7 +232,6 @@ void nx_log_open(void)
 			host_log("gx: no thread for the log: it is written once it is full or synced\n");
 	}
 	devoptab_list[STD_ERR] = &dotab_log;
-	setenv("EGL_LOG_LEVEL", "debug", 1);
 	/* NVK's own errors, with the stage the GPU failed to open at. */
 	setenv("NVK_DEBUG", "errors", 1);
 }

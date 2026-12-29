@@ -3,14 +3,15 @@
 # Builds gx for the Switch 2: nx2-stremio.nro, in /work/gx-nx2.
 # ICON (a JPEG of 256 x 256) is the program's.
 #
-# It builds with libounce (libnx for the Switch 2) and OunceVK (its EGL and
-# GLES) from ounce-devkit (https://github.com/ouncebrew/ounce-devkit), in a
+# It builds with libounce (libnx for the Switch 2) and OunceVK (its
+# Vulkan) from ounce-devkit (https://github.com/ouncebrew/ounce-devkit), in a
 # container made from that repository's Dockerfile. The kernel and the objects
 # are in /work/linux-nx2 and /work/gx-nx2.
 #
 # FFMPEG: a folder with an FFmpeg of one's own (include, lib) to link in place
 # of the portlibs'.
 # EMPTY_DISK: the disk for the app's data at the first start, as a gzip file.
+# SHADERS: a folder with what build/shaders.sh made of shaders/.
 # START_FONT_MEDIUM, START_FONT_REGULAR: the start screen's, TrueType files.
 # GX_VERSION: another version than version.h's, for a test of update.c.
 set -eu
@@ -65,14 +66,13 @@ cat "$SRC/lkl/virtio-defer.c" >>"$OUT/lkl/virtio.c"
 sed -i "s/^#define VIRTIO_REQ_MAX_BUFS.*/#define VIRTIO_REQ_MAX_BUFS 130/" "$OUT/lkl/virtio.h"
 
 PORTLIBS=$DEVKITPRO/portlibs/switch
-# OunceVK's EGL and GLES are in portlibs/switch2; the rest of the portlibs
+# OunceVK is in portlibs/switch2; the rest of the portlibs
 # (FFmpeg, curl, FreeType...) are the Switch's, which need only the C library
 # and libnx (libounce here).
 LIBNX=$DEVKITPRO/libounce
 GLLIBS=$DEVKITPRO/portlibs/switch2
 CPU=$(sed -n 's/^SWITCH2_CPU[[:space:]]*:=[[:space:]]*//p' "$LIBNX/switch2_cpu.mk")
 PLATFORM="-D__SWITCH__ -D__SWITCH2__ -I$GLLIBS/include"
-GL_LINK="-lEGL -lGLESv2 -lglapi"
 # libounce_core, not libounce (-lnx): libounce's start hands the whole
 # heap to its own allocator (mimalloc) and leaves fake_heap_start at
 # fake_heap_end, and the guest's pool, carved out of that heap by
@@ -110,10 +110,10 @@ ARCH="$CPU -mtp=soft -fPIE"
 # The arena is as large as on the PC if the console has that much to reserve.
 CFLAGS="-g -O2 -Wall -ffunction-sections $ARCH $PLATFORM ${GX_1080P:+-DGX_1080P} -DGX_VERSION=\"$VERSION\" -DGX_ARENA_SIZE=$ARENA -DEMPTY_DISK=\"${EMPTY_DISK:?}\" \
 	-DSTART_FONT_MEDIUM=\"${START_FONT_MEDIUM:?}\" -DSTART_FONT_REGULAR=\"${START_FONT_REGULAR:?}\" \
-	-I$LIBNX/include ${FFMPEG:+-I$FFMPEG/include} -I$PORTLIBS/include -I$PORTLIBS/include/freetype2 -I$OUT/include -I$SRC/nx -I$SRC \
+	-I$LIBNX/include ${FFMPEG:+-I$FFMPEG/include} -I$PORTLIBS/include -I$PORTLIBS/include/freetype2 -I$OUT/include -I${SHADERS:?} -I$SRC/nx -I$SRC \
 	-iquote $OUT/lkl"
 objs=
-for f in "$SRC"/tramp.S "$SRC"/data.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/wl.c "$SRC"/video.c "$SRC"/video_nx2.c "$SRC"/rgb10.c "$SRC"/picture.c "$SRC"/pace.c "$SRC"/beam.c "$SRC"/splash.c "$SRC"/update.c "$SRC"/nx/*.c \
+for f in "$SRC"/tramp.S "$SRC"/data.S "$SRC"/nx/exception.S "$SRC"/gmem.c "$SRC"/gmem_low.c "$SRC"/gelf.c "$SRC"/gsys.c "$SRC"/print.c "$SRC"/nat.c "$SRC"/wl.c "$SRC"/video.c "$SRC"/video_nx2.c "$SRC"/rgb10.c "$SRC"/picture.c "$SRC"/draw.c "$SRC"/pace.c "$SRC"/beam.c "$SRC"/splash.c "$SRC"/update.c "$SRC"/nx/*.c \
 	"$OUT"/lkl/iomem.c "$OUT"/lkl/jmp_buf.c \
 	"$OUT"/lkl/utils.c "$OUT"/lkl/virtio.c "$OUT"/lkl/virtio_net.c "$OUT"/lkl/virtio_blk.c \
 	"$OUT"/lkl/net.c "$OUT"/lkl/fs.c; do
@@ -126,11 +126,11 @@ done
 sed 's|^\t\.eh_frame  .*|\t.eh_frame : { KEEP(*crtbegin.o(.eh_frame)) KEEP(*crtend.o(.eh_frame)) } :rodata\n\t/DISCARD/ : { *(.eh_frame .eh_frame.*) }|' \
 	"$LIBNX/switch.ld" >"$OUT/switch.ld"
 sed "s|%:getenv(DEVKITPRO [^)]*switch.ld)|$OUT/switch.ld|" "$LIBNX/switch.specs" >"$OUT/switch.specs"
-# Mesa is C++ inside.
+# OunceVK is C++ inside.
 ${CROSS}g++ -specs="$OUT/switch.specs" -g $ARCH -Wl,-Map,"$OUT/gx.map" -Wl,--wrap=lkl_syscall \
 	$objs "$OUT/lkl-nro.o" ${FFMPEG:+-L$FFMPEG/lib} -L$GLLIBS/lib -L$PORTLIBS/lib -L$LIBNX/lib \
 	-lavcodec -ldav1d -lavutil \
-	$GL_LINK -lcurl -lfreetype -lbz2 -lpng -lz \
+	-lvulkan -lcurl -lfreetype -lbz2 -lpng -lz \
 	$NX_LINK -lm -o "$OUT/gx.elf"
 # nacptool knows twelve of the sixteen languages: the first one's name for the
 # others (Korean, both kinds of Chinese and Brazilian Portuguese) too.

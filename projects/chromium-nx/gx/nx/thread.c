@@ -148,17 +148,17 @@ int nx_thread_start(void (*fn)(void *), void *arg, size_t stack)
 }
 
 /* Threads that libraries start with pthread_create() and no stack size
- * (the GL driver's shader compilers) get 128 KB from libounce: 1 MB here,
+ * (the graphics driver's, say) get 128 KB from libounce: 1 MB here,
  * for the reason of THREAD_STACK. build-nx.sh links with
  * --wrap=__syscall_thread_create. */
 struct __pthread_t;
 int __real___syscall_thread_create(struct __pthread_t **thread, void *(*func)(void *), void *arg,
 				   void *stack_addr, size_t stack_size);
 
-/* A library's thread (the GL driver's, the video decoder's) runs on any of
+/* A library's thread (the graphics driver's, the video decoder's) runs on any of
  * the cores, as ours do: libnx starts it on the program's first core alone,
- * where all of them then took turns. The GL driver gives the screen its
- * pictures from a thread of its own, which goes before the guest's and the
+ * where all of them then took turns. The graphics driver may give the GPU its
+ * work from a thread of its own, which goes before the guest's and the
  * video decoder's, as wl_thread() does. */
 struct library_thread {
 	void *(*func)(void *);
@@ -167,7 +167,7 @@ struct library_thread {
 };
 
 static const char library[] = "library";
-Handle nx_opening_screen;          /* the thread in screen_open() */
+Handle nx_screen_thread;               /* the one that draws (screen.c) */
 static u64 library_ns;                 /* processor time of those that ended */
 
 static void *library_thread_start(void *p)
@@ -221,7 +221,7 @@ int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
 		return __real___syscall_thread_create(thread, func, arg, stack_addr, stack_size);
 	t->func = func;
 	t->arg = arg;
-	t->first = threadGetCurHandle() == nx_opening_screen;
+	t->first = threadGetCurHandle() == nx_screen_thread;
 	ret = __real___syscall_thread_create(thread, library_thread_start, t, stack_addr, stack_size);
 	if (ret)
 		free(t);
