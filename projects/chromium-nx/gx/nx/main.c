@@ -8,6 +8,7 @@
  *   nx2-stremio.img       the root: everything that the guest runs
  *   stremio-data.ext4     its /root, which lasts
  *   log.txt               everything gx and the guest print
+ *   log-before.txt        the one of the start before
  *   programs.txt          other command lines, one a line, for the debug menu,
  *                         under the name in brackets if one starts with it.
  *                         What can come before the program: see read_options()

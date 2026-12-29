@@ -60,7 +60,7 @@ To update by hand, copy the `switch` folder from the new download over the old o
 
 - If a 4K film stutters, it's probably HEVC. Try a smaller file, or one in H.264 or AV1.
 - If the first download keeps failing, get [the app](https://dl.strem.io/android/v1.14.1-androidTV/com.stremio.one-1.14.1-104545729-arm64-v8a.apk) on another device and save it as `/switch/nx2-stremio/stremio.apk`.
-- The log is `/switch/nx2-stremio/log.txt`. Each launch overwrites it, so copy it before you start Stremio again. It includes server names, but no keys, links or titles.
+- The log is `/switch/nx2-stremio/log.txt`. The log of the launch before that is next to it, `log-before.txt`. They include server names, but no keys, links or titles.
 
 ## Planned
 

@@ -225,6 +225,9 @@ void nx_log_open(void)
 	/* What the graphics driver (OunceVK, Mesa) says goes to stderr: into the log. */
 	static const devoptab_t dotab_log = { .name = "log", .write_r = stderr_to_log };
 
+	/* How it ended last time is often known only from there. */
+	remove(GX_DIR "/log-before.txt");
+	rename(GX_DIR "/log.txt", GX_DIR "/log-before.txt");
 	nx_log_file = fopen(GX_DIR "/log.txt", "w");
 	if (nx_log_file) {
 		setvbuf(nx_log_file, NULL, _IOFBF, 64 << 10);
