@@ -370,98 +370,96 @@ PangoLayout *android_paint_create_layout(JNIEnv *env, struct AndroidPaint *paint
 }
 
 /*
- * The outline of a text, in pieces, which belongs to its layout. GTK draws a stroke
- * with the processor and keeps it on the GPU for as long as it gets the same path,
- * but only if it has at most 256 pixels each way: a line of subtitles in one piece
- * was drawn anew for every picture.
+ * The outline of a text. GTK draws a stroke with the processor, and keeps it on the GPU for as long as it
+ * gets the same path. So each letter of a font has one path, wherever it is used: subtitles can have signs
+ * in them as drawings, of which the app shows the numbers, tens of thousands of letters at once.
  */
-#define PIECE 64 /* wide; a letter may be wider */
-struct outline {
-	guint serial; /* the layout's then */
-	GPtrArray *pieces;
-	GskPathBuilder *builder;
-	float left;
-};
+typedef struct {
+	PangoRenderer parent_instance;
+	GtkSnapshot *snapshot;
+	const GskStroke *stroke;
+	GdkRGBA color;
+} OutlineRenderer;
+typedef PangoRendererClass OutlineRendererClass;
+G_DEFINE_TYPE(OutlineRenderer, outline_renderer, PANGO_TYPE_RENDERER)
 
-static void outline_free(gpointer data)
+static GskPath *glyph_path(PangoFont *font, PangoGlyph glyph)
 {
-	struct outline *outline = data;
-	g_ptr_array_unref(outline->pieces);
-	g_free(outline);
-}
-
-static void end_piece(struct outline *outline)
-{
-	if (outline->builder)
-		g_ptr_array_add(outline->pieces, gsk_path_builder_free_to_path(outline->builder));
-	outline->builder = NULL;
-}
-
-static gboolean add_to_outline(GskPathOperation op, const graphene_point_t *points, gsize n, float weight, gpointer data)
-{
-	struct outline *outline = data;
-	/* each part of a letter begins with a move */
-	if (op == GSK_PATH_MOVE && outline->builder && fabsf(points[0].x - outline->left) > PIECE)
-		end_piece(outline);
-	if (!outline->builder) {
-		outline->builder = gsk_path_builder_new();
-		outline->left = points[0].x;
+	GHashTable *paths = g_object_get_data(G_OBJECT(font), "outlines");
+	if (!paths) {
+		paths = g_hash_table_new_full(NULL, NULL, NULL, (GDestroyNotify)gsk_path_unref);
+		g_object_set_data_full(G_OBJECT(font), "outlines", paths, (GDestroyNotify)g_hash_table_unref);
 	}
-	switch (op) {
-		case GSK_PATH_MOVE:
-			gsk_path_builder_move_to(outline->builder, points[0].x, points[0].y);
-			break;
-		case GSK_PATH_CLOSE:
-			gsk_path_builder_close(outline->builder);
-			break;
-		case GSK_PATH_LINE:
-			gsk_path_builder_line_to(outline->builder, points[1].x, points[1].y);
-			break;
-		case GSK_PATH_QUAD:
-			gsk_path_builder_quad_to(outline->builder, points[1].x, points[1].y, points[2].x, points[2].y);
-			break;
-		case GSK_PATH_CUBIC:
-			gsk_path_builder_cubic_to(outline->builder, points[1].x, points[1].y, points[2].x, points[2].y, points[3].x, points[3].y);
-			break;
-		case GSK_PATH_CONIC:
-			gsk_path_builder_conic_to(outline->builder, points[1].x, points[1].y, points[2].x, points[2].y, weight);
-			break;
-	}
-	return TRUE;
-}
+	GskPath *path = g_hash_table_lookup(paths, GUINT_TO_POINTER(glyph));
+	if (path)
+		return path;
 
-static const GPtrArray *layout_outline(PangoLayout *layout)
-{
-	struct outline *outline = g_object_get_data(G_OBJECT(layout), "outline");
-	if (outline && outline->serial == pango_layout_get_serial(layout))
-		return outline->pieces;
-
+	cairo_surface_t *nowhere = cairo_recording_surface_create(CAIRO_CONTENT_ALPHA, NULL);
+	cairo_t *cr = cairo_create(nowhere);
+	cairo_set_scaled_font(cr, pango_cairo_font_get_scaled_font(PANGO_CAIRO_FONT(font)));
+	cairo_glyph_path(cr, &(cairo_glyph_t){ glyph, 0, 0 }, 1);
+	cairo_path_t *drawn = cairo_copy_path(cr);
 	GskPathBuilder *builder = gsk_path_builder_new();
-	gsk_path_builder_add_layout(builder, layout);
+	gsk_path_builder_add_cairo_path(builder, drawn);
+	path = gsk_path_builder_free_to_path(builder);
+	cairo_path_destroy(drawn);
+	cairo_destroy(cr);
+	cairo_surface_destroy(nowhere);
+	g_hash_table_insert(paths, GUINT_TO_POINTER(glyph), path);
+	return path;
+}
+
+static void outline_renderer_draw_glyph(PangoRenderer *renderer, PangoFont *font, PangoGlyph glyph, double x, double y)
+{
+	OutlineRenderer *outline = (OutlineRenderer *)renderer;
+	if (glyph & PANGO_GLYPH_UNKNOWN_FLAG) /* a box in place of a letter that no font has */
+		return;
+	GskPath *path = glyph_path(font, glyph);
+	if (gsk_path_is_empty(path))
+		return;
+	gtk_snapshot_translate(outline->snapshot, &GRAPHENE_POINT_INIT(x, y));
+	gtk_snapshot_append_stroke(outline->snapshot, path, outline->stroke, &outline->color);
+	gtk_snapshot_translate(outline->snapshot, &GRAPHENE_POINT_INIT(-x, -y));
+}
+
+/* the lines under and through a text */
+static void outline_renderer_draw_rectangle(PangoRenderer *renderer, PangoRenderPart part, int x, int y, int width, int height)
+{
+	OutlineRenderer *outline = (OutlineRenderer *)renderer;
+	if (part == PANGO_RENDER_PART_BACKGROUND)
+		return;
+	GskPathBuilder *builder = gsk_path_builder_new();
+	gsk_path_builder_add_rect(builder, &GRAPHENE_RECT_INIT((float)x / PANGO_SCALE, (float)y / PANGO_SCALE, (float)width / PANGO_SCALE, (float)height / PANGO_SCALE));
 	GskPath *path = gsk_path_builder_free_to_path(builder);
-	outline = g_new0(struct outline, 1);
-	outline->serial = pango_layout_get_serial(layout);
-	outline->pieces = g_ptr_array_new_with_free_func((GDestroyNotify)gsk_path_unref);
-	gsk_path_foreach(path, GSK_PATH_FOREACH_ALLOW_QUAD | GSK_PATH_FOREACH_ALLOW_CUBIC | GSK_PATH_FOREACH_ALLOW_CONIC, add_to_outline, outline);
-	end_piece(outline);
+	gtk_snapshot_append_stroke(outline->snapshot, path, outline->stroke, &outline->color);
 	gsk_path_unref(path);
-	g_object_set_data_full(G_OBJECT(layout), "outline", outline, outline_free);
-	return outline->pieces;
+}
+
+static void outline_renderer_class_init(OutlineRendererClass *class)
+{
+	class->draw_glyph = outline_renderer_draw_glyph;
+	class->draw_rectangle = outline_renderer_draw_rectangle;
+}
+
+static void outline_renderer_init(OutlineRenderer *outline)
+{
 }
 
 /* in the paint's style: Stremio's subtitles are drawn a second time with a pen, for their outline */
 void android_paint_draw_layout(struct AndroidPaint *paint, GtkSnapshot *snapshot, PangoLayout *layout, const GdkRGBA *color)
 {
 	if (paint->is_stroke) {
-		const GPtrArray *pieces = layout_outline(layout);
-		GdkRGBA opaque = *color;
-		opaque.alpha = 1; /* the pieces lie over each other a little */
+		OutlineRenderer *outline = g_object_new(outline_renderer_get_type(), NULL);
+		outline->snapshot = snapshot;
+		outline->stroke = paint->gsk_stroke;
+		outline->color = *color;
+		outline->color.alpha = 1; /* the letters' outlines lie over each other a little */
 		if (color->alpha < 1)
 			gtk_snapshot_push_opacity(snapshot, color->alpha);
-		for (guint i = 0; i < pieces->len; i++)
-			gtk_snapshot_append_stroke(snapshot, pieces->pdata[i], paint->gsk_stroke, &opaque);
+		pango_renderer_draw_layout(PANGO_RENDERER(outline), layout, 0, 0);
 		if (color->alpha < 1)
 			gtk_snapshot_pop(snapshot);
+		g_object_unref(outline);
 	}
 	if (paint->is_fill)
 		gtk_snapshot_append_layout(snapshot, layout, color);
