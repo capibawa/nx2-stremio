@@ -12,8 +12,8 @@ pace() { # the time in the first is made up, the second compares every number, t
 	xargs -P3 -d'\n' -n1 bash -c < out/test/pace.sh; }
 update() { python3 test/update/test.py; }
 start() { bash test/start/run.sh; }
-screen() { bash test/screen/run.sh; }
-hevc() { nice -n 19 bash test/hevc.sh; }   # the decoder's test beside it measures time
+screen() { nice -n 19 bash test/screen/run.sh; }   # as hevc
+hevc() { nice -n 19 bash test/hevc.sh; }   # the decoder's test beside them measures time
 decoder() { bash test/films.sh && bash test/decoder/run.sh; }
 walks() { # the longest first
 	bash test/films.sh && printf '%s\n' walk.sh\ {leave,browse,osd43,pages14,set9} {home,search}.sh walk.sh\ {scroll,search14} | xargs -P${AT_ONCE:-3} -I{} bash -c 'bash test/{}'; }

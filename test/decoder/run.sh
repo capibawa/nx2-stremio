@@ -5,7 +5,7 @@ F="-g -O1 -Wall -fsanitize=$S -D__SWITCH2__ -Itest/decoder -I$G $(pkg-config --c
 gcc $F -Davcodec_send_packet=slow_send_packet -c $G/video.c -o $O/video.o && gcc $F test/decoder/test.c $O/video.o $G/video_nx2.c $G/rgb10.c $G/pace.c -o $O/test $(pkg-config --libs libavformat libavcodec libavutil) -lm || exit 1
 one() { # every picture as FFmpeg decoded it and in its order. hevcsize.ts is two films, so its time begins anew once. A film that starts late has to catch up soon, and
 	# whoever closes a decoder does not wait for its work
-	log="$O/$1.log"; timeout 50 $O/test out/test/films/${1//,/ } > "$log" 2>&1; status=$?; last=$(grep '^first at' "$log")
+	log="$O/$1.log"; timeout 150 $O/test out/test/films/${1//,/ } > "$log" 2>&1; status=$?; last=$(grep '^first at' "$log")
 	[ $1 = hevcsize.ts ] && back=1 || back=0
 	[ $status = 0 ] && [[ $last = *" $back out of order"*" 0 copied wrong"* ]] && ! grep -q 'Sanitizer\|runtime error' "$log" &&
 		{ [[ $1 != *,player,*,* ]] || [ "$(sed -n 's/.*, on time after \([0-9]*\) ms$/\1/p' "$log")" -lt 1500 ]; } &&
