@@ -369,15 +369,99 @@ PangoLayout *android_paint_create_layout(JNIEnv *env, struct AndroidPaint *paint
 	return layout;
 }
 
+/*
+ * The outline of a text, in pieces, which belongs to its layout. GTK draws a stroke
+ * with the processor and keeps it on the GPU for as long as it gets the same path,
+ * but only if it has at most 256 pixels each way: a line of subtitles in one piece
+ * was drawn anew for every picture.
+ */
+#define PIECE 64 /* wide; a letter may be wider */
+struct outline {
+	guint serial; /* the layout's then */
+	GPtrArray *pieces;
+	GskPathBuilder *builder;
+	float left;
+};
+
+static void outline_free(gpointer data)
+{
+	struct outline *outline = data;
+	g_ptr_array_unref(outline->pieces);
+	g_free(outline);
+}
+
+static void end_piece(struct outline *outline)
+{
+	if (outline->builder)
+		g_ptr_array_add(outline->pieces, gsk_path_builder_free_to_path(outline->builder));
+	outline->builder = NULL;
+}
+
+static gboolean add_to_outline(GskPathOperation op, const graphene_point_t *points, gsize n, float weight, gpointer data)
+{
+	struct outline *outline = data;
+	/* each part of a letter begins with a move */
+	if (op == GSK_PATH_MOVE && outline->builder && fabsf(points[0].x - outline->left) > PIECE)
+		end_piece(outline);
+	if (!outline->builder) {
+		outline->builder = gsk_path_builder_new();
+		outline->left = points[0].x;
+	}
+	switch (op) {
+		case GSK_PATH_MOVE:
+			gsk_path_builder_move_to(outline->builder, points[0].x, points[0].y);
+			break;
+		case GSK_PATH_CLOSE:
+			gsk_path_builder_close(outline->builder);
+			break;
+		case GSK_PATH_LINE:
+			gsk_path_builder_line_to(outline->builder, points[1].x, points[1].y);
+			break;
+		case GSK_PATH_QUAD:
+			gsk_path_builder_quad_to(outline->builder, points[1].x, points[1].y, points[2].x, points[2].y);
+			break;
+		case GSK_PATH_CUBIC:
+			gsk_path_builder_cubic_to(outline->builder, points[1].x, points[1].y, points[2].x, points[2].y, points[3].x, points[3].y);
+			break;
+		case GSK_PATH_CONIC:
+			gsk_path_builder_conic_to(outline->builder, points[1].x, points[1].y, points[2].x, points[2].y, weight);
+			break;
+	}
+	return TRUE;
+}
+
+static const GPtrArray *layout_outline(PangoLayout *layout)
+{
+	struct outline *outline = g_object_get_data(G_OBJECT(layout), "outline");
+	if (outline && outline->serial == pango_layout_get_serial(layout))
+		return outline->pieces;
+
+	GskPathBuilder *builder = gsk_path_builder_new();
+	gsk_path_builder_add_layout(builder, layout);
+	GskPath *path = gsk_path_builder_free_to_path(builder);
+	outline = g_new0(struct outline, 1);
+	outline->serial = pango_layout_get_serial(layout);
+	outline->pieces = g_ptr_array_new_with_free_func((GDestroyNotify)gsk_path_unref);
+	gsk_path_foreach(path, GSK_PATH_FOREACH_ALLOW_QUAD | GSK_PATH_FOREACH_ALLOW_CUBIC | GSK_PATH_FOREACH_ALLOW_CONIC, add_to_outline, outline);
+	end_piece(outline);
+	gsk_path_unref(path);
+	g_object_set_data_full(G_OBJECT(layout), "outline", outline, outline_free);
+	return outline->pieces;
+}
+
 /* in the paint's style: Stremio's subtitles are drawn a second time with a pen, for their outline */
 void android_paint_draw_layout(struct AndroidPaint *paint, GtkSnapshot *snapshot, PangoLayout *layout, const GdkRGBA *color)
 {
 	if (paint->is_stroke) {
-		GskPathBuilder *builder = gsk_path_builder_new();
-		gsk_path_builder_add_layout(builder, layout);
-		GskPath *path = gsk_path_builder_free_to_path(builder);
-		gtk_snapshot_append_stroke(snapshot, path, paint->gsk_stroke, color);
-		gsk_path_unref(path);
+		const GPtrArray *pieces = layout_outline(layout);
+		GdkRGBA opaque = *color;
+		opaque.alpha = 1; /* the pieces lie over each other a little */
+		if (color->alpha < 1)
+			gtk_snapshot_push_opacity(snapshot, color->alpha);
+		for (guint i = 0; i < pieces->len; i++)
+			gtk_snapshot_append_stroke(snapshot, pieces->pdata[i], paint->gsk_stroke, &opaque);
+		if (color->alpha < 1)
+			gtk_snapshot_pop(snapshot);
 	}
 	if (paint->is_fill)
 		gtk_snapshot_append_layout(snapshot, layout, color);
