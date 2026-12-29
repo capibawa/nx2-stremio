@@ -60,7 +60,7 @@ struct output {
 static GMutex outputs_lock;
 static GHashTable *outputs; // by mpv_handle
 
-static struct original_library mpv_library = { "libmpv.so", "mpv_client_name" };
+static struct original_library mpv_library = { "libmpv.so" };
 #define real(name) original(&mpv_library, name)
 #define REAL(function, type, ...) ((type (*)(__VA_ARGS__))real(#function))
 

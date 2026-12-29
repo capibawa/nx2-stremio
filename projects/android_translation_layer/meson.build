@@ -10,12 +10,7 @@ cc = meson.get_compiler('c')
 dir_base = meson.current_source_dir()
 builddir_base = meson.current_build_dir()
 libart_dep = dependency('art-standalone')
-libdl_bio_dep = [
-	cc.find_library('dl_bio')
-]
-libc_bio_dep = [
-	cc.find_library('c_bio')
-]
+bionic_dep = cc.find_library('bionic', dirs: get_option('bionic'))
 art_incdir_dep = declare_dependency(include_directories: libart_dep.get_variable(pkgconfig: 'includedir'))
 
 bootclasspath = get_option('core_jar_path')
@@ -184,7 +179,7 @@ executable('android-translation-layer', [
                                         include_directories: shared_includes_dir,
                                         install: true,
                                         dependencies: [
-                                        	dependency('gtk4'), dependency('jni'), declare_dependency(link_with: libtranslationlayer_so), libart_dep, dependency('dl'), libdl_bio_dep, libc_bio_dep, dependency('fontconfig'), upcalls_header
+                                        	dependency('gtk4'), dependency('jni'), declare_dependency(link_with: libtranslationlayer_so), libart_dep, dependency('dl'), bionic_dep, dependency('fontconfig'), upcalls_header
                                         ],
                                         link_args: [
                                         	'-rdynamic'

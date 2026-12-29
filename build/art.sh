@@ -29,7 +29,7 @@ all() { local part=$1 options=$2 s o cc; shift 2
 	done; }
 sources() { find "$@" \( -name '*.cc' -o -name '*.cpp' -o -name '*.c' \) | sort; }
 ZIP="-std=gnu++20 -DZLIB_CONST -DINCFS_SUPPORT_DISABLED=1 -Ilibziparchive/include -Ilibziparchive/incfs_support/include"
-all art "$ART -Isystem/core/libnativebridge/include" art/runtime/arch/arm64/{jni_entrypoints,memcmp16,quick_entrypoints}_arm64.S $O/gen/mterp_arm64.S \
+all art "$ART -Isystem/core/libnativebridge/include -I.." art/runtime/arch/arm64/{jni_entrypoints,memcmp16,quick_entrypoints}_arm64.S $O/gen/mterp_arm64.S \
 	$(sources art/{runtime,libartbase,libdexfile,libprofile,libartpalette,sigchainlib,openjdkjvm,libelffile/stream} $O/gen/{runtime,libartbase,libdexfile} system/core/libnativebridge)
 all art "$ZIP" $(sources libbase libziparchive); all art "-std=gnu23" $(sources system/core/liblog); all art "-std=gnu++17" $(sources libnativehelper)
 all dex2oat "$ART -include string.h -Dftruncate64=ftruncate" $(sources art/{compiler,dex2oat,libelffile/elf} $O/gen/{compiler,dex2oat}) $(ls $V/*.cc $V/aarch64/*.cc | grep -vE 'simulator|debugger')   # musl's headers lack these two
@@ -38,12 +38,12 @@ all javacore "-std=gnu++17 -Ilibcore/include -DU_USING_ICU_NAMESPACE=0" $(source
 all openjdk "-Ilibcore/include -DLINUX -D__GLIBC__ -Ilibcore/ojluni/src/main/native -Iexternal/fdlibm" $(sources libcore/ojluni/src/main/native)
 all openjdk "-D_IEEE_LIBM -fno-strict-aliasing -D__LITTLE_ENDIAN" $(sources external/fdlibm)
 exec 3>&-; ninja -f $O/build.ninja -k 0
-# libart.so shows only what the others here call, what starts Java, and Android's log for the app's libraries (bionic_translation.cfg)
+# libart.so shows only what the others here call, what starts Java, and Android's log for the app's libraries (liblog.so in image/usr/lib)
 names() { llvm-nm --format=just-symbols "$@" | grep . | sort -u; }
 comm -12 <(names -u ${objects[dex2oat]} ${objects[androidfw]} ${objects[javacore]} ${objects[openjdk]}) <(names --defined-only -g ${objects[art]}) > $O/shown
 { echo '{ global: JNI_CreateJavaVM; __android_log_*;'; sed 's/$/;/' $O/shown; echo 'local: *; };'; } > $O/libart.map
 link() { local out=$1; shift; $CXX -fuse-ld=lld -Wl,--gc-sections,--icf=safe,-z,defs -o $O/$out "$@" -L$O -L$S/usr/lib; ls -la $O/$out; }
-link libart.so -shared -Wl,-soname,libart.so,--version-script=$O/libart.map ${objects[art]} -l:libdl_bio.so.0 -l:liblz4.so.1 -lz
+link libart.so -shared -Wl,-soname,libart.so,--version-script=$O/libart.map ${objects[art]} $TOP/out/bionic/libbionic.so -l:liblz4.so.1 -lz
 link libandroidfw.so -shared -Wl,-soname,libandroidfw.so ${objects[androidfw]} -lart -lz &
 link libjavacore.so -shared -Wl,-soname,libjavacore.so ${objects[javacore]} -lart -lexpat -licuuc -licui18n -lz &
 link libopenjdk.so -shared -Wl,-soname,libopenjdk.so ${objects[openjdk]} -lart -licuuc -lz &

@@ -38,16 +38,16 @@ $L/container-%: build/containers/%/image; @docker image inspect $$(cat $<) > /de
 $L/downloads: $L/container-tools build/downloads.sh build/console/font.py image/usr/share/stremio/app; $(call in,tools,bash build/downloads.sh)
 $L/fonts: $L/downloads build/fonts.sh image/usr/share/atl/system/etc/fonts.xml $(call files,build/fonts); $(call in,tools,bash build/fonts.sh)
 $L/icu: $L/art build/icu.sh build/image/icudata.py; $(call in,tools,bash build/icu.sh)
-$L/libc: $L/container-tools build/libc.sh $(call files,src/libc); $(call in,tools,bash build/libc.sh)
+$L/bionic: $L/container-tools build/bionic.sh $(call files,projects/bionic_translation); $(call in,tools,bash build/bionic.sh)
 $L/wolfssl: $L/downloads build/wolfssl.sh $(call files,$(ART)/external/wolfssljni); $(call in,tools,bash build/wolfssl.sh)
 $L/start: $L/wolfssl build/start.sh src/start.c $(GX)/gxhost.h $(GX)/guest/gxhost.c $(GX)/guest/host_functions.h; $(call in,tools,bash build/start.sh)
-$L/art: $L/downloads build/art.sh $(filter-out %.java,$(call files,$(addprefix $(ART)/,art bionic bionic_translation external/fdlibm incfs libandroidfw libbase libcore libnativehelper libziparchive system))); $(call in,tools,bash build/art.sh)
+$L/art: $L/downloads $L/bionic build/art.sh $(filter-out %.java,$(call files,$(addprefix $(ART)/,art bionic external/fdlibm incfs libandroidfw libbase libcore libnativehelper libziparchive system))); $(call in,tools,bash build/art.sh)
 $L/corejava: $L/downloads build/corejava.sh $(filter-out %.c %.cpp %.h %.S,$(call files,$(ART)/libcore $(ART)/external)); $(call in,tools,bash build/corejava.sh)
 $L/ffmpeg-console: $L/container-console build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,console,bash build/ffmpeg.sh console)
 $L/ffmpeg-pc: $L/container-tests build/ffmpeg.sh $(call files,projects/ffmpeg src/hevc10); $(call in,tests,bash build/ffmpeg.sh pc)
 
 # the Android layer: its Java, its C; what the core library has to have for it and for the app; and the compiled Java of both libraries
-$L/layer-java: $L/downloads $L/corejava build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)
+$L/layer-java: $L/downloads $L/corejava $L/bionic build/layer.sh $(filter-out %.c %.h,$(call files,build/layer $(LAYER))); $(call in,tools,bash build/layer.sh java)
 $L/layer-c: $L/layer-java $(GX)/gxhost.h $(GX)/vulkan_functions.h $(call files,$(GX)/guest) $(filter %.c %.h,$(call files,$(LAYER)/src)); $(call in,tools,bash build/layer.sh c)
 $L/shrink: $L/art $L/wolfssl $L/layer-c build/shrink.sh $(call files,build/shrink); $(call in,tools,bash build/shrink.sh)
 out/java/core.jar: $L/shrink;   # only written when it is another
@@ -57,11 +57,11 @@ $L/compile-layer: $L/compile-core $L/layer-java; $(call in,tools,bash build/comp
 # what the console gets
 $L/shaders: $L/container-tools build/shaders.sh $(call files,$(GX)/shaders); $(call in,tools,bash build/shaders.sh)
 $L/console: $(wildcard $L/commit) $L/ffmpeg-console $L/downloads $L/shaders build/console.sh build/disk.sh $(call files,build/console $(GX)); $(call in,console,bash build/console.sh)
-$L/image: $L/fonts $L/icu $L/libc $L/start $L/layer-c $L/compile-layer $(GX)/version.h build/image.sh $(call files,image build/image); $(call in,tools,bash build/image.sh)
+$L/image: $L/fonts $L/icu $L/start $L/layer-c $L/compile-layer $(GX)/version.h build/image.sh $(call files,image build/image); $(call in,tools,bash build/image.sh)
 
 # what the tests get, and the two that need Alpine's C library or its compiler
 $L/test-java: $L/image $(call files,test/java); $(call in,tools,bash test/java/run.sh)
-$L/test-libc: $L/libc $(call files,test/libc); $(call in,tools,bash test/libc/run.sh)
+$L/test-libc: $L/bionic $(call files,test/libc); $(call in,tools,bash test/libc/run.sh)
 $L/test-gx: $L/ffmpeg-pc $L/downloads build/pc.sh $(call files,$(GX)); $(call in,tests,bash build/pc.sh)
 $L/compile-app: $L/compile-layer image/usr/share/stremio/compiler; $(call in,tools,bash build/compile.sh app)
 $L/test-server: $L/container-tests $L/downloads build/pretend.sh test/testca.py test/chain.py; $(call in,tests,bash build/pretend.sh)

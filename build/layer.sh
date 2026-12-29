@@ -6,7 +6,7 @@ copy() { rsync -a --delete --exclude=/.git --exclude=/src/api-impl-jni/generated
 case $1 in
 java)
 	rm -rf $L; mkdir -p $S; copy
-	meson setup $B $S --cross-file build/layer/cross.txt --buildtype=debugoptimized --prefix=/usr -Dgx=$PWD/projects/chromium-nx/gx \
+	meson setup $B $S --cross-file build/layer/cross.txt --buildtype=debugoptimized --prefix=/usr -Dgx=$PWD/projects/chromium-nx/gx -Dbionic=$PWD/out/bionic \
 		-Dasm_jar_path=$PWD/$D/asm.jar -Dasm_tree_jar_path=$PWD/$D/asm-tree.jar -Dgetopt_jar_path=$PWD/$D/getopt.jar -Dr8_jar_path=$PWD/$D/r8.jar -Dcore_jar_path=$PWD/out/corejava/classes.jar
 	ninja -C $B api-impl.jar ghax.jar
 	python3 -I build/layer/missing.py $D/stremio.apk $J $B/ghax.jar $B/api-impl.jar > $L/missing.txt

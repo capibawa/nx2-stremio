@@ -16,7 +16,7 @@
 
 #include "java_vm_ext.h"
 
-#include "../../bionic_translation/linker/dlfcn.h"
+#include "bionic_translation/linker/dlfcn.h"
 #include <string_view>
 
 #include "android-base/stringprintf.h"

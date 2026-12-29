@@ -1,4 +1,4 @@
-/* t LIBRARY: Android's locks as libpthread_bio has them: used first by four threads at once, and what else apps do with them */
+/* t LIBRARY: Android's locks as libbionic.so has them: used first by four threads at once, and what else apps do with them */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>

@@ -135,8 +135,8 @@ gboolean hacky_on_window_focus_changed_callback(JNIEnv *env)
 	return G_SOURCE_CONTINUE;
 }
 
-// this is exported by the shim bionic linker
-void dl_parse_library_path(const char *path, char *delim);
+// this is exported by the loader of Android's libraries
+void bionic_app_folder(const char *folder);
 
 #define REL_DEX_INSTALL_PATH              "../java/dex"
 
@@ -238,15 +238,8 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	// create lib dir
 	mkdir(app_lib_dir, DEFFILEMODE | S_IXUSR | S_IXGRP | S_IXOTH);
 
-	// Apps which extract libraries on their own can place them anywhere in app_data_dir. Therefore, we add app_data_dir/** to the
-	// BIONIC_LD_LIBRARY_PATH. While app_data_dir/lib is already matched by the wildcard, it needs to be specified again to allow loading
-	// libraries by libname from app_data_dir/lib
-	char *ld_path = getenv("BIONIC_LD_LIBRARY_PATH");
-	ld_path = (ld_path ? ld_path : "");
-	ld_path = g_strdup_printf("%s:%s**:%s", app_lib_dir, app_data_dir, ld_path);
-	// calling directly into the shim bionic linker to whitelist the app's lib dir as containing bionic-linked libraries
-	dl_parse_library_path(ld_path, ":");
-	g_free(ld_path);
+	/* Apps can also put libraries of their own elsewhere in their folder. */
+	bionic_app_folder(app_data_dir);
 
 	JNIEnv *env = create_vm(api_impl_jar, apk_classpath, framework_res_apk, api_impl_natives_dir, app_lib_dir, d->extra_jvm_options);
 
@@ -348,8 +341,6 @@ void init_cmd_parameters(GApplication *app, struct jni_callback_data *d)
 	g_application_add_main_option_entries(G_APPLICATION(app), cmd_params);
 }
 
-void init__r_debug();
-
 typedef bool(apply_path_overrides_func_type)(char **);
 void libc_bio_set_apply_path_overrides_func(apply_path_overrides_func_type *func);
 
@@ -386,9 +377,6 @@ int main(int argc, char **argv)
 	int status;
 
 	pregrow_stack();
-
-	/* this has to be done in the main executable, so might as well do it here */
-	init__r_debug();
 
 	// locale on android is always either C or C.UTF-8, and some apps might unbeknownst to them depend on that
 	// for correct functionality

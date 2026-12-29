@@ -21,7 +21,7 @@ struct libvlc_event {
 };
 typedef void (*libvlc_callback)(const struct libvlc_event *event, void *data);
 
-static struct original_library vlc = { "libvlc.so", "libvlc_get_version" };
+static struct original_library vlc = { "libvlc.so" };
 
 /* VLC would draw in 16-bit colour. Surfaces here take a video's own YUV, which is what VLC decodes to. */
 libvlc_instance_t *bionic_libvlc_new(int argc, const char *const *argv)

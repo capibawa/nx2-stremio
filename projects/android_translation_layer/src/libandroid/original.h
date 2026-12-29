@@ -6,8 +6,6 @@
  */
 struct original_library {
 	const char *name;
-	const char *symbol; // any function without a bionic_* one
 	void *handle;
-	unsigned long base;
 };
 void *original(struct original_library *library, const char *name);

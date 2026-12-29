@@ -70,10 +70,10 @@ enum { AVERROR_INVALIDDATA = -0x41444e49 };
 
 int bionic_dladdr(const void *address, Dl_info *info);
 
-static struct original_library avcodec = { "libavcodec.so", "avcodec_version" };
+static struct original_library avcodec = { "libavcodec.so" };
 #define REAL(function, type, ...) ((type (*)(__VA_ARGS__))original(&avcodec, #function))
 
-static struct original_library avutil = { "libavutil.so", "av_opt_get_int" };
+static struct original_library avutil = { "libavutil.so" };
 
 static GMutex lock;
 static GHashTable *refused; // AVCodecContext: GQueue of AVPacket, for each that ever had one
@@ -337,7 +337,7 @@ void bionic_avcodec_free_context(AVCodecContext **ctx)
  * again to be shown: those it has already go there as they are. */
 int bionic_sws_scale(void *ctx, const uint8_t *const from[], const int from_stride[], int y, int rows, uint8_t *const to[], const int to_stride[])
 {
-	static struct original_library swscale = { "libswscale.so", "swscale_version" };
+	static struct original_library swscale = { "libswscale.so" };
 	static int (*get)(void *, const char *, int, int64_t *);
 	int64_t format = -1, width = 0;
 

@@ -17,7 +17,7 @@ store $B/res/framework-res/framework-res.apk $LAYER/framework-res.apk; store $B/
 cp out/art/lib{art,androidfw}.so $S/usr/lib/art/; cp out/art/lib{javacore,openjdk}.so out/wolfssl/libwolfssljni.so $ART/natives/; cp out/java/core.{odex,vdex} $ART/oat/arm64/
 K=out/java/core.jar; store $K $ART/core.jar classes $(unzip -Z1 $K | python3 -I build/image/icudata.py <(aapt dump badging out/downloads/stremio.apk))
 # C libraries. ICU's is one library under two names
-cp out/start/libwolfssl.so.47 $S/usr/lib/; cp out/libc/shim.so $S/usr/lib/libcshim.so.0; cp out/libc/pthread.so $S/usr/lib/libpthread_bio.so.0
+cp out/start/libwolfssl.so.47 $S/usr/lib/; cp out/bionic/libbionic.so $S/usr/lib/
 V=$(basename $A/usr/lib/libicuuc.so.??); cp out/icu/libicuuc.so $S/usr/lib/$V; ln -s $V $S/usr/lib/${V/uc/i18n}
 # Alpine's: the C library, which is the loader, too; how fonts are chosen; whom TLS trusts; time zones; the settings that GTK asks for; its keyboard layout, without which it stops, and what
 # gx's (keymap.xkb) is made of: xkbcli compile-keymap --verbose names them
