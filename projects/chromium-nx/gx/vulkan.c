@@ -410,6 +410,16 @@ int vulkan_commit(uint32_t surface)
 	return new;
 }
 
+/* Closed before so many pictures, but with some: that works too, and the next
+ * start is not to do without. */
+void vulkan_leave(void)
+{
+	int shown = __atomic_load_n(&pictures, __ATOMIC_RELAXED);
+
+	if (shown && shown < TRIED)
+		host_trial_end(TRIAL);
+}
+
 int vulkan_window(const struct vulkan_place *places, int count, int width, int height)
 {
 	struct draw_layer layers[DRAW_LAYERS];

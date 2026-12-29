@@ -416,6 +416,7 @@ int main(int argc, char **argv)
 	}
 	/* Not when the HOME menu closes us: it waits for the process to end. */
 	to_menu = __atomic_load_n(&nx_quit_wanted, __ATOMIC_SEQ_CST);
+	vulkan_leave();
 	/* The program first: asked to close, it writes what it was keeping in
 	 * memory and ends by itself. */
 	wl_close();
