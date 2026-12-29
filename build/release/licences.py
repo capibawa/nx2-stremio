@@ -1,6 +1,6 @@
 # licences.py TEXT INSTALLED IMAGE: TEXT with @TABLE@ replaced by Alpine's packages (apk's database INSTALLED) that have a file in the folder IMAGE
 import os,subprocess,sys
-ours={'art_standalone','android-translation-layer','libopensles-standalone'}   # what this repository makes in place of these has their files' names
+ours={'art_standalone','bionic_translation','android-translation-layer','libopensles-standalone'}   # what this repository makes in place of these has their files' names
 
 def real(path):
     # neither missing nor one of the empty libraries that build/image/libraries.py makes

@@ -12,7 +12,7 @@ The build runs in containers with fixed versions of all tools and packages, so t
 
 | Folder | Contents |
 | --- | --- |
-| `projects/` | chromium-nx (the Linux layer), the Android Translation Layer, art_standalone (Android's runtime) and FFmpeg, with our changes |
+| `projects/` | chromium-nx (the Linux layer), the Android Translation Layer, art_standalone (Android's runtime), bionic_translation (the loader of Android's libraries) and FFmpeg, with our changes |
 | `src/` | The port's own programs, such as `start.c`, which downloads and launches Stremio |
 | `image/` | The files of the image that are written by hand, in the folders they have there |
 | `build/` | Build scripts and containers |
