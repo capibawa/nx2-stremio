@@ -1,6 +1,10 @@
 # Licences
 
-These are the components of a build and their licences. The full licence texts are in this folder. The release's `source-code-for-developers.tar` contains the source of the port's own code and of every component under the GPL, LGPL or MPL. Stremio's app is not part of a build: the console downloads it from Stremio.
+This page lists every component of a build and its licence. The full licence texts are in this folder.
+
+The source of the port's own code, and of every component under the GPL, LGPL or MPL, is in the release's `source-code-for-developers.tar`.
+
+Stremio's app isn't listed because it isn't part of a build. The console downloads it from Stremio.
 
 ## Modified or bundled components
 
@@ -30,6 +34,6 @@ These are the components of a build and their licences. The full licence texts a
 
 ## Alpine Linux packages
 
-These packages are unmodified, except for one function in musl, and ICU, which includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports).
+These packages are as Alpine built them, with two exceptions: one function in musl is changed, and ICU includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports) that a package was built from.
 
 @TABLE@
