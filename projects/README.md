@@ -1,6 +1,6 @@
 # Projects
 
-These projects come from others and are maintained here, with changes to run Stremio on the Switch 2 and only the files that the port uses. All changes have been made since December 2026.
+The port is built on these five projects, which other people started. We maintain our own copies here, with changes to run Stremio on the Switch 2 and only the files that the port uses. All changes have been made since December 2026.
 
 | Folder | From | Version | Licence |
 | --- | --- | --- | --- |
@@ -10,8 +10,22 @@ These projects come from others and are maintained here, with changes to run Str
 | `bionic_translation` | [bionic_translation](https://gitlab.com/android_translation_layer/bionic_translation) | 764bd6c | Apache-2.0, except for `linker/linker.c` (BSD-2-Clause) |
 | `ffmpeg` | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | 9.1 | LGPL-2.1-or-later |
 
-Each project was added unchanged first, in the commit `chore: add NAME VERSION` (art_standalone in three: the rest of its runtime and Java's core library came later). To see the changes since, run `git diff --diff-filter=d COMMIT HEAD -- projects/NAME` with that commit. Without `--diff-filter=d`, it also shows the files that were removed.
+## See what we changed
 
-`bionic_translation` opens the app's own libraries, which are made for Android. It is mostly rewritten: upstream's works with any app, on four processors and two C libraries, and this one only has what Stremio's libraries need. `make` says so if a new version of the app needs more.
+Each project was first added unchanged, in a commit called `chore: add NAME VERSION`. To see what has changed since, find that commit and run:
 
-Two of upstream's changes to `art_standalone` are left out: they let the runtime make lambdas (cf07335, db13386). Here the compiler of Java's core library, D8, writes them out as classes.
+```sh
+git diff --diff-filter=d COMMIT HEAD -- projects/NAME
+```
+
+This hides the files that were removed. To see those too, leave out `--diff-filter=d`.
+
+`art_standalone` was added in three commits, because the rest of its runtime and Java's core library came later.
+
+## bionic_translation
+
+This project opens the app's own libraries, which are made for Android. Upstream's version works with any app, on four processors and two C libraries. Ours is mostly rewritten and only has what Stremio's libraries need. If a new version of the app needs more, `make` says so.
+
+## art_standalone
+
+We left out two of upstream's changes, cf07335 and db13386, which let the runtime make lambdas. We don't need them, because D8, which compiles Java's core library here, writes lambdas out as classes.

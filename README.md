@@ -1,6 +1,6 @@
 # Stremio for Switch 2
 
-The official Stremio app for Android TV, running natively on a Switch 2 with kaiHEN. This is an unofficial port, not made or supported by Stremio.
+This is the official Stremio app for Android TV, running natively on a Switch 2 with kaiHEN. The port is unofficial: Stremio didn't make it and doesn't support it.
 
 **[Download the latest version](https://github.com/capibawa/nx2-stremio/releases/latest)**
 
@@ -12,20 +12,21 @@ Films shown: Big Buck Bunny, Sintel and others by the Blender Foundation, CC BY.
 
 ## Features
 
-- Hardware decoding for H.264, AV1 and VP9 up to 4K
+- Hardware decoding for H.264, AV1 and VP9, up to 4K
 - HDR output
-- Up to 4K when docked, matching your TV, and 1080p in handheld mode
+- Up to 4K when docked, to match your TV, and 1080p in handheld mode
 - VRR frame pacing in handheld mode, up to 120 Hz
 - 5.1 surround sound
 - Built-in updates
 
 ## Install
 
-1. Download `nx2-stremio-<version>.zip` from the [latest release](https://github.com/capibawa/nx2-stremio/releases/latest) and copy its `switch` folder to the root of your SD card. You need 500 MB of free space.
-2. Hold R while launching a Switch 2 game to open the homebrew menu, then start Stremio. The first launch downloads the app (75 MB).
-3. Sign in with your phone or computer, using the QR code or the link on the screen.
+1. Make sure your SD card has 500 MB of free space.
+2. Download `nx2-stremio-<version>.zip` from the [latest release](https://github.com/capibawa/nx2-stremio/releases/latest) and copy the `switch` folder inside it to the root of the card.
+3. Hold R while you launch a Switch 2 game. This opens the homebrew menu, where you can start Stremio. The first time, it downloads the Stremio app itself (75 MB), so the console needs to be online.
+4. Sign in on your phone or computer, with the QR code or the link on the screen.
 
-The default language is English. You can change it in Stremio's settings.
+Stremio starts in English. You can pick another language in its settings.
 
 ## Buttons
 
@@ -36,44 +37,58 @@ The default language is English. You can change it in Stremio's settings.
 | B | Back |
 | X | Play or pause |
 | L, ZL / R, ZR | Rewind / fast-forward |
-| + | Close Stremio; play or pause during a film |
+| + | Close Stremio; during a film, play or pause |
 
-The touch screen works too.
+You can also use the touch screen.
 
 ## Playback
 
-- H.264, AV1 and VP9 are decoded in hardware up to 4K, including 10-bit AV1 and VP9. VP8 is limited to 1080p.
-- HEVC (H.265), 10-bit H.264 and older formats like DivX are decoded on the CPU. HEVC plays in 4K at 24 fps, but high-bitrate remuxes may drop frames.
-- HDR10 and HLG films play in HDR if your screen supports it. Dolby Vision films play as HDR10.
-- For 5.1, set the TV sound to surround in the console's settings. Dolby and DTS are decoded on the console, so passthrough isn't possible.
-- Trailers and web links show a QR code to scan with your phone.
+The console decodes H.264, AV1 and VP9 in hardware up to 4K, including 10-bit AV1 and VP9. It does the same for VP8, but only up to 1080p.
 
-You can change the player in Stremio's settings or during playback. The default one (ExoPlayer) is the best choice for most films, and the only one with the right colours for Dolby Vision profile 5. VLC handles styled subtitles (SSA/ASS) best: the default player draws lines on top of each other when two people talk at once, and signs as text. MPV is a fallback for files the others can't play.
+HEVC (H.265), 10-bit H.264 and older formats like DivX have to be decoded on the CPU. HEVC still plays in 4K at 24 fps, but a high-bitrate remux may drop frames.
+
+HDR10 and HLG films play in HDR if your screen supports it. Dolby Vision films play as HDR10.
+
+To get 5.1, set the TV sound to surround in the console's settings. Dolby and DTS are decoded on the console, so passthrough to a receiver isn't possible.
+
+Trailers and web links don't open on the console. You get a QR code to scan with your phone instead.
+
+### Choosing a player
+
+Stremio comes with three players. You can switch between them in its settings or while a film is playing.
+
+The default is ExoPlayer, and it's the best choice for most films. It's also the only one that gets the colours right in Dolby Vision profile 5.
+
+If a film has styled subtitles (SSA/ASS), use VLC, which handles them best. ExoPlayer shows signs as text, and when two people talk at once it draws their lines on top of each other.
+
+MPV is a fallback for files that the other two can't play.
 
 ## Updates
 
-Stremio checks for a new version while it's open and offers it the next time you start it. Press A to install it. If the new version doesn't start, open Stremio again and it will offer to go back to the old one.
+Stremio looks for a new version while it's open, and offers it the next time you start it. Press A to install it. If the new version doesn't start, open Stremio again and it will offer to go back to the old one.
 
-To update by hand, copy the `switch` folder from the new download over the old one. This also fixes an interrupted update. You stay signed in either way.
+You can also update by hand: download the new version and copy its `switch` folder over the old one. Do this too if an update was interrupted. You stay signed in either way.
 
 ## Troubleshooting
 
 - If a 4K film stutters, it's probably HEVC. Try a smaller file, or one in H.264 or AV1.
-- If the first download keeps failing, get [the app](https://dl.strem.io/android/v1.14.1-androidTV/com.stremio.one-1.14.1-104545729-arm64-v8a.apk) on another device and save it as `/switch/nx2-stremio/stremio.apk`.
-- The log is `/switch/nx2-stremio/log.txt`. The log of the launch before that is next to it, `log-before.txt`. They include server names, but no keys, links or titles.
+- If the first download keeps failing, get [the app](https://dl.strem.io/android/v1.14.1-androidTV/com.stremio.one-1.14.1-104545729-arm64-v8a.apk) on another device and save it on the SD card as `/switch/nx2-stremio/stremio.apk`.
+- The log is `/switch/nx2-stremio/log.txt`, and `log-before.txt` next to it is from the launch before. Both include server names, but no keys, links or titles.
 
 ## Planned
 
 - Hardware decoding for HEVC, if homebrew can access it
-- In-app trailers
+- Trailers inside the app
 
 ## How it works
 
-The app's ARM64 code runs directly on the CPU, without emulation. The [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer) provides the parts of Android it needs, and [chromium-nx](https://github.com/shodowlo/chromium-nx) provides the Linux layer underneath. The app itself isn't modified, and is only updated with new versions of this port.
+The app's code is made for ARM64 processors like the one in the Switch 2, so it runs directly on the CPU, without emulation. The [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer) provides the parts of Android that Stremio needs, and [chromium-nx](https://github.com/shodowlo/chromium-nx) provides the Linux layer underneath.
 
-To build the port yourself or contribute, see [BUILDING.md](https://github.com/capibawa/nx2-stremio/blob/main/BUILDING.md).
+The app itself isn't modified. A newer Stremio only arrives with a new version of this port.
+
+If you want to build the port yourself or contribute to it, start with [BUILDING.md](https://github.com/capibawa/nx2-stremio/blob/main/BUILDING.md).
 
 ## Sharing
 
 - **Never share a `stremio-data.ext4` that you have used.** It contains your login and your add-ons' keys.
-- If you redistribute this download, the GPL requires you to offer the release's `source-code-for-developers.tar` alongside it. `licences/README.md` lists every component and its licence.
+- If you pass this download on to others, the GPL requires you to offer the release's `source-code-for-developers.tar` alongside it. Every component and its licence is listed in `licences/README.md`.
