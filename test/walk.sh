@@ -16,6 +16,7 @@ for walk in "$@"; do began=$SECONDS W=${walk%:*} EACH=${walk#$W}; EACH=${EACH#:}
 	elif grep -a -q 'did not close by itself' $R/log; then result="stayed open when asked to close"
 	elif [ $n = 0 ]; then result="no pictures"
 	elif [[ $W = @(leave|vlc|osd43|vulkan) && ! -s $R/audio.raw ]]; then result="no film played"
+	elif [[ $W = vlc ]] && ! grep -a -q 'I/FilmServer.*a film of' $R/log; then result="VLC got the film by itself"
 	elif [[ $W = @(leave|vlc) && $(grep -a -c 'decoder . opened' $R/log) != $(grep -a -c 'decoder . closed' $R/log) ]]; then result="a decoder stayed open"
 	elif [[ $W = @(leave|vlc|osd43|vulkan) ]] && grep -a -q 'Playback error' $R/log; then result="the player failed"
 	else result=; fi
