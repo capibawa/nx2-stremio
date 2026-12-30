@@ -1,6 +1,6 @@
 # Sandbox only: a proxy that answers Stremio's login and account calls with a made-up user, and passes the
 # rest on: to the proxy at upstream-port of this machine, or by itself with 0. usage: stremio.py port upstream-port login-after-seconds [1|addon: send an announcement]
-import asyncio,base64,os,re,ssl,json,struct,sys,time,zlib
+import asyncio,base64,mmap,os,re,ssl,json,struct,sys,time,zlib
 UP=int(sys.argv[2]); D='out/test/server/'; T0=time.time()
 ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(D+'s.pem',D+'s.key')
 video=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); video.load_cert_chain(D+'chain.pem',D+'chain.key')   # chain.py
@@ -66,7 +66,8 @@ async def serve(r,w,host):
             print(f'{time.time()-T0:6.1f} {path} for {agent}',flush=True)
             if f=='none.mp4' and re.search(os.environ.get('NONE_FOR','$^'),agent): f=os.environ.get('H264','h264.mp4')   # missing, but not for these players
             if not os.path.exists('out/test/films/'+f) or re.search(os.environ.get('MISSING_FOR','$^'),agent): w.write(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n'); await w.drain(); continue
-            data=open('out/test/films/'+f,'rb').read(); size=len(data)
+            with open('out/test/films/'+f,'rb') as film: data=mmap.mmap(film.fileno(),0,access=mmap.ACCESS_READ)   # not read: a connection holds on to it
+            size=len(data)
             first,last=next(((int(m[1]),int(m[2] or size-1)) for x in L if (m:=re.match(r'(?i)range: *bytes=(\d+)-(\d*)',x))),(0,size-1))
             print(f'{time.time()-T0:6.1f} {path} {first}-{last}',flush=True)
             w.write(b'HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Range: bytes %d-%d/%d\r\nContent-Length: %d\r\n\r\n'%(first,last,size,last+1-first))
