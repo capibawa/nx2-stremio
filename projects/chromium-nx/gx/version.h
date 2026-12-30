@@ -6,5 +6,5 @@
  * major.minor.patch: patch for fixes, minor for what is new.
  */
 #ifndef GX_VERSION
-#define GX_VERSION "1.2.1"
+#define GX_VERSION "1.3.0"
 #endif
