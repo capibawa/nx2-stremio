@@ -9,7 +9,7 @@ import javax.net.ssl.HttpsURLConnection;
 
 /**
  * Connections for "https" addresses: java.net.URL finds this class through the property java.protocol.handler.pkgs
- * (Context.createApplication()). They are Android's, but for large files see PartsStream.
+ * (Context.createApplication()). They are Android's, but for films see Connection.
  */
 public final class Handler extends URLStreamHandler {
 	private static final URLStreamHandler ANDROIDS = androids();

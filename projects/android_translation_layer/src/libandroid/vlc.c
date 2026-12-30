@@ -4,7 +4,11 @@
  * The linker takes functions named bionic_* in place of the library's own.
  */
 #include <glib.h>
+#include <jni.h>
 
+// FIXME: put the header in a common place
+#include "../api-impl-jni/defines.h"
+#include "../api-impl-jni/util.h"
 #include "original.h"
 
 typedef struct libvlc_instance_t libvlc_instance_t;
@@ -34,6 +38,19 @@ libvlc_instance_t *bionic_libvlc_new(int argc, const char *const *argv)
 			args[i] = "YV12";
 	}
 	return real(argc, args);
+}
+
+/* What VLC gets from the internet it gets through FilmServer, if it is a film. */
+libvlc_media_t *bionic_libvlc_media_new_location(libvlc_instance_t *instance, const char *address)
+{
+	libvlc_media_t *(*real)(libvlc_instance_t *, const char *) = original(&vlc, "libvlc_media_new_location");
+	JNIEnv *env = get_jni_env();
+	jstring ours = J__FilmServer__address(env, _JSTRING(address));
+	const char *chars = _CSTRING(ours);
+	libvlc_media_t *media = real(instance, chars);
+
+	(*env)->ReleaseStringUTFChars(env, ours, chars);
+	return media;
 }
 
 /* Android 5 and later are asked for MediaCodec's C functions. Here only the Java class decodes, which VLC can use too. */

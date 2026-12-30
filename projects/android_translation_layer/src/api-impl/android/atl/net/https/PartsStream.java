@@ -47,7 +47,7 @@ final class PartsStream extends InputStream {
 	private static final long WATCHED_LATER_NS = 60000000000L;  // after a second connection that did not help
 	private static final long FAST = 12 << 20;       // bytes in a second that are enough for any film
 
-	private static final ExecutorService threads = Executors.newCachedThreadPool(new ThreadFactory() {
+	static final ExecutorService threads = Executors.newCachedThreadPool(new ThreadFactory() {
 		@Override
 		public Thread newThread(Runnable task) {
 			Thread thread = new Thread(task, TAG);
@@ -77,26 +77,36 @@ final class PartsStream extends InputStream {
 	private long lateSince, lateRead;        // a part of that time: a server can be fast at first and slow then
 	private long rate;                       // its bytes in a ms, before there were two
 
-	/** The stream `in` of a connection to url (before redirects), whose request had these headers: as it is, or a PartsStream. */
-	static InputStream of(HttpsURLConnection connection, URL url, Map<String, String> headers, InputStream in) throws IOException {
+	/** Where the answer of a connection begins in its file, and the file's size, if it goes to the end and any part can be asked for; or null. */
+	static long[] range(HttpsURLConnection connection) throws IOException {
 		int code = connection.getResponseCode();
 		long start = 0;
 		long total = connection.getContentLengthLong();
 		if (code == HttpURLConnection.HTTP_PARTIAL) {
 			Matcher range = CONTENT_RANGE.matcher(String.valueOf(connection.getHeaderField("Content-Range")));
 			if (!range.matches())
-				return in;
+				return null;
 			start = Long.parseLong(range.group(1));
 			total = Long.parseLong(range.group(3));
 			if (Long.parseLong(range.group(2)) != total - 1)
-				return in;
+				return null;
 		} else if (code != HttpURLConnection.HTTP_OK || !"bytes".equals(connection.getHeaderField("Accept-Ranges"))) {
-			return in;
+			return null;
 		}
-		if (total - start < WORTH_IT || !"GET".equals(connection.getRequestMethod()) || connection.getContentEncoding() != null ||
-		    failed.contains(connection.getURL().getHost()))
+		return "GET".equals(connection.getRequestMethod()) && connection.getContentEncoding() == null ? new long[]{start, total} : null;
+	}
+
+	/** The stream `in` of a connection to url (before redirects), whose request had these headers: as it is, or a PartsStream. */
+	static InputStream of(HttpsURLConnection connection, URL url, Map<String, String> headers, InputStream in) throws IOException {
+		long[] range = range(connection);
+		if (range == null || range[1] - range[0] < WORTH_IT || failed.contains(connection.getURL().getHost()))
 			return in;
-		return new PartsStream(connection, url, headers, in, start, total);
+		return new PartsStream(connection, url, headers, in, range[0], range[1]);
+	}
+
+	/** Whether it still loads when nobody reads it. */
+	boolean goesOn() {
+		return !parts.isEmpty();
 	}
 
 	private PartsStream(HttpsURLConnection connection, URL url, Map<String, String> headers, InputStream in, long start, long end) {

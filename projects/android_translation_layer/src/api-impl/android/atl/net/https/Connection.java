@@ -8,31 +8,142 @@ import java.net.URL;
 import java.security.Permission;
 import java.security.Principal;
 import java.security.cert.Certificate;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSocketFactory;
 
-/** Android's connection, but for the stream that it gives (PartsStream). */
+/** Android's connection, but for films: what they bring is a Film's, which may also answer in its place. */
 final class Connection extends HttpsURLConnection {
+	private static final Pattern RANGE = Pattern.compile("bytes=(\\d+)-");
+
 	private final HttpsURLConnection base;
-	private final Map<String, String> headers = new LinkedHashMap<>();   // the base does not tell them once it is connected
+	private final Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);   // the base does not tell them once it is connected
 	private InputStream in;
+	private boolean begun;
+	private Map<String, List<String>> answer;        // of a film that is known; null: the base's
+	private URL address;                             // of that film
 
 	Connection(URL url, HttpsURLConnection base) {
 		super(url);
 		this.base = base;
 	}
 
+	/** Before the request: whether there is an answer without it. */
+	private boolean answered() {
+		if (begun)
+			return answer != null;
+		begun = true;
+		String range = headers.get("Range");
+		Matcher from = RANGE.matcher(String.valueOf(range));
+		if (!"GET".equals(base.getRequestMethod()) || (range != null && !from.matches()))
+			return false;
+		Film film = Film.known(url, headers);
+		if (film == null)
+			return false;
+		long at = range != null ? Long.parseLong(from.group(1)) : 0;
+		try {
+			in = film.new Reader(at);
+		} catch (IOException e) {
+			return false;                    // the base may do better, or tell why not
+		}
+		address = film.address();
+		answer = new LinkedHashMap<>();
+		answer.put(null, Collections.singletonList(range != null ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK"));
+		for (Map.Entry<String, List<String>> field : film.fields().entrySet()) {
+			if (field.getKey() != null && !field.getKey().equalsIgnoreCase("Content-Range") && !field.getKey().equalsIgnoreCase("Content-Length"))
+				answer.put(field.getKey(), field.getValue());
+		}
+		answer.put("Content-Length", Collections.singletonList(String.valueOf(film.size() - at)));
+		if (range != null)
+			answer.put("Content-Range", Collections.singletonList("bytes " + at + "-" + (film.size() - 1) + "/" + film.size()));
+		return true;
+	}
+
 	@Override
 	public InputStream getInputStream() throws IOException {
-		if (in == null)
-			in = PartsStream.of(base, url, headers, base.getInputStream());
+		if (in == null && !answered()) {
+			InputStream plain = base.getInputStream();
+			Film film = Film.of(base, url, headers);
+			in = film != null ? film.firstReader() : plain;
+		}
 		return in;
 	}
+
+	@Override
+	public void connect() throws IOException {
+		if (!answered())
+			base.connect();
+	}
+
+	@Override
+	public void disconnect() {
+		if (in instanceof Film.Reader)
+			((Film.Reader)in).close();       // the film may go on with the base
+		else
+			base.disconnect();
+	}
+
+	@Override
+	public int getResponseCode() throws IOException {
+		if (answered())
+			return answer.containsKey("Content-Range") ? HTTP_PARTIAL : HTTP_OK;
+		int code = base.getResponseCode();
+		String to = code / 100 == 3 && "GET".equals(base.getRequestMethod()) ? base.getHeaderField("Location") : null;
+		if (to != null)
+			Film.sent(url, to);
+		return code;
+	}
+
+	@Override
+	public String getResponseMessage() throws IOException {
+		return !answered() ? base.getResponseMessage() : answer.containsKey("Content-Range") ? "Partial Content" : "OK";
+	}
+
+	@Override
+	public Map<String, List<String>> getHeaderFields() {
+		return answered() ? Collections.unmodifiableMap(answer) : base.getHeaderFields();
+	}
+
+	@Override
+	public String getHeaderField(String name) {
+		if (!answered())
+			return base.getHeaderField(name);
+		for (Map.Entry<String, List<String>> field : answer.entrySet()) {
+			if (name == null ? field.getKey() == null : name.equalsIgnoreCase(field.getKey()))
+				return field.getValue().get(field.getValue().size() - 1);
+		}
+		return null;
+	}
+
+	@Override
+	public String getHeaderField(int n) {
+		if (!answered())
+			return base.getHeaderField(n);
+		return n < answer.size() ? new ArrayList<>(answer.values()).get(n).get(0) : null;
+	}
+
+	@Override
+	public String getHeaderFieldKey(int n) {
+		if (!answered())
+			return base.getHeaderFieldKey(n);
+		return n < answer.size() ? new ArrayList<>(answer.keySet()).get(n) : null;
+	}
+
+	@Override
+	public URL getURL() {
+		return answer != null ? address : base.getURL();
+	}
+
+	// URLConnection has the other ways to ask for a field.
 
 	@Override
 	public void setRequestProperty(String field, String value) {
@@ -49,8 +160,6 @@ final class Connection extends HttpsURLConnection {
 
 	// All others are the base's.
 
-	@Override public void connect() throws IOException { base.connect(); }
-	@Override public void disconnect() { base.disconnect(); }
 	@Override public boolean usingProxy() { return base.usingProxy(); }
 	@Override public String getCipherSuite() { return base.getCipherSuite(); }
 	@Override public Certificate[] getLocalCertificates() { return base.getLocalCertificates(); }
@@ -68,30 +177,13 @@ final class Connection extends HttpsURLConnection {
 	@Override public boolean getInstanceFollowRedirects() { return base.getInstanceFollowRedirects(); }
 	@Override public void setRequestMethod(String method) throws ProtocolException { base.setRequestMethod(method); }
 	@Override public String getRequestMethod() { return base.getRequestMethod(); }
-	@Override public int getResponseCode() throws IOException { return base.getResponseCode(); }
-	@Override public String getResponseMessage() throws IOException { return base.getResponseMessage(); }
 	@Override public Permission getPermission() throws IOException { return base.getPermission(); }
 	@Override public InputStream getErrorStream() { return base.getErrorStream(); }
 	@Override public OutputStream getOutputStream() throws IOException { return base.getOutputStream(); }
-	@Override public String getHeaderField(int n) { return base.getHeaderField(n); }
-	@Override public String getHeaderField(String name) { return base.getHeaderField(name); }
-	@Override public String getHeaderFieldKey(int n) { return base.getHeaderFieldKey(n); }
-	@Override public long getHeaderFieldDate(String name, long otherwise) { return base.getHeaderFieldDate(name, otherwise); }
-	@Override public int getHeaderFieldInt(String name, int otherwise) { return base.getHeaderFieldInt(name, otherwise); }
-	@Override public long getHeaderFieldLong(String name, long otherwise) { return base.getHeaderFieldLong(name, otherwise); }
-	@Override public Map<String, List<String>> getHeaderFields() { return base.getHeaderFields(); }
 	@Override public void setConnectTimeout(int ms) { base.setConnectTimeout(ms); }
 	@Override public int getConnectTimeout() { return base.getConnectTimeout(); }
 	@Override public void setReadTimeout(int ms) { base.setReadTimeout(ms); }
 	@Override public int getReadTimeout() { return base.getReadTimeout(); }
-	@Override public URL getURL() { return base.getURL(); }
-	@Override public int getContentLength() { return base.getContentLength(); }
-	@Override public long getContentLengthLong() { return base.getContentLengthLong(); }
-	@Override public String getContentType() { return base.getContentType(); }
-	@Override public String getContentEncoding() { return base.getContentEncoding(); }
-	@Override public long getExpiration() { return base.getExpiration(); }
-	@Override public long getDate() { return base.getDate(); }
-	@Override public long getLastModified() { return base.getLastModified(); }
 	@Override public Object getContent() throws IOException { return base.getContent(); }
 	@Override public Object getContent(Class[] classes) throws IOException { return base.getContent(classes); }
 	@Override public void setDoInput(boolean on) { base.setDoInput(on); }
