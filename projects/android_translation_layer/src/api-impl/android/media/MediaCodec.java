@@ -64,6 +64,7 @@ public final class MediaCodec {
 	private final ArrayDeque<Integer> freeInputs = new ArrayDeque<Integer>();
 	private final ArrayDeque<Input> queuedInputs = new ArrayDeque<Input>();
 	private boolean flushWanted;
+	private boolean emptied; // by a flush, and nothing was queued since
 
 	/* The one output: its number while it is with the app, or offered. */
 	private int outputs;
@@ -239,6 +240,7 @@ public final class MediaCodec {
 		synchronized (lock) {
 			forget();
 			flushWanted = true;
+			emptied = true;
 			if (callback == null)
 				resume();
 			lock.notifyAll();
@@ -359,6 +361,7 @@ public final class MediaCodec {
 		synchronized (lock) {
 			if (!running)
 				return;
+			emptied = false;
 			queuedInputs.add(input);
 			lock.notifyAll();
 		}
@@ -368,7 +371,9 @@ public final class MediaCodec {
 		long until = System.nanoTime() + timeoutUs * 1000;
 		synchronized (lock) {
 			while (offered == null && !formatOffered) {
-				if (!await(until, timeoutUs))
+				/* VLC's thread for pictures can come here just after another has flushed, which waits for this one before
+				 * it queues anything: neither would go on, nor the app, which waits for both when the film is left. */
+				if ((emptied && timeoutUs < 0) || !await(until, timeoutUs))
 					return INFO_TRY_AGAIN_LATER;
 			}
 			if (formatOffered) {
