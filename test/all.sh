@@ -16,7 +16,7 @@ screen() { nice -n 19 bash test/screen/run.sh; }   # as hevc
 hevc() { nice -n 19 bash test/hevc.sh; }   # the decoder's test beside them measures time
 decoder() { bash test/films.sh && bash test/decoder/run.sh; }
 walks() { # the longest first
-	bash test/films.sh && printf '%s\n' walk.sh\ {leave,browse,osd43,pages14,set9} {home,search}.sh walk.sh\ {scroll,search14} | xargs -P${AT_ONCE:-3} -I{} bash -c 'bash test/{}'; }
+	bash test/films.sh && printf '%s\n' walk.sh\ {vlc,leave,browse,osd43,pages14,set9} {home,search}.sh walk.sh\ {scroll,search14} | xargs -P${AT_ONCE:-3} -I{} bash -c 'bash test/{}'; }
 vulkan() { bash test/films.sh && bash test/vulkan.sh; }
 first() { AT_ONCE=1 nice -n 19 bash test/first.sh; }   # it compiles the app, beside the walks: with too little of the processors, an app that is well looks like one that leaks (run.sh)
 
