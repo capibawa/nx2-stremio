@@ -23,8 +23,8 @@ import javax.net.ssl.HttpsURLConnection;
  * Gives films on the internet to a player that has a network code of its own: VLC (vlc.c). It gets them from an address on this
  * machine, and so has what others get from Connection: PartsStream and Film.
  *
- * Only large files of servers that send any part of them go this way. For all else, and if anything fails before the first byte,
- * the player is sent to the real address.
+ * Only large files of servers that send any part of them go this way. For all else the player is sent to the real address. If
+ * the server fails later, the answer ends too soon, and the player asks again.
  */
 public final class FilmServer implements Runnable {
 	private static final String TAG = "FilmServer";
