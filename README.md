@@ -59,7 +59,7 @@ Stremio comes with three players. You can switch between them in its settings or
 
 The default is ExoPlayer, and it's the best choice for most films. It's also the only one that gets the colours right in Dolby Vision profile 5.
 
-If a film has styled subtitles (SSA/ASS), use VLC, which handles them best. ExoPlayer shows signs as text, and when two people talk at once it draws their lines on top of each other.
+If a film has styled subtitles (SSA/ASS), use VLC, which handles them best. ExoPlayer shows signs as text, unless you turn on *Experimental ASS subtitles support* in Stremio's settings (Playback, at the bottom), and when two people talk at once it draws their lines on top of each other either way.
 
 MPV is a fallback for files that the other two can't play.
 
