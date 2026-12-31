@@ -45,7 +45,7 @@ You can also use the touch screen.
 
 The console decodes H.264, AV1 and VP9 in hardware up to 4K, including 10-bit AV1 and VP9. It does the same for VP8, but only up to 1080p.
 
-HEVC (H.265), 10-bit H.264 and older formats like DivX have to be decoded on the CPU. HEVC still plays in 4K at 24 fps, but a high-bitrate remux may drop frames.
+HEVC (H.265), 10-bit H.264 and older formats like DivX have to be decoded on the CPU. HEVC still plays in 4K at 24 fps, even as a high-bitrate remux, but 4K at 50 or 60 fps may drop frames.
 
 HDR10 and HLG films play in HDR if your screen supports it. Dolby Vision films play as HDR10.
 
@@ -71,7 +71,7 @@ You can also update by hand: download the new version and copy its `switch` fold
 
 ## Troubleshooting
 
-- If a 4K film stutters, it's probably HEVC. Try a smaller file, or one in H.264 or AV1.
+- If a 4K film stutters, it's probably HEVC at 50 or 60 fps, or your connection is too slow for it. Try a smaller file, or one in H.264 or AV1.
 - If the first download keeps failing, get [the app](https://dl.strem.io/android/v1.14.1-androidTV/com.stremio.one-1.14.1-104545729-arm64-v8a.apk) on another device and save it on the SD card as `/switch/nx2-stremio/stremio.apk`.
 - The log is `/switch/nx2-stremio/log.txt`, and `log-before.txt` next to it is from the launch before. Both include server names, but no keys, links or titles.
 
