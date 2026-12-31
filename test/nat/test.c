@@ -30,7 +30,9 @@ static unsigned long thread_create(void (*f)(void *), void *arg)
 }
 struct lkl_host_operations lkl_host_ops = { thread_create };
 
-/* Sends of this first byte get stuck until they are let go. */
+/* Sends of this first byte get stuck until they are let go; those of a 'w' until
+ * the server sees a connection end, as if they waited for its buffers. */
+static uint64_t counted, ended;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t opened = PTHREAD_COND_INITIALIZER;
 static int stuck_byte = -1, in_there;
@@ -43,6 +45,8 @@ static ssize_t slow_send(int fd, const void *data, size_t len, int flags)
 		in_there--;
 	}
 	pthread_mutex_unlock(&gate);
+	if (len > 1 && *(const uint8_t *)data == 'w')
+		while (!__atomic_load_n(&ended, __ATOMIC_SEQ_CST)) usleep(1000);
 	return send(fd, data, len, flags);
 }
 static void set_stuck(int byte) { pthread_mutex_lock(&gate); stuck_byte = byte; pthread_cond_broadcast(&opened); pthread_mutex_unlock(&gate); }
@@ -52,7 +56,7 @@ static int stuck_now(void) { pthread_mutex_lock(&gate); int n = in_there; pthrea
 static struct lkl_netdev *nd;
 static uint64_t longest_tx, longest_rx;
 struct conn { uint16_t port; uint32_t seq, acked, ack; int open, reset, fin; uint64_t got, wrong; };
-enum { CONNS = 6 };
+enum { CONNS = 8 };
 static struct conn conns[CONNS];
 static pthread_mutex_t guest = PTHREAD_MUTEX_INITIALIZER;
 static uint16_t server_port;
@@ -137,7 +141,6 @@ static int say(struct conn *c, int first, size_t len, int ms)
 }
 
 /* ---------- the server: 'g' and any other in a line of 10 are asked for 8 MB, all else is counted ---------- */
-static uint64_t counted, ended;
 static void *serve(void *p)
 {
 	int fd = (int)(long)p; static __thread uint8_t data[65536]; ssize_t n;
@@ -172,13 +175,27 @@ int main(void)
 	CHECK(!conns[0].wrong, "%lu bytes are wrong\n", (unsigned long)conns[0].wrong);
 	CHECK(WITHIN(2000, __atomic_load_n(&counted, __ATOMIC_SEQ_CST) == 3 << 20), "the server has %lu of 3 MB\n", (unsigned long)counted);
 
-	/* A send that is stuck: nobody waits for it, the connection that loads goes on, and after two seconds others can send. */
+	/* A send that waits for a connection the guest closes after it, as in a jump
+	 * in a film: it does not take long, nothing is lost and nothing comes twice. */
+	open_one(&conns[6], 5006); open_one(&conns[7], 5007);
+	uint64_t before = __atomic_load_n(&counted, __ATOMIC_SEQ_CST);
+	since = now_ms();
+	pthread_mutex_lock(&guest); uint8_t w[600]; memset(w, 'w', sizeof(w)); give(&conns[6], TH_ACK | TH_PSH, conns[6].seq, w, sizeof(w)); give(&conns[7], TH_RST, conns[7].seq, NULL, 0); pthread_mutex_unlock(&guest);
+	CHECK(say(&conns[6], 'w', 600, 3000), "the send that waited is not acked\n");
+	CHECK(now_ms() - since < 300, "it took %lu ms\n", (unsigned long)(now_ms() - since));
+	CHECK(say(&conns[6], 'w', 1 << 20, 5000), "that connection does not go on\n");
+	CHECK(WITHIN(2000, __atomic_load_n(&counted, __ATOMIC_SEQ_CST) - before == 600 + (1 << 20)), "the server has %lu\n", (unsigned long)(counted - before));
+	__atomic_store_n(&ended, 0, __ATOMIC_SEQ_CST);
+
+	/* A send that is stuck: nobody waits for it, the connection that loads goes on, others can send, and after five seconds it is given up. */
 	open_one(&conns[2], 5002); open_one(&conns[3], 5003);
 	CHECK(say(&conns[3], 'g', 10, 2000), "the question is not acked\n");
 	set_stuck('x'); longest_tx = longest_rx = 0; since = now_ms();
 	say(&conns[2], 'x', 31, 20);
 	CHECK(WITHIN(1000, stuck_now() == 1), "nothing is stuck\n");
-	CHECK(WITHIN(4000, conns[2].reset), "the stuck connection is not given up\n");
+	CHECK(say(&conns[1], 'u', 1 << 20, 1500), "others cannot send meanwhile\n");
+	CHECK(!conns[2].reset, "it is given up too soon\n");
+	CHECK(WITHIN(STUCK_MS + 2000, conns[2].reset), "the stuck connection is not given up\n");
 	CHECK(now_ms() - since >= STUCK_MS, "it is given up too soon\n");
 	CHECK(WITHIN(8000, conns[3].got == 8 << 20 && !conns[3].wrong), "the other connection stops at %lu\n", (unsigned long)conns[3].got);
 	CHECK(say(&conns[1], 'u', 1 << 20, 5000), "others cannot send\n");

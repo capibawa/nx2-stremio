@@ -33,7 +33,7 @@ int nx_net_add(void)
 		config.sb_efficiency = 8;
 		/* A session for each call at the same time: one is always
 		 * waiting for something to arrive, and nat.c may have some that
-		 * do not come back (MAX_STUCK). */
+		 * do not come back (SENDERS). */
 		usual = config.num_bsd_sessions;
 		config.num_bsd_sessions = 8;
 		rc = socketInitialize(&config);

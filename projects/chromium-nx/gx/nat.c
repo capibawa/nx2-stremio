@@ -69,11 +69,14 @@
 #define RETRANSMIT_MS 1000
 #define CONNECT_MS 30000
 #define UDP_IDLE_MS 60000
-/* The host has not taken a segment for so long: its connection is given up, and
- * another thread sends for the others. So many threads may be stuck at once, as
- * each keeps one of the console's sessions (nx/network.c). */
-#define STUCK_MS 2000
-#define MAX_STUCK 3
+/* The host's send() can wait for what comes after it: the guest's word that it
+ * has read what another connection brought, or that it closes one. After
+ * SLOW_MS another thread goes on with that, and after STUCK_MS the connection
+ * is given up. Each of these threads keeps one of the console's sessions
+ * (nx/network.c). */
+#define SLOW_MS 30
+#define STUCK_MS 5000
+#define SENDERS 5
 
 #define TH_FIN 0x01
 #define TH_SYN 0x02
@@ -102,6 +105,7 @@ struct tcp_conn {
 	uint32_t life;                     /* which of the connections this slot has held */
 	uint64_t received;                 /* from the host, all of it */
 	int large;                         /* its socket's buffer: 1 large, -1 the host gave none */
+	struct sender *sender;             /* the one in send() for it */
 };
 
 struct udp_flow {
@@ -130,26 +134,25 @@ struct ring {
 	int head, count;
 };
 
-/* The thread that gives the host what the guest sends. */
+/* A thread that gives the host what the guest sends. */
 struct sender {
 	struct nat *nat;
+	int used;
 	struct frame frame;
 	/* While it is in send(), without nat->lock: */
-	uint32_t life;                     /* the connection's; else 0 */
-	uint64_t since;
+	uint64_t since;                    /* else 0 */
 	int close;                         /* the connection is gone, its socket is ours to close */
-	int stuck;                         /* another thread has taken over */
 };
 
 struct nat {
 	struct lkl_netdev dev;
-	pthread_mutex_t wire;              /* the rings, closing and senders: never held for long */
+	pthread_mutex_t wire;              /* the rings and closing: never held for long */
 	pthread_cond_t sent;               /* a frame of the guest's, or closing */
 	struct ring to_guest, from_guest;
 	int closing;
-	int senders, stuck;                /* threads, and how many of them are stuck */
 	pthread_mutex_t lock;              /* all below */
-	struct sender *sender;
+	struct sender senders[SENDERS], *sender;   /* the one that takes the frames */
+	int slow;                          /* times that one waited */
 	int wake_fd;                       /* a UDP socket connected to itself */
 	int room;                          /* a connection that was not read has room again */
 	uint64_t said_at, looked_at;       /* for the line about the speed */
@@ -326,8 +329,8 @@ static void tcp_free(struct nat *nat, struct tcp_conn *c)
 {
 	/* Not while it is in use: the host would give another connection the
 	 * same number. */
-	if (c->life && nat->sender && nat->sender->life == c->life)
-		nat->sender->close = 1;
+	if (c->sender)
+		c->sender->close = 1;
 	else if (c->fd >= 0)
 		close(c->fd);
 	free(c->buf);
@@ -457,29 +460,30 @@ static void tcp_open(struct nat *nat, uint16_t gport, uint32_t remote, uint16_t 
 	}
 }
 
-/* send() without nat->lock: nat_poll() goes on meanwhile. Whether the connection
- * is still there after. */
+/* send() without nat->lock: nat_poll() and other senders go on meanwhile.
+ * Whether the connection is still there after. */
 static int send_unlocked(struct sender *s, struct tcp_conn *c, const uint8_t *data, size_t len, ssize_t *sent)
 {
-	uint32_t life = c->life;
 	int fd = c->fd, error;
 	unsigned took;
 
-	s->life = life;
+	c->sender = s;
 	s->since = now_ms();
 	s->close = 0;
 	pthread_mutex_unlock(&s->nat->lock);
 	*sent = send(fd, data, len, SEND_FLAGS);
 	error = errno;
-	took = now_ms() - s->since;
-	if (took > 200)
-		COMPLAIN("the host took %u ms for %u bytes (%d, error %d)\n", took, (unsigned)len, (int)*sent, *sent < 0 ? error : 0);
 	pthread_mutex_lock(&s->nat->lock);
-	s->life = 0;
+	took = now_ms() - s->since;
+	if (took > SLOW_MS && s->nat->slow++ < 40)
+		host_log("gx: nat: the host took %u ms for %u bytes (%d, error %d)\n", took, (unsigned)len, (int)*sent, *sent < 0 ? error : 0);
+	s->since = 0;
 	if (s->close)
 		close(fd);
+	else
+		c->sender = NULL;
 	errno = error;
-	return c->life == life;
+	return !s->close;
 }
 
 /* A segment from the guest. */
@@ -554,7 +558,8 @@ static void tcp_input(struct sender *s, uint32_t remote, const uint8_t *tcp, siz
 	if (data_len || (flags & TH_FIN)) {
 		size_t taken = 0;
 
-		if (seq == c->rcv_nxt && data_len && !c->guest_fin) {
+		/* What another thread is sending may come again meanwhile. */
+		if (seq == c->rcv_nxt && data_len && !c->guest_fin && !c->sender) {
 			ssize_t n;
 
 			if (!send_unlocked(s, c, tcp + hdr, data_len, &n))
@@ -898,7 +903,7 @@ static void send_frames(void *arg)
 	struct sender *s = arg;
 	struct nat *nat = s->nat;
 
-	for (int stuck = 0; !stuck;) {
+	for (int replaced = 0; !replaced;) {
 		struct frame *f;
 
 		pthread_mutex_lock(&nat->wire);
@@ -910,7 +915,7 @@ static void send_frames(void *arg)
 		}
 		f = &nat->from_guest.frames[nat->from_guest.head];
 		pthread_mutex_unlock(&nat->wire);
-		/* Should it get stuck with this one, others go on after it. */
+		/* Another may go on with those after it. */
 		s->frame.len = f->len;
 		memcpy(s->frame.data, f->data, f->len);
 		ring_remove(nat, &nat->from_guest);
@@ -922,60 +927,42 @@ static void send_frames(void *arg)
 		 * are 26 Mbit/s. */
 		if (nat->room || ring_first(nat, &nat->to_guest))
 			wake(nat);
-		stuck = s->stuck;
+		replaced = nat->sender != s;
 		pthread_mutex_unlock(&nat->lock);
 	}
-	pthread_mutex_lock(&nat->wire);
-	nat->senders--;
-	nat->stuck -= s->stuck;
-	pthread_cond_broadcast(&nat->sent);
-	pthread_mutex_unlock(&nat->wire);
-	free(s);
-}
-
-static void start_sender(struct nat *nat)
-{
-	struct sender *s = calloc(1, sizeof(*s));
-
-	nat->sender = s;
-	if (!s)
-		return;
-	s->nat = nat;
-	pthread_mutex_lock(&nat->wire);
-	nat->senders++;
-	pthread_mutex_unlock(&nat->wire);
-	if (lkl_host_ops.thread_create(send_frames, s))
-		return;
-	COMPLAIN("no thread that sends\n");
-	pthread_mutex_lock(&nat->wire);
-	nat->senders--;
-	pthread_mutex_unlock(&nat->wire);
-	nat->sender = NULL;
-	free(s);
+	pthread_mutex_lock(&nat->lock);
+	s->used = 0;
+	pthread_mutex_unlock(&nat->lock);
 }
 
 /* From nat_poll(): that somebody sends. */
-static void watch_sender(struct nat *nat, uint64_t now)
+static void watch_senders(struct nat *nat, uint64_t now)
 {
-	struct sender *s = nat->sender;
-	int stuck;
+	struct sender *s = NULL;
 
-	if (s && (!s->life || now - s->since < STUCK_MS))
-		return;
-	if (s) {
-		pthread_mutex_lock(&nat->wire);
-		stuck = nat->stuck;
-		nat->stuck += stuck < MAX_STUCK;
-		pthread_mutex_unlock(&nat->wire);
-		if (stuck == MAX_STUCK)
-			return;
-		COMPLAIN("the host has not taken a segment for %u ms: that connection is given up\n", (unsigned)(now - s->since));
-		for (int i = 0; i < MAX_TCP; i++)
-			if (nat->tcp[i].life == s->life)
-				tcp_reset(nat, &nat->tcp[i]);
-		s->stuck = 1;
+	for (int i = 0; i < MAX_TCP; i++) {
+		struct tcp_conn *c = &nat->tcp[i];
+
+		if (c->sender && now - c->sender->since >= STUCK_MS) {
+			COMPLAIN("the host has not taken a segment for %u ms: that connection is given up\n", (unsigned)(now - c->sender->since));
+			tcp_reset(nat, c);
+		}
 	}
-	start_sender(nat);
+	if (nat->sender && (!nat->sender->since || now - nat->sender->since < SLOW_MS))
+		return;
+	for (int i = 0; i < SENDERS; i++)
+		if (!nat->senders[i].used)
+			s = &nat->senders[i];
+	if (!s)
+		return;
+	s->nat = nat;
+	s->used = 1;
+	if (lkl_host_ops.thread_create(send_frames, s)) {
+		nat->sender = s;
+	} else {
+		s->used = 0;
+		COMPLAIN("no thread that sends\n");
+	}
 }
 
 /* From the kernel, which waits: see the top. */
@@ -1067,7 +1054,7 @@ static int nat_poll(struct lkl_netdev *nd)
 			pthread_mutex_unlock(&nat->lock);
 			return LKL_DEV_NET_POLL_HUP;
 		}
-		watch_sender(nat, now);
+		watch_senders(nat, now);
 		tcp_timers(nat, now);
 		udp_timers(nat, now);
 		say_speed(nat, now);
@@ -1164,16 +1151,21 @@ static void nat_poll_hup(struct lkl_netdev *nd)
 static void nat_free(struct lkl_netdev *nd)
 {
 	struct nat *nat = (struct nat *)nd;
-	int stuck;
+	int used;
 
-	pthread_mutex_lock(&nat->wire);
-	while (nat->senders > nat->stuck)
-		pthread_cond_wait(&nat->sent, &nat->wire);
-	stuck = nat->stuck;
-	pthread_mutex_unlock(&nat->wire);
-	if (stuck)
-		return;                    /* a thread may still come back to it */
-	nat->sender = NULL;
+	/* All but those the host does not let go of. */
+	for (int tries = 0;; tries++) {
+		used = 0;
+		pthread_mutex_lock(&nat->lock);
+		for (int i = 0; i < SENDERS; i++)
+			used += nat->senders[i].used;
+		pthread_mutex_unlock(&nat->lock);
+		if (!used)
+			break;
+		if (tries == 100)
+			return;
+		usleep(10000);
+	}
 	for (int i = 0; i < MAX_TCP; i++)
 		if (nat->tcp[i].state != T_FREE)
 			tcp_free(nat, &nat->tcp[i]);
