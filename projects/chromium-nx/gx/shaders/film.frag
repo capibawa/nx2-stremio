@@ -15,13 +15,22 @@
  * With HDR the whole screen is made at once, the window over the film: what
  * it writes is not colours but the bits of RGB10A2, which the GPU cannot blend.
  * They are blended as on a screen without HDR, with a gamma of 2.2, and then
- * coded as PQ, where 1 becomes the screen's white. */
+ * coded as PQ, where 1 becomes the screen's white.
+ * A dark sky would fall into steps at the end, as the screen has no more than
+ * 8 or 10 bits: what they lose is spread over the neighbours (steps(), with
+ * interleaved gradient noise). */
 layout(binding = 1) uniform sampler2D y;
 layout(binding = 2) uniform sampler2D uv;
 layout(binding = 3) uniform sampler2D window;
 layout(location = 0) in vec2 t;
 layout(location = 1) in vec2 at;
 layout(location = 0) out vec4 colour;
+
+/* Whole numbers, of colours that have been made as large as those. What is whole already stays, black too. */
+vec3 steps(vec3 e)
+{
+	return floor(e + 0.999 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))));
+}
 
 vec3 light(vec3 e)
 {
@@ -89,13 +98,13 @@ void main()
 	if (over.a > 0.0)
 		e = mix(e, pow(to_bt2020 * pow(min(over.rgb / over.a, 1.0), vec3(2.2)), vec3(1.0 / 2.2)), over.a);
 	vec3 p = pow(pow(e, vec3(2.2)) * white / 10000.0, vec3(0.1593017578125));
-	vec3 n = floor(1023.0 * pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375)) + 0.5);
+	vec3 n = steps(1023.0 * pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375)));
 	colour = vec4(mod(n.r, 256.0), floor(n.r / 256.0) + 4.0 * mod(n.g, 64.0),
 		      floor(n.g / 64.0) + 16.0 * mod(n.b, 16.0), floor(n.b / 16.0) + 192.0) / 255.0;
 }
 #else
 void main()
 {
-	colour = vec4(film(), 1.0);
+	colour = vec4(steps(255.0 * film()) / 255.0, 1.0);
 }
 #endif
