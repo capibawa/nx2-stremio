@@ -128,7 +128,9 @@ void __wrap_gsvSyncFreeSlot(GsvSync *s, u32 slot)
 struct nx2_video {
 	VideoDecoder decoder;
 	VideoDecoderConfig config;
-	int bits;                          /* 0: not opened yet */
+	int bits;                          /* 0: not known yet */
+	int open;
+	int fed;                           /* it has had a packet */
 	AVCodecContext *ctx;               /* the video's, not ours */
 	AVBSFContext *split;               /* VP9: several pictures in one packet */
 	/* Not taken by the decoder yet. The last one is kept until another
@@ -222,8 +224,18 @@ static int start(struct nx2_video *v, int bits)
 	host_log("gx: video: %ux%u of %s with %d bits is decoded in hardware\n", v->config.width, v->config.height,
 		 avcodec_get_name(v->ctx->codec_id), bits);
 	v->bits = bits;
+	v->open = 1;
 	v->alive = host_now_ns();
 	return 0;
+}
+
+static void stop(struct nx2_video *v)
+{
+	release_frame(v);
+	forget_packets(v);
+	if (v->open)
+		videoDecoderClose(&v->decoder);
+	v->open = v->fed = 0;
 }
 
 struct nx2_video *nx2_video_open(int codec, int width, int height, AVCodecContext *ctx)
@@ -323,6 +335,7 @@ static int submit(struct nx2_video *v)
 			host_log("gx: video: the hardware decoder refuses a packet (%#x)\n", rc);
 			return NX2_VIDEO_BROKEN;
 		}
+		v->fed = 1;
 		owe(v, packet->pts);
 		av_packet_free(&packet);
 		memmove(v->packets, v->packets + 1, --v->count * sizeof(v->packets[0]));
@@ -367,9 +380,10 @@ int nx2_video_send(struct nx2_video *v, const uint8_t *data, long size, int64_t 
 			host_log("gx: video: neither 8 nor 10 bits, or not 4:2:0: not for the hardware decoder\n");
 			return NX2_VIDEO_BROKEN;
 		}
-		if (start(v, bits))
-			return NX2_VIDEO_BROKEN;
+		v->bits = bits;
 	}
+	if (!v->open && start(v, v->bits))
+		return NX2_VIDEO_BROKEN;
 	packet = av_packet_alloc();
 	if (!packet || av_new_packet(packet, size) < 0) {
 		av_packet_free(&packet);
@@ -480,26 +494,28 @@ int nx2_video_picture(struct nx2_video *v, struct gx_picture *out)
 	return 0;
 }
 
+/* Not videoDecoderFlush(): it forgets the image that videoDecoderGetFrame()
+ * waits for without giving it back, so the decoder has one less after a jump, and
+ * none after a few. It is opened anew with the next packet. */
 void nx2_video_flush(struct nx2_video *v)
 {
-	Result rc;
+	uint64_t begun = host_now_ns();
 
-	release_frame(v);
-	forget_packets(v);
 	if (v->split)
 		av_bsf_flush(v->split);
-	rc = v->bits ? videoDecoderFlush(&v->decoder) : 0;
-	if (R_FAILED(rc))
-		host_log("gx: video: the hardware decoder does not flush (%#x)\n", rc);
+	if (!v->fed) {
+		forget_packets(v);
+		return;
+	}
+	host_log("gx: video: a jump: the hardware decoder begins anew\n");
+	stop(v);
+	host_log("gx: video: it was closed within %lu ms\n", (unsigned long)((host_now_ns() - begun) / 1000000));
 }
 
 void nx2_video_close(struct nx2_video *v)
 {
-	release_frame(v);
-	forget_packets(v);
+	stop(v);
 	av_bsf_free(&v->split);
-	if (v->bits)
-		videoDecoderClose(&v->decoder);
 	free(v->linear);
 	free(v);
 	end_trial();

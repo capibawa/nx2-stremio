@@ -105,6 +105,7 @@ static void say_dovi(const struct dovi *d)
 }
 long picture_show(const struct gx_picture *p, int bits, const struct dovi *dovi, int turned) { if (!shown) printf("shown as range %d, space %d, transfer %d, primaries %d, %d quarter turns\n", p->colours.full_range, p->colours.space, p->colours.transfer, p->colours.primaries, turned); if (dovi && !shown) say_dovi(dovi); shown++; if (!strcmp(mode, "player")) return 0; uncopied += !same_as_copy(p, bits); bright += copy[p->width * (p->height / 2) + p->width / 2]; return 0; }
 
+static int open_now;
 Result videoDecoderCreate(VideoDecoder *d, const VideoDecoderConfig *c)
 {
 	static const int ids[] = { [ViddecCodec_H264] = AV_CODEC_ID_H264, [ViddecCodec_Vp9] = AV_CODEC_ID_VP9, [ViddecCodec_Av1] = AV_CODEC_ID_AV1, [ViddecCodec_Vp8] = AV_CODEC_ID_VP8 };
@@ -112,6 +113,7 @@ Result videoDecoderCreate(VideoDecoder *d, const VideoDecoderConfig *c)
 	const AVCodec *codec = avcodec_find_decoder(ids[c->codec]);
 
 	if (!strcmp(mode, "refuse")) { free(f); return 0xfa66f; }
+	if (open_now++) { printf("fake: two at once\n"); exit(1); }
 	printf("fake: codec %d, %ux%u, config %zu\n", c->codec, c->width, c->height, c->codec_config_size);
 	f->ctx = avcodec_alloc_context3(codec);
 	if (c->codec_config_size) { f->ctx->extradata = av_mallocz(c->codec_config_size + 64); memcpy(f->ctx->extradata, c->codec_config, c->codec_config_size); f->ctx->extradata_size = c->codec_config_size; }
@@ -222,8 +224,9 @@ Result videoDecoderCopyFrame(VideoDecoder *d, const VideoFrame *f, u8 *y, size_t
 	return 0;
 }
 void videoDecoderReleaseFrame(VideoDecoder *d, VideoFrame *f) { struct fake *k = d->fake; av_frame_free(&k->out[f->slot]); k->held--; memset(f, 0, sizeof(*f)); }
-Result videoDecoderFlush(VideoDecoder *d) { struct fake *f = d->fake; while (f->packets) av_packet_free(&f->in[--f->packets]); f->last = f->begun = false; avcodec_flush_buffers(f->ctx); return 0; /* what is ready stays: pictures from before a flush */ }
-void videoDecoderClose(VideoDecoder *d) { struct fake *f = d->fake; while (f->packets) av_packet_free(&f->in[--f->packets]); while (f->count) av_frame_free(&f->ready[--f->count]); if (f->held) printf("fake: %d images not given back\n", f->held); if (f->passed) printf("fake: %ld packets passed over\n", f->passed); avcodec_free_context(&f->ctx); free(f); av_frame_free(&whole); free(cut); cut = NULL; for (int i = 0; i < IMAGES; i++) free(d->images[i].backing); }
+/* It loses an image: see nx2_video_flush(). */
+Result videoDecoderFlush(VideoDecoder *d) { printf("fake: flushed\n"); exit(1); }
+void videoDecoderClose(VideoDecoder *d) { struct fake *f = d->fake; open_now--; while (f->packets) av_packet_free(&f->in[--f->packets]); while (f->count) av_frame_free(&f->ready[--f->count]); if (f->held) printf("fake: %d images not given back\n", f->held); if (f->passed) printf("fake: %ld packets passed over\n", f->passed); avcodec_free_context(&f->ctx); free(f); av_frame_free(&whole); free(cut); cut = NULL; for (int i = 0; i < IMAGES; i++) free(d->images[i].backing); memset(d, 0, sizeof(*d)); }
 
 int main(int argc, char **argv)
 {
@@ -292,7 +295,7 @@ int main(int argc, char **argv)
 				last_shown = f.pts;
 				if ((!strcmp(mode, "seek") || !strcmp(mode, "middle")) && got == 100 && !seeks++) {
 					printf("seek at %.2f s\n", f.pts / 1e6); av_packet_unref(p); have = false; ahead = more = draining = 0; last = INT64_MIN;
-					gx_video_flush(h); av_seek_frame(file, v, from, AVSEEK_FLAG_BACKWARD); last_shown = INT64_MIN;
+					gx_video_flush(h); gx_video_flush(h); av_seek_frame(file, v, from, AVSEEK_FLAG_BACKWARD); last_shown = INT64_MIN;
 				}
 				if (!strcmp(mode, "again") && got == 20) {
 					int64_t closes = host_now_ns(), closed;
