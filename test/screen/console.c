@@ -30,6 +30,17 @@ static volatile int slow_next;   /* ms that one picture takes longer */
 static int hdr_tv, refused_large, lose_next, chains, trials_begun, trials_ended, bad;
 static volatile int shown, libnx_has_it, light;   /* of the start screen's last picture */
 
+/* gx/draw.c gets its memory here, too. */
+static int refused_memory;   /* how many times there is none */
+VkResult vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *a, VkDeviceMemory *made)
+{
+	if (refused_memory) {
+		refused_memory--;
+		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	}
+	return ((PFN_vkAllocateMemory)vkGetDeviceProcAddr(d, "vkAllocateMemory"))(d, info, a, made);
+}
+
 /* ---------- the window ---------- */
 static VkResult fake_instance(const VkInstanceCreateInfo *info, const void *a, VkInstance *made)
 {
@@ -286,6 +297,17 @@ int main(void)
 	usleep(1100000);   /* it is asked once a second */
 	show_some("in the hand, that film", 5, &film, 1920, 0, 0);
 	draw_meanwhile(&film);
+	film.serial++;
+	film.width = 1280;   /* another film, for which there is no memory at first: more pictures than the window has images */
+	film.height = 720;
+	film.y = calloc(1280 * 720 * 3 / 2, 1);
+	refused_memory = 12;
+	show_some("a film without memory", 12, &film, 1920, 0, 0);
+	if (refused_memory) {
+		bad++;
+		printf("WRONG: %d more were expected\n", refused_memory);
+	}
+	show_some("and with it", 5, &film, 1920, 0, 0);
 	lose_next = 1;
 	show_some("the window is lost once", 5, NULL, 1920, 0, 0);
 	lose_next = 3;

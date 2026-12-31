@@ -607,15 +607,15 @@ int draw(const struct draw *d)
 	struct texture *over = d->start ? &start : &window;
 	VkPipeline film = VK_NULL_HANDLE;
 
-	if (draw_ready() || (d->film && !(film = pipeline(FILM + d->hdr + 2 * d->film->has_dovi))) ||
-	    FAILED(vkBeginCommandBuffer(next->commands, &once)))
+	if (draw_ready() || FAILED(vkBeginCommandBuffer(next->commands, &once)))
 		return -1;
 	if (next->bottom && (d->start || !laid))
 		fill(over, &next->window, 0, 4, next->top, next->bottom);
 	next->bottom = 0;
-	if (d->film) {
-		if (take_film(d->film))
-			return -1;
+	/* Without memory for the film the menus are still drawn, over black. */
+	if (d->film && !take_film(d->film))
+		film = pipeline(FILM + d->hdr + 2 * d->film->has_dovi);
+	if (film) {
 		*(struct film *)next->numbers.at = describe(d->film, d);
 		vkUpdateDescriptorSets(device, 1, &(VkWriteDescriptorSet){
 			VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = next->set, .descriptorCount = 1,
@@ -632,9 +632,9 @@ int draw(const struct draw *d)
 	begin(next->commands, d->view, (VkRect2D){ .extent = { d->width, d->height } }, &black);
 	vkCmdSetViewport(next->commands, 0, 1, &(VkViewport){ 0, 0, d->width, d->height, 0, 1 });
 	vkCmdBindDescriptorSets(next->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &next->set, 0, NULL);
-	if (d->film && over->filled)
+	if (film && over->filled)
 		paint(next->commands, film);
-	if (over->filled && !d->hdr) {   /* else it went with the film */
+	if (over->filled && !(film && d->hdr)) {   /* else it went with the film */
 		set_enlarged(how.enlarged, over, d->width);
 		vkCmdPushConstants(next->commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(how), &how);
 		paint(next->commands, pipeline(WINDOW));

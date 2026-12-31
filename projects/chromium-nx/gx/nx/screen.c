@@ -379,7 +379,8 @@ static void take_screen(void)
 	screen = nx_console_off() ? NO_SCREEN : OPEN;
 	appears = 1;
 	dark_since = host_now_ns();
-	update_watch();
+	if (screen == OPEN)
+		update_watch();
 }
 
 /* An image that the screen has let go of. This thread waits for that, not the
@@ -421,8 +422,11 @@ static void show(int start, const struct picture *film)
 			d.drawn = chain.drawn[i];
 			d.width = chain.width;
 			d.height = chain.height;
-			if (draw(&d))
+			if (draw(&d)) {      /* the image is given back with all of them */
+				wait_idle();
+				chain_end(&chain);
 				break;
+			}
 			queue_lock();
 			result = vkQueuePresentKHR(queue, &(VkPresentInfoKHR){
 					VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &chain.drawn[i],
