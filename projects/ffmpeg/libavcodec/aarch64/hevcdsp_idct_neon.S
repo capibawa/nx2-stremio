@@ -360,19 +360,27 @@ endfunc
         fixsqrshrn      \in4,\in4t, v27, \shift
 .endm
 
+// Past the last coefficient a block holds only zeros, and col_limit says where:
+// from column col_limit on, and in the first four columns from row
+// col_limit + 4 on, in each next four from four rows less. Multiplications with
+// them are left out. The plain C does so only below the block's size: here a
+// block that is full needs a col_limit of twice its size, as the decoder gives.
+
 .macro idct_8x8 bitdepth
 function ff_hevc_idct_8x8_\bitdepth\()_neon, export=1
-//x0 - coeffs
-        mov             x1,  x0
-        ld1             {v16.8h-v19.8h}, [x1], #64
-        ld1             {v20.8h-v23.8h}, [x1]
+//x0 - coeffs, w1 - col_limit
+        mov             x2,  x0
+        ld1             {v16.8h-v19.8h}, [x2], #64
+        ld1             {v20.8h-v23.8h}, [x2]
 
-        movrel          x1, trans
-        ld1             {v0.8h}, [x1]
+        movrel          x2, trans
+        ld1             {v0.8h}, [x2]
 
         tr_8x4          7, v16,.4h, v17,.4h, v18,.4h, v19,.4h, v20,.4h, v21,.4h, v22,.4h, v23,.4h
+        cmp             w1, #4
+        b.le            1f
         tr_8x4          7, v16,.8h, v17,.8h, v18,.8h, v19,.8h, v20,.8h, v21,.8h, v22,.8h, v23,.8h, 2, 2
-
+1:
         transpose_8x8   v16, v17, v18, v19, v20, v21, v22, v23
 
         tr_8x4          20 - \bitdepth, v16,.4h, v17,.4h, v18,.4h, v19,.4h, v16,.8h, v17,.8h, v18,.8h, v19,.8h, , 2
@@ -393,28 +401,46 @@ endfunc
         sub             \tmp_m, \e, \o
 .endm
 
+// w13: in how many quarters of the rows there may be more than zeros
 .macro tr16_8x4 in0, in1, in2, in3, offset
-        tr_4x4_8        \in0\().4h, \in1\().4h, \in2\().4h, \in3\().4h, v24.4s, v25.4s, v26.4s, v27.4s
-
+        sshll           v20.4s, \in0\().4h, #6 //e0
+        mov             v21.16b, v20.16b        //e1
+        movi            v22.4s, #0              //o0
+        movi            v23.4s, #0              //o1
         smull2          v28.4s, \in0\().8h, v0.h[4]
         smull2          v29.4s, \in0\().8h, v0.h[5]
         smull2          v30.4s, \in0\().8h, v0.h[6]
         smull2          v31.4s, \in0\().8h, v0.h[7]
+        cmp             w13, #1
+        b.le            1f
+
+        smull           v22.4s, \in1\().4h, v0.h[1]
+        smull           v23.4s, \in1\().4h, v0.h[3]
         sum_sub         v28.4s, \in1\().8h, v0.h[5], +, 2
         sum_sub         v29.4s, \in1\().8h, v0.h[7], -, 2
         sum_sub         v30.4s, \in1\().8h, v0.h[4], -, 2
         sum_sub         v31.4s, \in1\().8h, v0.h[6], -, 2
+        cmp             w13, #2
+        b.le            1f
 
+        sum_sub         v20.4s, \in2\().4h, v0.h[0], +
+        sum_sub         v21.4s, \in2\().4h, v0.h[0], -
         sum_sub         v28.4s, \in2\().8h, v0.h[6], +, 2
         sum_sub         v29.4s, \in2\().8h, v0.h[4], -, 2
         sum_sub         v30.4s, \in2\().8h, v0.h[7], +, 2
         sum_sub         v31.4s, \in2\().8h, v0.h[5], +, 2
+        cmp             w13, #3
+        b.le            1f
 
+        sum_sub         v22.4s, \in3\().4h, v0.h[3], +
+        sum_sub         v23.4s, \in3\().4h, v0.h[1], -
         sum_sub         v28.4s, \in3\().8h, v0.h[7], +, 2
         sum_sub         v29.4s, \in3\().8h, v0.h[6], -, 2
         sum_sub         v30.4s, \in3\().8h, v0.h[5], +, 2
         sum_sub         v31.4s, \in3\().8h, v0.h[4], -, 2
-
+1:
+        butterfly       v20.4s, v22.4s, v24.4s, v27.4s
+        butterfly       v21.4s, v23.4s, v25.4s, v26.4s
         butterfly       v24.4s, v28.4s, v16.4s, v23.4s
         butterfly       v25.4s, v29.4s, v17.4s, v22.4s
         butterfly       v26.4s, v30.4s, v18.4s, v21.4s
@@ -457,57 +483,27 @@ endfunc
         sub             \in6, \in6, \in7
 .endm
 
-.macro store16 in0, in1, in2, in3, rx
+.macro store16 in0, in1, in2, in3
         st1             {\in0}[0], [x1], x2
-        st1             {\in0}[1], [x3], \rx
+        st1             {\in0}[1], [x3], x2
         st1             {\in1}[0], [x1], x2
-        st1             {\in1}[1], [x3], \rx
+        st1             {\in1}[1], [x3], x2
         st1             {\in2}[0], [x1], x2
-        st1             {\in2}[1], [x3], \rx
+        st1             {\in2}[1], [x3], x2
         st1             {\in3}[0], [x1], x2
-        st1             {\in3}[1], [x3], \rx
+        st1             {\in3}[1], [x3], x2
 .endm
 
+// in1, in3, in5 and in7 belong to the last rows, from the end
 .macro scale out0, out1, out2, out3, in0, in1, in2, in3, in4, in5, in6, in7, shift
         sqrshrn         \out0\().4h, \in0, \shift
-        sqrshrn2        \out0\().8h, \in1, \shift
+        sqrshrn2        \out0\().8h, \in7, \shift
         sqrshrn         \out1\().4h, \in2, \shift
-        sqrshrn2        \out1\().8h, \in3, \shift
+        sqrshrn2        \out1\().8h, \in5, \shift
         sqrshrn         \out2\().4h, \in4, \shift
-        sqrshrn2        \out2\().8h, \in5, \shift
+        sqrshrn2        \out2\().8h, \in3, \shift
         sqrshrn         \out3\().4h, \in6, \shift
-        sqrshrn2        \out3\().8h, \in7, \shift
-.endm
-
-// use temp register to transpose, then we can reuse it
-.macro transpose16_4x4_2 r0, r1, r2, r3, tmp0, tmp1, tmp2, tmp3, tmp4, tmp5
-        // lower halves
-        trn1            \tmp0\().4h, \r0\().4h, \r1\().4h
-        trn2            \tmp1\().4h, \r0\().4h, \r1\().4h
-        trn1            \tmp2\().4h, \r2\().4h, \r3\().4h
-        trn2            \tmp3\().4h, \r2\().4h, \r3\().4h
-        trn1            \tmp4\().2s, \tmp0\().2s, \tmp2\().2s
-        trn2            \tmp5\().2s, \tmp0\().2s, \tmp2\().2s
-        trn1            \tmp0\().2s, \tmp1\().2s, \tmp3\().2s
-        trn2            \tmp2\().2s, \tmp1\().2s, \tmp3\().2s
-        mov             \r0\().d[0], \tmp4\().d[0]
-        mov             \r2\().d[0], \tmp5\().d[0]
-        mov             \r1\().d[0], \tmp0\().d[0]
-        mov             \r3\().d[0], \tmp2\().d[0]
-
-        // upper halves in reverse order
-        trn1            \tmp0\().8h, \r3\().8h, \r2\().8h
-        trn2            \tmp1\().8h, \r3\().8h, \r2\().8h
-        trn1            \tmp2\().8h, \r1\().8h, \r0\().8h
-        trn2            \tmp3\().8h, \r1\().8h, \r0\().8h
-        trn1            \tmp4\().4s, \tmp0\().4s, \tmp2\().4s
-        trn2            \tmp5\().4s, \tmp0\().4s, \tmp2\().4s
-        trn1            \tmp0\().4s, \tmp1\().4s, \tmp3\().4s
-        trn2            \tmp2\().4s, \tmp1\().4s, \tmp3\().4s
-        mov             \r3\().d[1], \tmp4\().d[1]
-        mov             \r1\().d[1], \tmp5\().d[1]
-        mov             \r2\().d[1], \tmp0\().d[1]
-        mov             \r0\().d[1], \tmp2\().d[1]
+        sqrshrn2        \out3\().8h, \in1, \shift
 .endm
 
 // stores in0, in2, in4, in6 ascending from off1 and
@@ -554,24 +550,29 @@ function func_tr_16x4_\name
         smull           v28.4s, v20.4h, v1.h[7]
 
         add_member      v20.8h, v1.h[1], v1.h[4], v1.h[7], v1.h[5], v1.h[2], v1.h[0], v1.h[3], v1.h[6], +, +, +, -, -, -, -, -, 2
+        cmp             w13, #1
+        b.le            1f
         add_member      v17.4h, v1.h[2], v1.h[7], v1.h[3], v1.h[1], v1.h[6], v1.h[4], v1.h[0], v1.h[5], +, +, -, -, -, +, +, +
         add_member      v17.8h, v1.h[3], v1.h[5], v1.h[1], v1.h[7], v1.h[0], v1.h[6], v1.h[2], v1.h[4], +, -, -, +, +, +, -, -, 2
+        cmp             w13, #2
+        b.le            1f
         add_member      v18.4h, v1.h[4], v1.h[2], v1.h[6], v1.h[0], v1.h[7], v1.h[1], v1.h[5], v1.h[3], +, -, -, +, -, -, +, +
         add_member      v18.8h, v1.h[5], v1.h[0], v1.h[4], v1.h[6], v1.h[1], v1.h[3], v1.h[7], v1.h[2], +, -, +, +, -, +, +, -, 2
+        cmp             w13, #3
+        b.le            1f
         add_member      v19.4h, v1.h[6], v1.h[3], v1.h[0], v1.h[2], v1.h[5], v1.h[7], v1.h[4], v1.h[1], +, -, +, -, +, +, -, +
         add_member      v19.8h, v1.h[7], v1.h[6], v1.h[5], v1.h[4], v1.h[3], v1.h[2], v1.h[1], v1.h[0], +, -, +, -, +, -, +, -, 2
-
+1:
         add             x4, sp, #\offset
         ld1             {v16.4s-v19.4s}, [x4], #64
         butterfly16     v16.4s, v21.4s, v17.4s, v22.4s, v18.4s, v23.4s, v19.4s, v24.4s
     .if \shift > 0
         scale           v29, v30, v31, v24, v20.4s, v16.4s, v21.4s, v17.4s, v22.4s, v18.4s, v23.4s, v19.4s, \shift
-        transpose16_4x4_2 v29, v30, v31, v24, v2, v3, v4, v5, v6, v7
+        transpose_4x8H  v29, v30, v31, v24, v2, v3, v4, v5
         mov             x1,  x6
-        add             x3,  x6, #(24 +3*32)
+        add             x3,  x6, #24
         mov             x2, #32
-        mov             x4, #-32
-        store16         v29.d, v30.d, v31.d, v24.d, x4
+        store16         v29.d, v30.d, v31.d, v24.d
     .else
         store_to_stack  \offset, (\offset + 240), v20.4s, v21.4s, v22.4s, v23.4s, v19.4s, v18.4s, v17.4s, v16.4s
     .endif
@@ -581,13 +582,12 @@ function func_tr_16x4_\name
         butterfly16     v16.4s, v25.4s, v17.4s, v26.4s, v18.4s, v27.4s, v19.4s, v28.4s
    .if \shift > 0
         scale           v29, v30, v31, v20, v20.4s, v16.4s, v25.4s, v17.4s, v26.4s, v18.4s, v27.4s, v19.4s, \shift
-        transpose16_4x4_2 v29, v30, v31, v20, v2, v3, v4, v5, v6, v7
+        transpose_4x8H  v29, v30, v31, v20, v2, v3, v4, v5
 
         add             x1,  x6, #8
-        add             x3,  x6, #(16 + 3 * 32)
+        add             x3,  x6, #16
         mov             x2, #32
-        mov             x4, #-32
-        store16         v29.d, v30.d, v31.d, v20.d, x4
+        store16         v29.d, v30.d, v31.d, v20.d
    .else
         store_to_stack  (\offset + 64), (\offset + 176), v20.4s, v25.4s, v26.4s, v27.4s, v19.4s, v18.4s, v17.4s, v16.4s
    .endif
@@ -598,18 +598,25 @@ endfunc
 
 .macro idct_16x16 bitdepth
 function ff_hevc_idct_16x16_\bitdepth\()_neon, export=1
-//r0 - coeffs
+//x0 - coeffs, w1 - col_limit
         mov             x15, x30
 
         // allocate a temp buffer
         sub             sp,  sp,  #640
 
+        add             w14, w1,  #3
+        lsr             w14, w14, #2            // quarters of the columns
+        add             w13, w14, #1
 .irp i, 0, 1, 2, 3
         add             x5,  x0, #(8 * \i)
         add             x6,  sp, #(8 * \i * 16)
         bl              func_tr_16x4_firstpass
+        sub             w13, w13, #1
+        cmp             w14, #(\i + 1)
+        b.le            1f
 .endr
-
+1:
+        mov             w13, w14
 .irp i, 0, 1, 2, 3
         add             x5,  sp, #(8 * \i)
         add             x6,  x0, #(8 * \i * 16)
@@ -671,8 +678,8 @@ endfunc
         butterfly32     v30.4s, v26.4s, v31.4s, v27.4s, v3.4s
         scale           v20, v21, v22, v23, v2.4s, v28.4s, v24.4s, v29.4s, v3.4s, v30.4s, v26.4s, v31.4s, \shift
 
-        transpose16_4x4_2 v20, v21, v22, v23, v24, v25, v26, v27, v28, v29
-        store16         v20.d, v21.d, v22.d, v23.d, x8
+        transpose_4x8H  v20, v21, v22, v23, v24, v25, v26, v27
+        store16         v20.d, v21.d, v22.d, v23.d
 
         // reload coefficients
         ld1             {v2.4h-v3.4h}, [x9]
@@ -683,18 +690,25 @@ function tr_block1
         add_member32    v4.8h,  v0.h[1], v1.h[0], v1.h[3], v2.h[2], +, +, +, +, 2
         add_member32    v5.4h,  v0.h[2], v1.h[3], v3.h[0], v3.h[2], +, +, +, -
         add_member32    v5.8h,  v0.h[3], v2.h[2], v3.h[2], v1.h[3], +, +, -, -, 2
+        cmp             w13, #1
+        b.le            1f
         add_member32    v6.4h,  v1.h[0], v3.h[1], v2.h[1], v0.h[0], +, +, -, -
         add_member32    v6.8h,  v1.h[1], v3.h[3], v1.h[0], v1.h[2], +, -, -, -, 2
         add_member32    v7.4h,  v1.h[2], v3.h[0], v0.h[0], v3.h[1], +, -, -, -
         add_member32    v7.8h,  v1.h[3], v2.h[1], v1.h[1], v2.h[3], +, -, -, +, 2
+        cmp             w13, #2
+        b.le            1f
         add_member32    v16.4h, v2.h[0], v1.h[2], v2.h[2], v1.h[0], +, -, -, +
         add_member32    v16.8h, v2.h[1], v0.h[3], v3.h[3], v0.h[2], +, -, -, +, 2
         add_member32    v17.4h, v2.h[2], v0.h[1], v2.h[3], v2.h[1], +, -, +, +
         add_member32    v17.8h, v2.h[3], v0.h[2], v1.h[2], v3.h[3], +, -, +, -, 2
+        cmp             w13, #3
+        b.le            1f
         add_member32    v18.4h, v3.h[0], v1.h[1], v0.h[1], v2.h[0], +, -, +, -
         add_member32    v18.8h, v3.h[1], v2.h[0], v0.h[3], v0.h[1], +, -, +, -, 2
         add_member32    v19.4h, v3.h[2], v2.h[3], v2.h[0], v1.h[1], +, -, +, -
         add_member32    v19.8h, v3.h[3], v3.h[2], v3.h[1], v3.h[0], +, -, +, -, 2
+1:
         ret
 endfunc
 
@@ -703,18 +717,25 @@ function tr_block2
         add_member32    v4.8h,  v3.h[1], v3.h[3], v3.h[0], v2.h[1], +, -, -, -, 2
         add_member32    v5.4h,  v2.h[1], v1.h[0], v0.h[0], v1.h[1], -, -, -, -
         add_member32    v5.8h,  v0.h[0], v1.h[2], v3.h[1], v2.h[3], -, -, -, +, 2
+        cmp             w13, #1
+        b.le            1f
         add_member32    v6.4h,  v2.h[0], v3.h[2], v1.h[1], v0.h[3], -, +, +, +
         add_member32    v6.8h,  v3.h[2], v0.h[3], v1.h[3], v3.h[1], +, +, +, -, 2
         add_member32    v7.4h,  v1.h[1], v1.h[3], v2.h[3], v0.h[0], +, +, -, -
         add_member32    v7.8h,  v0.h[3], v3.h[1], v0.h[1], v3.h[3], +, -, -, +, 2
+        cmp             w13, #2
+        b.le            1f
         add_member32    v16.4h, v3.h[0], v0.h[2], v3.h[2], v0.h[1], +, -, -, +
         add_member32    v16.8h, v2.h[2], v2.h[0], v1.h[0], v3.h[2], -, -, +, +, 2
         add_member32    v17.4h, v0.h[1], v3.h[0], v2.h[0], v0.h[2], -, +, +, -
         add_member32    v17.8h, v1.h[3], v0.h[1], v2.h[2], v3.h[0], -, +, -, -, 2
+        cmp             w13, #3
+        b.le            1f
         add_member32    v18.4h, v3.h[3], v2.h[1], v0.h[2], v1.h[0], +, +, -, +
         add_member32    v18.8h, v1.h[2], v2.h[3], v3.h[3], v2.h[2], +, -, -, +, 2
         add_member32    v19.4h, v0.h[2], v0.h[1], v0.h[3], v1.h[2], +, -, +, -
         add_member32    v19.8h, v2.h[3], v2.h[2], v2.h[1], v2.h[0], +, -, +, -, 2
+1:
         ret
 endfunc
 
@@ -723,18 +744,25 @@ function tr_block3
         add_member32    v4.8h,  v1.h[2], v0.h[3], v0.h[0], v0.h[2], -, -, -, -, 2
         add_member32    v5.4h,  v2.h[2], v3.h[3], v2.h[3], v1.h[2], -, -, +, +
         add_member32    v5.8h,  v1.h[0], v0.h[2], v2.h[1], v3.h[3], +, +, +, -, 2
+        cmp             w13, #1
+        b.le            1f
         add_member32    v6.4h,  v3.h[0], v2.h[2], v0.h[1], v1.h[3], +, -, -, -
         add_member32    v6.8h,  v0.h[2], v2.h[0], v3.h[0], v0.h[0], -, -, +, +, 2
         add_member32    v7.4h,  v3.h[2], v1.h[0], v2.h[0], v2.h[2], -, +, +, -
         add_member32    v7.8h,  v0.h[0], v3.h[2], v0.h[2], v3.h[0], +, +, -, -, 2
+        cmp             w13, #2
+        b.le            1f
         add_member32    v16.4h, v3.h[3], v0.h[1], v3.h[1], v0.h[3], -, -, +, +
         add_member32    v16.8h, v0.h[1], v2.h[3], v1.h[3], v1.h[1], -, +, +, -, 2
         add_member32    v17.4h, v3.h[1], v1.h[3], v0.h[3], v3.h[2], +, +, -, +
         add_member32    v17.8h, v0.h[3], v1.h[1], v3.h[2], v2.h[0], +, -, +, +, 2
+        cmp             w13, #3
+        b.le            1f
         add_member32    v18.4h, v2.h[3], v3.h[1], v1.h[2], v0.h[1], -, -, +, -
         add_member32    v18.8h, v1.h[1], v0.h[0], v1.h[0], v2.h[1], -, +, -, +, 2
         add_member32    v19.4h, v2.h[1], v3.h[0], v3.h[3], v3.h[1], +, -, +, +
         add_member32    v19.8h, v1.h[3], v1.h[2], v1.h[1], v1.h[0], +, -, +, -, 2
+1:
         ret
 endfunc
 
@@ -743,18 +771,25 @@ function tr_block4
         add_member32    v4.8h,  v1.h[1], v2.h[0], v2.h[3], v3.h[2], -, -, -, -, 2
         add_member32    v5.4h,  v0.h[0], v0.h[3], v2.h[0], v3.h[1], +, +, +, +
         add_member32    v5.8h,  v2.h[0], v0.h[0], v1.h[1], v3.h[0], -, -, -, -, 2
+        cmp             w13, #1
+        b.le            1f
         add_member32    v6.4h,  v3.h[3], v1.h[2], v0.h[2], v2.h[3], +, +, +, +
         add_member32    v6.8h,  v2.h[1], v2.h[3], v0.h[0], v2.h[2], +, -, -, -, 2
         add_member32    v7.4h,  v0.h[2], v3.h[3], v0.h[3], v2.h[1], -, -, +, +
         add_member32    v7.8h,  v1.h[0], v2.h[2], v1.h[2], v2.h[0], +, +, -, -, 2
+        cmp             w13, #2
+        b.le            1f
         add_member32    v16.4h, v2.h[3], v1.h[1], v2.h[1], v1.h[3], -, -, +, +
         add_member32    v16.8h, v3.h[1], v0.h[1], v3.h[0], v1.h[2], -, +, -, -, 2
         add_member32    v17.4h, v1.h[2], v1.h[0], v3.h[3], v1.h[1], +, -, +, +
         add_member32    v17.8h, v0.h[1], v2.h[1], v3.h[1], v1.h[0], -, +, +, -, 2
+        cmp             w13, #3
+        b.le            1f
         add_member32    v18.4h, v1.h[3], v3.h[2], v2.h[2], v0.h[3], +, -, -, +
         add_member32    v18.8h, v3.h[2], v3.h[0], v1.h[3], v0.h[2], -, -, +, -, 2
         add_member32    v19.4h, v2.h[2], v1.h[3], v1.h[0], v0.h[1], -, +, -, +
         add_member32    v19.8h, v0.h[3], v0.h[2], v0.h[1], v0.h[0], +, -, +, -, 2
+1:
         ret
 endfunc
 
@@ -769,26 +804,25 @@ function func_tr_32x4_\name
         ld1             {v2.4h-v3.4h}, [x9]
         add             x4, sp, #2048
         mov             x2, #64
-        mov             x8, #-64
 
         bl              tr_block1
         mov             x1, x11
-        add             x3, x11, #(56 + 3 * 64)
+        add             x3, x11, #56
         scale_store     \shift
 
         bl              tr_block2
         add             x1, x11, #8
-        add             x3, x11, #(48 + 3 * 64)
+        add             x3, x11, #48
         scale_store     \shift
 
         bl              tr_block3
         add             x1, x11, #16
-        add             x3, x11, #(40 + 3 * 64)
+        add             x3, x11, #40
         scale_store     \shift
 
         bl              tr_block4
         add             x1, x11, #24
-        add             x3, x11, #(32 + 3 * 64)
+        add             x3, x11, #32
         scale_store     \shift
 
         ret             x10
@@ -797,16 +831,27 @@ endfunc
 
 .macro idct_32x32 bitdepth
 function ff_hevc_idct_32x32_\bitdepth\()_neon, export=1
+//x0 - coeffs, w1 - col_limit
         mov             x15, x30
         // allocate a temp buffer
         sub             sp,  sp,  #2432
 
+        add             w14, w1,  #7
+        lsr             w14, w14, #3            // quarters of the columns
+        add             w12, w1,  #(4 + 7)
 .irp i, 0, 1, 2, 3, 4, 5, 6, 7
+        lsr             w13, w12, #3
+        sub             w12, w12, #4
         add             x5, x0, #(8 * \i)
         add             x11, sp, #(8 * \i * 32)
         bl              func_tr_32x4_firstpass
+  .if \i & 1
+        cmp             w14, #((\i + 1) / 2)
+        b.le            1f
+  .endif
 .endr
-
+1:
+        mov             w13, w14
 .irp i, 0, 1, 2, 3, 4, 5, 6, 7
         add             x5, sp, #(8 * \i)
         add             x11, x0, #(8 * \i * 32)
@@ -878,7 +923,8 @@ idct_32x32 12
         sqrshrn         \r3, v0.4s, \shift
 .endm
 
-function ff_hevc_transform_luma_4x4_neon_8, export=1
+.macro transform_luma_4x4 bitdepth
+function ff_hevc_transform_luma_4x4_neon_\bitdepth, export=1
         ld1             {v28.4h-v31.4h}, [x0]
         movi            v18.4s, #74
         movi            v19.4s, #29
@@ -888,12 +934,17 @@ function ff_hevc_transform_luma_4x4_neon_8, export=1
         tr4_luma_shift  v28.4h, v29.4h, v30.4h, v31.4h, #7
         transpose_4x4H  v28, v29, v30, v31, v22, v23, v24, v25
 
-        tr4_luma_shift  v28.4h, v29.4h, v30.4h, v31.4h, #12
+        tr4_luma_shift  v28.4h, v29.4h, v30.4h, v31.4h, #(20 - \bitdepth)
         transpose_4x4H  v28, v29, v30, v31, v22, v23, v24, v25
 
         st1             {v28.4h-v31.4h}, [x0]
         ret
 endfunc
+.endm
+
+transform_luma_4x4 8
+transform_luma_4x4 10
+transform_luma_4x4 12
 
 .macro idct_8x8_dc_store offset
 .irp    i, 0x0, 0x20, 0x40, 0x60

@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * HEVC Intra Prediction NEON initialization
  *
@@ -75,6 +76,8 @@ void ff_hevc_pred_angular_mode_26_8_neon(uint8_t *src, const uint8_t *top,
                                         const uint8_t *left, ptrdiff_t stride,
                                         int c_idx, int log2_size);
 
+void ff_hevc_pred_init_10_neon(HEVCPredContext *hpc);
+
 static void pred_dc_neon(uint8_t *src, const uint8_t *top,
                          const uint8_t *left, ptrdiff_t stride,
                          int log2_size, int c_idx)
@@ -143,4 +146,6 @@ av_cold void ff_hevc_pred_init_aarch64(HEVCPredContext *hpc, int bit_depth)
         hpc->pred_angular[2] = pred_angular_2_neon;
         hpc->pred_angular[3] = pred_angular_3_neon;
     }
+    if (bit_depth == 10)
+        ff_hevc_pred_init_10_neon(hpc);
 }

@@ -41,7 +41,7 @@ make test only="log start update decoder"
 | `first` | The first start, and how it handles errors |
 | `screen` | What the console draws with Vulkan, compared with saved pictures |
 | `decoder` | The video decoders |
-| `hevc` | HEVC against FFmpeg's checksums, with the official test streams (81 MB, downloaded once) |
+| `hevc` | HEVC: the fast transforms and intra prediction against the plain C, then the official test streams against FFmpeg's checksums (81 MB, downloaded once) |
 | `pace` | When each picture of a film is shown |
 | `update` | Updates, including a power cut at every step |
 | `start` | The start screen |

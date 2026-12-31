@@ -1,6 +1,6 @@
 # ffmpeg.sh console|pc: FFmpeg with fast code for HEVC of 10 bits (src/hevc10/), as static libraries in out/ffmpeg/: for the Switch 2 (in the container
 # console), or for the gx of the tests, which is a program for ARM64 Linux (in tests)
-set -eE -o pipefail; S=$PWD/projects/ffmpeg O=$PWD/out/ffmpeg/$1 B=/tmp/ffmpeg; mkdir -p $B/libavcodec/aarch64; cp src/hevc10/hevcdsp_inter_10_neon.c $B/libavcodec/aarch64/
+set -eE -o pipefail; S=$PWD/projects/ffmpeg O=$PWD/out/ffmpeg/$1 B=/tmp/ffmpeg; mkdir -p $B/libavcodec/aarch64; cp src/hevc10/hevc*_10_neon.c $B/libavcodec/aarch64/
 case $1 in
 console)
 	export DEVKITPRO=/opt/devkitpro; . $DEVKITPRO/devkita64.sh; export PATH=$DEVKITPRO/devkitA64/bin:$DEVKITPRO/portlibs/switch/bin:$PATH
