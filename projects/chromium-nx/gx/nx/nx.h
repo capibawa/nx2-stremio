@@ -120,9 +120,9 @@ struct kernel_use {
 	unsigned long sizes[4], perms[4];
 };
 extern u64 nx_heap_whole;
-/* For the hardware video decoder, which wants this in one piece for a film
- * below 4K: after two films the heap had only smaller ones. NULL: none. */
-#define NX_VIDEO_MEMORY (480UL << 20)
+/* For the hardware video decoder, which wants so much in one piece for VP9 in 4K
+ * and 480 MB for H.264: after two films the heap had only smaller ones. NULL: none. */
+#define NX_VIDEO_MEMORY (624UL << 20)
 extern void *nx_video_memory;
 extern size_t nx_pool_free;
 extern size_t nx_pool_pages;
