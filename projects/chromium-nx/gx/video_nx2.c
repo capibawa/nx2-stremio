@@ -16,6 +16,9 @@
 #include "gx.h"
 #include "rgb10.h"
 #include "video_nx2.h"
+#ifdef __SWITCH__
+#include "nx/nx.h"
+#endif
 
 #define MAX_PACKETS 32
 #define MAX_TIMES 64
@@ -88,6 +91,26 @@ Result __wrap_gsvGetCpuImageDescriptor(u32 image, GsvCpuImageDescriptor *out)
 	return rc;
 }
 
+static VideoDecoder *lent_to;                  /* the one that has nx_video_memory */
+
+/* From a closed decoder, once the service has let go of it. */
+static void take_back(VideoDecoder *whole)
+{
+	MemoryInfo info;
+	u32 page;
+
+	if (__atomic_load_n(&lent_to, __ATOMIC_ACQUIRE) != whole)
+		return;
+	for (int ms = 0; ms < 2000; ms++) {
+		if (R_SUCCEEDED(svcQueryMemory(&info, &page, (u64)nx_video_memory)) && (info.perm & Perm_Rw) == Perm_Rw) {
+			__atomic_store_n(&lent_to, NULL, __ATOMIC_RELEASE);
+			return;
+		}
+		svcSleepThread(1000000);
+	}
+	host_log("gx: video: the service keeps the decoder's memory\n");
+}
+
 Result __real_viddecDecoderInitialize(ViddecDecoder *d, const ViddecDecoderConfig *config, void *work, u64 work_size,
 				      const void *codec_config, size_t size);
 Result __wrap_viddecDecoderInitialize(ViddecDecoder *d, const ViddecDecoderConfig *config, void *work, u64 work_size,
@@ -95,6 +118,7 @@ Result __wrap_viddecDecoderInitialize(ViddecDecoder *d, const ViddecDecoderConfi
 {
 	VideoDecoder *whole = (VideoDecoder *)((char *)d - offsetof(VideoDecoder, decoder));
 	ViddecDecoderConfig ours = *config;
+	VideoDecoder *nobody = NULL;
 	Result rc = 0;
 
 	/* libounce's sizes were too small in 4K and for 10 bits: 0xfa66f in place
@@ -102,7 +126,12 @@ Result __wrap_viddecDecoderInitialize(ViddecDecoder *d, const ViddecDecoderConfi
 	 * have hardly more room for each picture they refer to. */
 	free(work);
 	whole->work_size = work_size *= 2;
-	whole->work = work = aligned_alloc(0x1000, work_size);
+	whole->work = NULL;                    /* libounce would free ours */
+	if (nx_video_memory && work_size <= NX_VIDEO_MEMORY &&
+	    __atomic_compare_exchange_n(&lent_to, &nobody, whole, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+		work = nx_video_memory;
+	else
+		whole->work = work = aligned_alloc(0x1000, work_size);
 	if (work)
 		armDCacheFlush(work, work_size);
 	else
@@ -123,6 +152,8 @@ void __wrap_gsvSyncFreeSlot(GsvSync *s, u32 slot)
 {
 	gsvSyncDisarmEvent(s, slot);
 }
+#else
+static void take_back(VideoDecoder *whole) {}
 #endif
 
 struct nx2_video {
@@ -217,6 +248,7 @@ static int start(struct nx2_video *v, int bits)
 	rc = videoDecoderCreate(&v->decoder, &v->config);
 	ten_bits = 0;
 	if (R_FAILED(rc)) {
+		take_back(&v->decoder);
 		host_log("gx: video: the hardware decoder refuses %ux%u with %d bits (%#x)\n", v->config.width, v->config.height, bits, rc);
 		end_trial();
 		return -1;
@@ -233,8 +265,10 @@ static void stop(struct nx2_video *v)
 {
 	release_frame(v);
 	forget_packets(v);
-	if (v->open)
+	if (v->open) {
 		videoDecoderClose(&v->decoder);
+		take_back(&v->decoder);
+	}
 	v->open = v->fed = 0;
 }
 

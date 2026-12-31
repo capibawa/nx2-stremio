@@ -658,6 +658,8 @@ void *host_reserve(size_t *len)
 	*len = end - start;
 	leaves = calloc(*len / GX_PAGE / LEAF_PAGES + 1, sizeof(*leaves));
 
+	if (nx_heap_whole)
+		nx_video_memory = memalign(0x1000, NX_VIDEO_MEMORY);
 	/* The pool behind the images. */
 	for (size = IMAGE_POOL; size >= (256UL << 20) && !pool; size -= 64UL << 20)
 		pool = memalign(GX_PAGE, size);
@@ -817,6 +819,7 @@ void host_shared_free(int handle)
  * heap is whole), which is why gx ends the process; on the Switch 2 it makes
  * the heap whole again first (nx_hand_back()). */
 #define SHARED_BUDGET (384UL << 20)
+void *nx_video_memory;
 u64 nx_heap_whole;            /* what svcSetHeapSize() had been given; 0: not changed */
 u64 nx_threads_free_before;   /* how many more the process could have had */
 /* None on the Switch 2: the game's process homebrew runs in may not create
@@ -825,7 +828,7 @@ u64 nx_threads_free_before;   /* how many more the process could have had */
  * failing). The heap is HOST_HEAP: the rest is the guest's. (A video of 4K
  * that FFmpeg decodes takes up to 800 MB, 25 for each picture.) */
 #define HEAP_WORTH_SHARING (~0UL)
-#define HOST_HEAP (LOW_SIZE + (3072UL << 20))
+#define HOST_HEAP (LOW_SIZE + (3072UL << 20) + NX_VIDEO_MEMORY)
 
 void __libnx_initheap(void)
 {
