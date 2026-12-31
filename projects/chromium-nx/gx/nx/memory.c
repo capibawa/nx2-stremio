@@ -563,29 +563,25 @@ void *host_low_reserve(size_t *len)
 		host_log("gx: no memory for the runtime's objects (%lu MB)\n", LOW_SIZE >> 20);
 		return NULL;
 	}
-	if (free_run < LOW_SIZE) {
-		virtmemUnlock();
-		if ((u64)source + LOW_SIZE <= 1UL << 32) {
-			host_log("gx: the heap is below 4 GB itself\n");
-			*len = LOW_SIZE;
-			return source;
-		}
-		host_log("gx: no room below 4 GB for the runtime's objects (%lu MB needed), and the heap has %p\n",
-			 LOW_SIZE >> 20, source);
-		free(source);
-		return NULL;
-	}
-	virtmemAddReservation((void *)at, LOW_SIZE);
-	virtmemUnlock();
-	rc = kaihenMapJitImage((void *)at, source, LOW_SIZE, &range, 1);
-	if (R_FAILED(rc)) {
-		host_log("gx: kaiHEN refused to map %lu MB at %#lx (%#x)\n", LOW_SIZE >> 20,
-			 (unsigned long)at, rc);
-		return NULL;
-	}
-	low_mapped = 1;
 	*len = LOW_SIZE;
-	return (void *)at;
+	if (free_run >= LOW_SIZE)
+		virtmemAddReservation((void *)at, LOW_SIZE);
+	virtmemUnlock();
+	if (free_run >= LOW_SIZE) {
+		rc = kaihenMapJitImage((void *)at, source, LOW_SIZE, &range, 1);
+		if (R_SUCCEEDED(rc)) {
+			low_mapped = 1;
+			return (void *)at;
+		}
+		host_log("gx: kaiHEN refused to map %lu MB at %#lx (%#x)\n", LOW_SIZE >> 20, (unsigned long)at, rc);
+	}
+	if ((u64)source + LOW_SIZE <= 1UL << 32) {
+		host_log("gx: the heap is below 4 GB itself\n");
+		return source;
+	}
+	host_log("gx: no room below 4 GB for the runtime's objects (%lu MB needed), and the heap has %p\n", LOW_SIZE >> 20, source);
+	free(source);
+	return NULL;
 }
 
 /* The window of the images in the stack region, taken before any thread is
