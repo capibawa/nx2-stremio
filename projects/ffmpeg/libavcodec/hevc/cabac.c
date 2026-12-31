@@ -882,34 +882,41 @@ typedef struct Bins {
 #define OFFSET_SHIFT 54
 
 /** By state: a byte for each quarter of the range, the range of the less
- *  probable bin, then the state after the more and after the less probable */
+ *  probable bin, the state after the more and after the less probable, then
+ *  the state itself */
 static const uint64_t bin_steps[128] = {
-    0x0102f0d0b080, 0x0003f0d0b080, 0x0004e3c5a780, 0x0105e3c5a780, 0x0206d8bb9e80,
-    0x0307d8bb9e80, 0x0408cdb2967b, 0x0509cdb2967b, 0x040ac3a98e74, 0x050bc3a98e74,
-    0x080cb9a0876f, 0x090db9a0876f, 0x080eaf988069, 0x090faf988069, 0x0a10a6907a64,
-    0x0b11a6907a64, 0x0c129e89745f, 0x0d139e89745f, 0x0e1496826e5a, 0x0f1596826e5a,
-    0x10168e7b6855, 0x11178e7b6855, 0x121887756351, 0x131987756351, 0x121a806f5e4d,
-    0x131b806f5e4d, 0x161c7a695949, 0x171d7a695949, 0x161e74645545, 0x171f74645545,
-    0x18206e5f5042, 0x19216e5f5042, 0x1a22685a4c3e, 0x1b23685a4c3e, 0x1a246356483b,
-    0x1b256356483b, 0x1e265e514538, 0x1f275e514538, 0x1e28594d4135, 0x1f29594d4135,
-    0x202a55493e33, 0x212b55493e33, 0x202c50453b30, 0x212d50453b30, 0x242e4c42382e,
-    0x252f4c42382e, 0x2430483f352b, 0x2531483f352b, 0x2632453b3229, 0x2733453b3229,
-    0x263441383027, 0x273541383027, 0x2a363e362d25, 0x2b373e362d25, 0x2a383b332b23,
-    0x2b393b332b23, 0x2c3a38302921, 0x2d3b38302921, 0x2c3c352e2720, 0x2d3d352e2720,
-    0x2e3e322b251e, 0x2f3f322b251e, 0x30403029231d, 0x31413029231d, 0x30422d27211b,
-    0x31432d27211b, 0x32442b251f1a, 0x33452b251f1a, 0x344629231e18, 0x354729231e18,
-    0x344827211c17, 0x354927211c17, 0x364a25201b16, 0x374b25201b16, 0x364c231e1a15,
-    0x374d231e1a15, 0x384e211d1814, 0x394f211d1814, 0x3a501f1b1713, 0x3b511f1b1713,
-    0x3a521e1a1612, 0x3b531e1a1612, 0x3c541c191511, 0x3d551c191511, 0x3c561b171410,
-    0x3d571b171410, 0x3c581916130f, 0x3d591916130f, 0x3e5a1815120e, 0x3f5b1815120e,
-    0x405c1714110e, 0x415d1714110e, 0x405e1613100d, 0x415f1613100d, 0x426015120f0c,
-    0x436115120f0c, 0x426214110e0c, 0x436314110e0c, 0x426413100e0b, 0x436513100e0b,
-    0x4466120f0d0b, 0x4567120f0d0b, 0x4468110f0c0a, 0x4569110f0c0a, 0x466a100e0c0a,
-    0x476b100e0c0a, 0x466c0f0d0b09, 0x476d0f0d0b09, 0x466e0e0c0b09, 0x476f0e0c0b09,
-    0x48700e0c0a08, 0x49710e0c0a08, 0x48720d0b0908, 0x49730d0b0908, 0x48740c0b0907,
-    0x49750c0b0907, 0x4a760c0a0907, 0x4b770c0a0907, 0x4a780b0a0807, 0x4b790b0a0807,
-    0x4a7a0b090806, 0x4b7b0b090806, 0x4c7c0a090706, 0x4d7d0a090706, 0x4c7c09080706,
-    0x4d7d09080706, 0x7e7e02020202, 0x7f7f02020202,
+    0x000102f0d0b080, 0x010003f0d0b080, 0x020004e3c5a780, 0x030105e3c5a780,
+    0x040206d8bb9e80, 0x050307d8bb9e80, 0x060408cdb2967b, 0x070509cdb2967b,
+    0x08040ac3a98e74, 0x09050bc3a98e74, 0x0a080cb9a0876f, 0x0b090db9a0876f,
+    0x0c080eaf988069, 0x0d090faf988069, 0x0e0a10a6907a64, 0x0f0b11a6907a64,
+    0x100c129e89745f, 0x110d139e89745f, 0x120e1496826e5a, 0x130f1596826e5a,
+    0x1410168e7b6855, 0x1511178e7b6855, 0x16121887756351, 0x17131987756351,
+    0x18121a806f5e4d, 0x19131b806f5e4d, 0x1a161c7a695949, 0x1b171d7a695949,
+    0x1c161e74645545, 0x1d171f74645545, 0x1e18206e5f5042, 0x1f19216e5f5042,
+    0x201a22685a4c3e, 0x211b23685a4c3e, 0x221a246356483b, 0x231b256356483b,
+    0x241e265e514538, 0x251f275e514538, 0x261e28594d4135, 0x271f29594d4135,
+    0x28202a55493e33, 0x29212b55493e33, 0x2a202c50453b30, 0x2b212d50453b30,
+    0x2c242e4c42382e, 0x2d252f4c42382e, 0x2e2430483f352b, 0x2f2531483f352b,
+    0x302632453b3229, 0x312733453b3229, 0x32263441383027, 0x33273541383027,
+    0x342a363e362d25, 0x352b373e362d25, 0x362a383b332b23, 0x372b393b332b23,
+    0x382c3a38302921, 0x392d3b38302921, 0x3a2c3c352e2720, 0x3b2d3d352e2720,
+    0x3c2e3e322b251e, 0x3d2f3f322b251e, 0x3e30403029231d, 0x3f31413029231d,
+    0x4030422d27211b, 0x4131432d27211b, 0x4232442b251f1a, 0x4333452b251f1a,
+    0x44344629231e18, 0x45354729231e18, 0x46344827211c17, 0x47354927211c17,
+    0x48364a25201b16, 0x49374b25201b16, 0x4a364c231e1a15, 0x4b374d231e1a15,
+    0x4c384e211d1814, 0x4d394f211d1814, 0x4e3a501f1b1713, 0x4f3b511f1b1713,
+    0x503a521e1a1612, 0x513b531e1a1612, 0x523c541c191511, 0x533d551c191511,
+    0x543c561b171410, 0x553d571b171410, 0x563c581916130f, 0x573d591916130f,
+    0x583e5a1815120e, 0x593f5b1815120e, 0x5a405c1714110e, 0x5b415d1714110e,
+    0x5c405e1613100d, 0x5d415f1613100d, 0x5e426015120f0c, 0x5f436115120f0c,
+    0x60426214110e0c, 0x61436314110e0c, 0x62426413100e0b, 0x63436513100e0b,
+    0x644466120f0d0b, 0x654567120f0d0b, 0x664468110f0c0a, 0x674569110f0c0a,
+    0x68466a100e0c0a, 0x69476b100e0c0a, 0x6a466c0f0d0b09, 0x6b476d0f0d0b09,
+    0x6c466e0e0c0b09, 0x6d476f0e0c0b09, 0x6e48700e0c0a08, 0x6f49710e0c0a08,
+    0x7048720d0b0908, 0x7149730d0b0908, 0x7248740c0b0907, 0x7349750c0b0907,
+    0x744a760c0a0907, 0x754b770c0a0907, 0x764a780b0a0807, 0x774b790b0a0807,
+    0x784a7a0b090806, 0x794b7b0b090806, 0x7a4c7c0a090706, 0x7b4d7d0a090706,
+    0x7c4c7c09080706, 0x7d4d7d09080706, 0x7e7e7e02020202, 0x7f7f7f02020202,
 };
 
 static av_always_inline void bins_fill(Bins *b)
@@ -966,64 +973,79 @@ static av_always_inline void bins_close(Bins *b, CABACContext *c)
     c->bytestream = FFMIN(next, FFMAX(c->bytestream, c->bytestream_end + ((uintptr_t)c->bytestream_end & 1)));
 }
 
-static av_always_inline int bins_get(Bins *b, uint8_t *state)
+/** A bin of a context with this step. next is what the caller wants to have for
+ *  the context after the more probable bin, and becomes less after the other. */
+static av_always_inline int bins_decide(Bins *b, uint64_t step, uint64_t *next, uint64_t less)
 {
-    int s, shift;
+    int bin = step >> 48, shift;    // the state's last bit is the more probable bin
 
 #if ARCH_AARCH64 && HAVE_INLINE_ASM
-    // both outcomes side by side, chosen at the end: each bin waits for the range after the last one
-    uint64_t step, rest;
+    // both outcomes side by side, chosen at the end: each bin waits for the range after the last one.
+    // 24 and 1 are in registers, as an instruction that also shifts the range takes no constant
+    uint64_t rest;
     uint32_t lps, lps_shift;
 
     __asm__ (
-        "ldrb   %w[s],      %[state]                    \n\t"
-        "lsr    %w[shift],  %w[range], #3               \n\t"
-        "ldr    %[step],    [%[steps], %w[s], uxtw #3]  \n\t"
-        "and    %w[shift],  %w[shift], #24              \n\t"
+        "and    %w[shift],  %w[bytes], %w[range], lsr #3\n\t"
         "lsr    %w[lps],    %w[step],  %w[shift]        \n\t"
         "and    %w[lps],    %w[lps],   #0xFF            \n\t"
         "sub    %w[range],  %w[range], %w[lps]          \n\t"
         "clz    %w[lshift], %w[lps]                     \n\t"
         "lsl    %[rest],    %x[range], %[offset]        \n\t"
-        "lsr    %w[shift],  %w[range], #8               \n\t"
         "sub    %w[lshift], %w[lshift], #23             \n\t"
         "subs   %[rest],    %[value],  %[rest]          \n\t"
-        "eor    %w[shift],  %w[shift], #1               \n\t"
+        "eor    %w[shift],  %w[one],   %w[range], lsr #8\n\t"
         "lsl    %w[lps],    %w[lps],   %w[lshift]       \n\t"
         "lsl    %w[range],  %w[range], %w[shift]        \n\t"
         "csel   %w[shift],  %w[lshift], %w[shift], hs   \n\t"
         "csel   %[value],   %[rest],   %[value],  hs    \n\t"
         "csel   %w[range],  %w[lps],   %w[range], hs    \n\t"
-        "lsr    %[rest],    %[step],   #32              \n\t"
-        "lsr    %[step],    %[step],   #40              \n\t"
-        "csel   %w[step],   %w[step],  %w[rest],  hs    \n\t"
-        "cinv   %w[s],      %w[s],     hs               \n\t"
+        "csel   %[next],    %[less],   %[next],   hs    \n\t"
+        "cinv   %w[bin],    %w[bin],   hs               \n\t"
         "lsl    %[value],   %[value],  %x[shift]        \n\t"
-        "strb   %w[step],   %[state]                    \n\t"
-        : [s]"=&r"(s), [shift]"=&r"(shift), [step]"=&r"(step), [rest]"=&r"(rest),
+        : [bin]"+&r"(bin), [shift]"=&r"(shift), [next]"+&r"(*next), [rest]"=&r"(rest),
           [lps]"=&r"(lps), [lshift]"=&r"(lps_shift),
-          [value]"+&r"(b->value), [range]"+&r"(b->range), [state]"+Q"(*state)
-        : [steps]"r"(bin_steps), [offset]"I"(OFFSET_SHIFT)
+          [value]"+&r"(b->value), [range]"+&r"(b->range)
+        : [step]"r"(step), [less]"r"(less), [bytes]"r"(24), [one]"r"(1), [offset]"I"(OFFSET_SHIFT)
         : "cc");
 #else
-    uint64_t step = bin_steps[*state];
     uint32_t lps  = (uint32_t)step >> ((b->range >> 3) & 24) & 0xFF;
     uint32_t mps  = b->range - lps;
     int64_t rest  = b->value - ((uint64_t)mps << OFFSET_SHIFT);
-    int64_t less  = rest >> 63;     // all ones for the more probable bin; a jump would be guessed wrong too often
+    int64_t more  = rest >> 63;     // all ones for the more probable bin; a jump would be guessed wrong too often
 
-    s         = *state ^ ~less;
-    b->range  = lps + ((mps - lps) & less);
-    b->value  = rest + (((uint64_t)mps << OFFSET_SHIFT) & less);
+    bin      ^= ~more;
+    b->range  = lps + ((mps - lps) & more);
+    b->value  = rest + (((uint64_t)mps << OFFSET_SHIFT) & more);
     shift     = ff_clz(b->range) - 23;
-    *state    = step >> (40 + (less & -8));
+    *next     = less ^ ((*next ^ less) & more);
     b->range <<= shift;
     b->value <<= shift;
 #endif
     b->ahead -= shift;
     if (b->ahead < 0)
         bins_fill(b);
-    return s & 1;
+    return bin & 1;
+}
+
+static av_always_inline int bins_get(Bins *b, uint8_t *state)
+{
+    uint64_t step = bin_steps[*state], next = step >> 32;
+    int bin = bins_decide(b, step, &next, step >> 40);
+
+    *state = next;
+    return bin;
+}
+
+/** The same for a context that the caller holds as its step: the next bin of the
+ *  context does not have to wait for its state to be stored, loaded and looked up. */
+static av_always_inline int bins_get_held(Bins *b, uint64_t *step)
+{
+    uint64_t next = bin_steps[*step >> 32 & 0xFF];
+    int bin = bins_decide(b, *step, &next, bin_steps[*step >> 40 & 0xFF]);
+
+    *step = next;
+    return bin;
 }
 
 /** n equally likely bins, 1 to 16: the quotient of offset and range */
@@ -1437,10 +1459,18 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
             }
             // the flag is a fresh bin: store always, advance conditionally
             nb0 = nb_significant_coeff_flag;
-            for (n = n_end; n > 0; n--) {
-                int sig = BIN(SIGNIFICANT_COEFF_FLAG_OFFSET + scf_offset + ctx_idx_map_p[n]);
-                significant_coeff_flag_idx[nb_significant_coeff_flag] = n;
-                nb_significant_coeff_flag += sig;
+            for (n = n_end; n > 0;) {
+                // neighbours mostly have the same context
+                int ctx = ctx_idx_map_p[n];
+                uint8_t *ctx_state = &state[SIGNIFICANT_COEFF_FLAG_OFFSET + scf_offset + ctx];
+                uint64_t step = bin_steps[*ctx_state];
+
+                do {
+                    int sig = bins_get_held(b, &step);
+                    significant_coeff_flag_idx[nb_significant_coeff_flag] = n;
+                    nb_significant_coeff_flag += sig;
+                } while (--n > 0 && ctx_idx_map_p[n] == ctx);
+                *ctx_state = step >> 48;
             }
             if (nb_significant_coeff_flag != nb0)
                 implicit_non_zero_coeff = 0;
@@ -1485,7 +1515,8 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
             int sign_hidden;
             int sb_type;
             int gt1_mask = 0;
-
+            uint8_t *ctx_states;
+            uint64_t steps[4];
 
             // initialize first elem of coeff_bas_level_greater1_flag
             int ctx_set = (i > 0 && c_idx == 0) ? 2 : 0;
@@ -1504,13 +1535,18 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
             last_nz_pos_in_cg = significant_coeff_flag_idx[0];
 
             // fresh bins: branchless context update, first set index from the mask
+            // each bin decides about the context of the next, so all four are looked up before
+            ctx_states = &state[COEFF_ABS_LEVEL_GREATER1_FLAG_OFFSET + (ctx_set << 2) + (c_idx ? 16 : 0)];
+            for (m = 0; m < 4; m++)
+                steps[m] = bin_steps[ctx_states[m]];
             for (m = 0; m < (n_end > 8 ? 8 : n_end); m++) {
-                int inc  = (ctx_set << 2) + greater1_ctx;
-                int flag = BIN(COEFF_ABS_LEVEL_GREATER1_FLAG_OFFSET + inc + (c_idx ? 16 : 0));
+                int flag = bins_get_held(b, &steps[greater1_ctx]);
                 coeff_abs_level_greater1_flag[m] = flag;
                 gt1_mask |= flag << m;
                 greater1_ctx = (greater1_ctx + (greater1_ctx - 1U < 2)) & (flag - 1);
             }
+            for (m = 0; m < 4; m++)
+                ctx_states[m] = steps[m] >> 48;
             if (gt1_mask)
                 first_greater1_coeff_idx = ff_ctz(gt1_mask);
             first_nz_pos_in_cg = significant_coeff_flag_idx[n_end - 1];
