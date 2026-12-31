@@ -604,7 +604,8 @@ static void tcp_enlarge(struct nat *nat, struct tcp_conn *c)
 	if (c->large < 0)
 		COMPLAIN("no large buffer for a connection (error %d)\n", errno);
 	else
-		host_log("gx: network: a busy connection has %d KB for what arrives, before %d\n", size >> 10, was >> 10);
+		host_log("gx: network: a busy connection has %d KB for what arrives, before %d; it took %u ms for its first %u\n", size >> 10, was >> 10,
+			 (unsigned)(now_ms() - c->opened), (unsigned)(c->received >> 10));
 }
 
 /* The host side of a connection has something to say. */

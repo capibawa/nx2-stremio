@@ -54,6 +54,8 @@ static void count_picture(const struct picture *p, uint64_t now)
 		return;
 	}
 	count++;
+	if (now - before > 300000000)          /* a jump, or it waits for the network */
+		host_log("gx: picture: none for %lu ms\n", (unsigned long)((now - before) / 1000000));
 	if (now - before > longest)
 		longest = now - before;
 	before = now;

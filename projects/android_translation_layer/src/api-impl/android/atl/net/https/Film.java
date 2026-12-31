@@ -75,7 +75,6 @@ final class Film {
 	private final ArrayDeque<Source> sources = new ArrayDeque<>();   // the one used last is the last
 	private int readers;
 	private int asked, requests;                     // by the player, and of the server
-	private long answersMs;                          // how long the server took to answer all but the first
 
 	private Film(URL url, Set<String> addresses, Map<String, String> headers, HttpsURLConnection first, long start, long size) {
 		this.url = url;
@@ -286,9 +285,9 @@ final class Film {
 				if (!good)
 					c.disconnect();
 			}
+			Log.i(TAG, "a request was answered in " + (System.nanoTime() - began) / 1000000 + " ms, connecting included");
 			synchronized (Film.this) {
 				found = c.getURL();
-				answersMs += (System.nanoTime() - began) / 1000000;
 			}
 		}
 
@@ -535,7 +534,7 @@ final class Film {
 	}
 
 	private void forget() {
-		Log.i(TAG, "the player asked " + asked + " times, the server was asked " + requests + " times; all but the first took it " + answersMs + " ms");
+		Log.i(TAG, "the player asked " + asked + " times, the server was asked " + requests + " times");
 		blocks.clear();
 		for (Source source : new ArrayList<>(sources))
 			source.close();
