@@ -15,7 +15,7 @@ typedef struct libvlc_instance_t libvlc_instance_t;
 typedef struct libvlc_media_t libvlc_media_t;
 typedef struct libvlc_media_player_t libvlc_media_player_t;
 
-enum { BUFFERING = 0x103, PLAYING = 0x104, TIME_CHANGED = 0x10b, TRACK_ADDED = 0x114, TRACK_DELETED, TRACK_SELECTED };
+enum { BUFFERING = 0x103, PLAYING = 0x104, TIME_CHANGED = 0x10b, POSITION_CHANGED, TRACK_ADDED = 0x114, TRACK_DELETED, TRACK_SELECTED };
 
 struct libvlc_event {
 	int type;
@@ -84,6 +84,19 @@ int bionic_libvlc_media_player_play(libvlc_media_player_t *player)
 static libvlc_callback told;        /* LibVLC has one function for all of its events */
 static void *tracks_to_tell;        /* the player that has found tracks since */
 
+/* VLC says four times a second how far a film is, but if the film has chapters, after each packet that it reads: that can be
+ * 1200 times a second, and each time is work for the app's main thread, enough to fill it. */
+static gboolean is_too_soon(int type)
+{
+	static gint64 last[2];
+	gint64 *told_at = &last[type - TIME_CHANGED], now = g_get_monotonic_time();
+
+	if (now - *told_at < 200000)
+		return TRUE;
+	*told_at = now;
+	return FALSE;
+}
+
 /* LibVLC's Java part reads the list of tracks at the first news of one and never again, but VLC tells of each before
  * it opens the decoder and looks for the next: the list could lack the sound or the subtitles. So the news waits until
  * the player goes on. */
@@ -91,6 +104,8 @@ static void on_player_event(const struct libvlc_event *event, void *data)
 {
 	gboolean about_tracks = event->type >= TRACK_ADDED && event->type <= TRACK_SELECTED;
 
+	if ((event->type == TIME_CHANGED || event->type == POSITION_CHANGED) && is_too_soon(event->type))
+		return;
 	if (event->type == TRACK_ADDED)
 		g_atomic_pointer_set(&tracks_to_tell, event->player);
 	if (about_tracks && g_atomic_pointer_get(&tracks_to_tell) == event->player)
@@ -100,16 +115,16 @@ static void on_player_event(const struct libvlc_event *event, void *data)
 		told(&(struct libvlc_event){ .type = TRACK_ADDED, .player = event->player, .track_type = -1, .track_id = -1 }, data);
 }
 
-static gboolean has_to_do_with_tracks(int type)
+static gboolean is_ours(int type)
 {
-	return type == BUFFERING || type == PLAYING || type == TIME_CHANGED || (type >= TRACK_ADDED && type <= TRACK_SELECTED);
+	return type == BUFFERING || type == PLAYING || type == TIME_CHANGED || type == POSITION_CHANGED || (type >= TRACK_ADDED && type <= TRACK_SELECTED);
 }
 
 int bionic_libvlc_event_attach(void *manager, int type, libvlc_callback callback, void *data)
 {
 	int (*real)(void *, int, libvlc_callback, void *) = original(&vlc, "libvlc_event_attach");
 
-	if (has_to_do_with_tracks(type)) {
+	if (is_ours(type)) {
 		told = callback;
 		callback = on_player_event;
 	}
@@ -120,5 +135,5 @@ void bionic_libvlc_event_detach(void *manager, int type, libvlc_callback callbac
 {
 	void (*real)(void *, int, libvlc_callback, void *) = original(&vlc, "libvlc_event_detach");
 
-	real(manager, type, has_to_do_with_tracks(type) ? on_player_event : callback, data);
+	real(manager, type, is_ours(type) ? on_player_event : callback, data);
 }
