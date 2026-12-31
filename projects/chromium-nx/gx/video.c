@@ -71,6 +71,7 @@ struct decoder {
 	int late;                              /* so many were shown after their time before that */
 	uint64_t idle_ns;                      /* that the thread had nothing to do */
 	int64_t takes_ns;                      /* from a packet to its picture without those, about the average of the last 4 */
+	AVPacket *sets;                        /* parameter sets of pictures left out, for the next one */
 };
 
 static struct decoder decoders[MAX_DECODERS];
@@ -81,8 +82,9 @@ static struct host_cond *freed;                /* one of them, by a decoder's ow
  * copying them out. */
 static uint64_t copied, decode_ns, copy_ns, slowest_decode_ns, slowest_copy_ns;
 /* Of FFmpeg's own thread: pictures that were not ready when they were wanted,
- * and those without smoothing and those left out (keep_up()). */
-static unsigned not_ready, not_smooth, left_out;
+ * those without smoothing, those left out, and those that were too late but
+ * others are made from them (keep_up()). */
+static unsigned not_ready, not_smooth, left_out, needed;
 static uint64_t large_at;
 
 uint64_t video_large_at(void)
@@ -127,9 +129,9 @@ void video_report(void)
 		 (unsigned long)(slowest_copy_ns / 1000));
 	decode_ns = copy_ns = slowest_decode_ns = slowest_copy_ns = 0;
 	if (not_ready)
-		host_log("gx: video: %u pictures were not ready when they were wanted, %u are not smoothed, %u were left out\n",
-			 not_ready, not_smooth, left_out);
-	not_ready = not_smooth = left_out = 0;
+		host_log("gx: video: %u pictures were not ready when they were wanted, %u are not smoothed, %u were left out, %u were late but needed\n",
+			 not_ready, not_smooth, left_out, needed);
+	not_ready = not_smooth = left_out = needed = 0;
 }
 
 static struct decoder *decoder_of(long handle)
@@ -253,19 +255,26 @@ static int decode(struct decoder *d, const AVPacket *packet)
 /* With less than this to spare pictures are not smoothed. */
 #define SMOOTHED_NS 150000000
 
-/* Whether no other picture is made from the one in a packet. */
-static int nothing_needs(const AVPacket *packet, enum AVCodecID codec)
+/* Whether no other picture is made from the one in a packet. `sets`: how much of
+ * it comes before the picture, if there are parameter sets, or 0. Copies of
+ * discs can have some with every picture, and later ones may be read with them. */
+static int nothing_needs(const AVPacket *packet, enum AVCodecID codec, int *sets)
 {
 	const uint8_t *data = packet->data;
+	int any = 0;
 
+	*sets = 0;
 	for (int i = 0; i + 3 < packet->size; i++) {
 		if (data[i] || data[i + 1] || data[i + 2] != 1)
 			continue;
 		if (codec == AV_CODEC_ID_HEVC) {
 			int type = data[i + 3] >> 1 & 63;
 
-			if (type <= 34)                /* up to 31 a picture, then what pictures are read with */
+			if (type <= 31) {              /* a picture */
+				*sets = any ? i : 0;
 				return type < 15 && type % 2 == 0;
+			}
+			any |= type <= 34;
 		} else if (codec == AV_CODEC_ID_H264) {
 			int type = data[i + 3] & 31;
 
@@ -276,6 +285,35 @@ static int nothing_needs(const AVPacket *packet, enum AVCodecID codec)
 		}
 	}
 	return 0;
+}
+
+/* The first bytes of a packet, after those kept before; 0 without memory. */
+static int keep_sets(struct decoder *d, const AVPacket *packet, int size)
+{
+	int before;
+
+	if (!d->sets && !(d->sets = av_packet_alloc()))
+		return 0;
+	before = d->sets->size;
+	if (av_grow_packet(d->sets, size) < 0)
+		return 0;
+	memcpy(d->sets->data + before, packet->data, size);
+	return 1;
+}
+
+/* Puts them in front of the next picture: in a packet of their own they would
+ * take one of FFmpeg's threads, like a picture. */
+static void give_sets(struct decoder *d, AVPacket *packet)
+{
+	int size = packet->size;
+
+	if (!d->sets)
+		return;
+	if (av_grow_packet(packet, d->sets->size) >= 0) {
+		memmove(packet->data + d->sets->size, packet->data, size);
+		memcpy(packet->data, d->sets->data, d->sets->size);
+	}
+	av_packet_free(&d->sets);
 }
 
 /* Leaves out what is seen least when pictures would come out too late. First
@@ -291,18 +329,22 @@ static int nothing_needs(const AVPacket *packet, enum AVCodecID codec)
  * The same goes for the pictures between a whole one and the place in the film
  * that the player jumped to, of which it shows none.
  * 0: the packet is not to be decoded. */
-static int keep_up(struct decoder *d, const AVPacket *packet)
+static int keep_up(struct decoder *d, AVPacket *packet)
 {
 	int64_t due = d->shown_ns + (packet->pts - d->shown_pts) * 1000;
 	int64_t spare = d->shown ? due - (int64_t)host_now_ns() - d->takes_ns : d->late > 1 && d->count < PICTURES_AHEAD - 2 ? -1 : INT64_MAX;
-	int smooth = spare >= SMOOTHED_NS;
+	int smooth = spare >= SMOOTHED_NS, sets;
 
-	if (spare < 0 && nothing_needs(packet, d->ctx->codec_id)) {
-		left_out++;
-		return 0;
+	if (spare < 0) {
+		if (nothing_needs(packet, d->ctx->codec_id, &sets) && (!sets || keep_sets(d, packet, sets))) {
+			left_out++;
+			return 0;
+		}
+		needed++;
 	}
 	d->ctx->skip_loop_filter = smooth ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
 	not_smooth += !smooth;
+	give_sets(d, packet);
 	return 1;
 }
 
@@ -321,6 +363,7 @@ static void free_decoder(struct decoder *d)
 	AVCodecContext *ctx = d->ctx;
 
 	forget_pictures(d);
+	av_packet_free(&d->sets);
 	avcodec_free_context(&ctx);
 	host_lock_acquire(lock);
 	d->ctx = NULL;
@@ -434,6 +477,7 @@ static void stop_work(struct decoder *d)
 	forget_packets(d);
 	while (d->busy)
 		host_cond_wait(d->done, d->lock, -1);
+	av_packet_free(&d->sets);
 	d->waited = d->shown = d->late = 0;
 	host_lock_release(d->lock);
 }
