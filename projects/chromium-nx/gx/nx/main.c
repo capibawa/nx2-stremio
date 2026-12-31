@@ -325,6 +325,25 @@ static void run(void *arg)
 	host_exit(1);
 }
 
+/* The loop that shows the window and takes the buttons has not come round for
+ * ten seconds: the log gets where every thread is. From the main thread, which
+ * waits for nothing: the watchdog can stand still along with that loop. */
+static void watch_window(void)
+{
+	enum { ROUNDS = 600 };          /* of the main loop's */
+	static u32 before;
+	static int rounds;
+
+	if (nx_ticks != before || nx_finished) {
+		before = nx_ticks;
+		rounds = 0;
+	} else if (before && rounds <= ROUNDS && (rounds < ROUNDS || mutexTryLock(&nx_print_lock)) && ++rounds > ROUNDS) {
+		mutexUnlock(&nx_print_lock);
+		host_log("gx: the window has stood still for 10 s\n");
+		nx_report_stuck();
+	}
+}
+
 /* Asks the kernel how its memory is, when the watchdog says so: on a thread
  * of its own, since a kernel that has stopped never answers and whoever asks
  * waits with it. */
@@ -409,6 +428,7 @@ int main(int argc, char **argv)
 			 * was written when it died. */
 			nx_leave();
 		}
+		watch_window();
 		svcSleepThread(16666666ULL);
 	}
 	/* Not when the HOME menu closes us: it waits for the process to end. */

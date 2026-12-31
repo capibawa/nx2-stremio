@@ -108,6 +108,7 @@ unsigned nx_processor_mhz(void);
 void nx_say_load(void);
 void nx_booster_start(void);
 void nx_tick(void);
+extern volatile u32 nx_ticks;           /* how often that was */
 
 /* ---------- memory.c ---------- */
 

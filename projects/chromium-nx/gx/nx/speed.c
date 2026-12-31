@@ -125,6 +125,8 @@ void nx_booster_start(void)
 	appletSetMediaPlaybackState(true);
 }
 
+volatile u32 nx_ticks;
+
 /* What runs now and then without a thread of its own: from host_input(),
  * which the compositor's loop calls every few milliseconds. */
 void nx_tick(void)
@@ -132,6 +134,7 @@ void nx_tick(void)
 	static u64 last_log, last_boost;
 	u64 now = host_now_ns();
 
+	nx_ticks++;
 	if (now - last_log > 20000000ULL) {
 		last_log = now;
 		nx_log_tick();
