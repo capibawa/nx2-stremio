@@ -56,7 +56,7 @@ static struct {
 	char found[16];         /* a newer version, or "" */
 	long long later;        /* when it is offered; NEVER */
 	char trial[16];         /* the version just installed, until it has worked */
-	int started;            /* it has been started */
+	int started;            /* it has been started, or 2: and has opened the screen */
 	char from[8], to[8];    /* a swap under way: see swap() */
 } kept;
 #define NEVER 0x7fffffffffffffffLL
@@ -197,6 +197,11 @@ static int version_compare(const char *a, const char *b)
 	}
 }
 
+static int can_go_back(void)
+{
+	return !strcmp(kept.trial, GX_VERSION) && there(IMAGE, "old") && there(PROGRAM, "old");
+}
+
 int update_begin(char version[static 16])
 {
 	load();
@@ -208,8 +213,8 @@ int update_begin(char version[static 16])
 			undo_swap();
 	}
 	if (!strcmp(kept.trial, GX_VERSION)) {
-		if (kept.started && there(IMAGE, "old") && there(PROGRAM, "old"))
-			return UPDATE_DID_NOT_START;
+		if (kept.started && can_go_back())
+			return kept.started == 1 ? UPDATE_HAD_NO_SCREEN : UPDATE_DID_NOT_START;
 		kept.started = 1;
 		save();
 	}
@@ -236,6 +241,19 @@ int update_go_back(void)
 	for (int i = 0; i < FILES; i++)
 		remove(path_of(i, "failed", path));
 	return 1;
+}
+
+void update_has_screen(void)
+{
+	if (kept.trial[0] && kept.started == 1) {
+		kept.started = 2;
+		save();
+	}
+}
+
+int update_has_no_screen(void)
+{
+	return can_go_back() && update_go_back();
 }
 
 /* ---------- the network ---------- */

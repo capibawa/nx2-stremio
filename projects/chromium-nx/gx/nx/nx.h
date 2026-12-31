@@ -28,6 +28,7 @@ extern volatile int nx_kernel_asked;   /* how its memory is */
 
 /* ---------- check.c ---------- */
 
+int nx_open_screen(void);
 void nx_ask_about_updates(PadState *pad);
 int nx_enough_addresses(void);
 int nx_is_there(const char *name, PadState *pad);

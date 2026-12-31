@@ -74,10 +74,14 @@ fresh(); newest='1.0.1'; run('watch'); fault='short'; check('a download that sto
 fault=''; asked.clear(); check('the next try works',run('install'),'installed'); check('and goes on where it stopped',asked,[300000])
 check('both files are new',both(),('1.0.1','1.0.1')); check('the old ones are kept',(on_card(IMAGE+'.old'),on_card(PROGRAM+'.old')),('1.0.0','1.0.0'))
 check('nothing else is left',sorted(os.listdir(card)),sorted([IMAGE,PROGRAM,IMAGE+'.old',PROGRAM+'.old','stremio-data.ext4','update.txt'])); check('the data is untouched',open(card+'/stremio-data.ext4').read(),'mine')
-check('first start of the new one',run('begin'),'nothing'); check('it ended before it was on the screen',run('begin'),'did not start')
+check('first start of the new one',run('screen'),'nothing'); check('it ended before Stremio was on the screen',run('screen'),'did not start')
 check('going back',run('back'),'1'); check('both files are the old ones',both(),('1.0.0','1.0.0')); check('nothing is left of the new one',[f for f in os.listdir(card) if 'old' in f or 'failed' in f],[])
 run('watch'); check('it is not offered again',run('begin'),'nothing'); newest='1.0.2'; run('watch'); check('but the next one is',run('begin'),'offered 1.0.2')
 
+fresh(); newest='1.0.1'; run('install'); check('the new one ends while it opens the screen',(run('begin'),run('begin')),('nothing','had no screen'))
+check('the old one comes back without a question',run('none'),'1'); check('both files are the old ones',both(),('1.0.0','1.0.0')); run('watch'); check('it is not offered again',run('begin'),'nothing')
+check('without a new one there is nothing to go back to',(run('none'),both()),('0',('1.0.0','1.0.0')))
+fresh(); run('install'); run('screen'); run('watch'); check('nor from one that works',(run('none'),both()),('0',('1.0.1','1.0.1')))
 fresh(); newest='1.0.1'; fault='renamed'; run('watch'); check('a repository with a new name',run('begin'),'offered 1.0.1'); fault=''
 fresh(); newest='1.0.1'; run('install'); run('begin'); run('watch'); check('a new version that works is not doubted',run('begin'),'nothing')
 newest='1.0.2'; run('watch'); check('an update after an update',run('install'),'installed'); check('keeps the one before',on_card(PROGRAM+'.old'),'1.0.1')

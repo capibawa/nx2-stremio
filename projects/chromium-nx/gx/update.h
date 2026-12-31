@@ -16,9 +16,15 @@
 enum {
 	UPDATE_NOTHING,
 	UPDATE_OFFERED,         /* version can be installed */
-	UPDATE_DID_NOT_START,   /* this version is new, and ended before it was on the screen */
+	UPDATE_DID_NOT_START,   /* this version is new, and ended before Stremio was on the screen */
+	UPDATE_HAD_NO_SCREEN,   /* ... and before it had opened the screen */
 };
 int update_begin(char version[static 16]);
+
+/* The screen is open, or cannot be: then a version that is new gives way to the
+ * one before, and does not offer itself again. Returns whether it did. */
+void update_has_screen(void);
+int update_has_no_screen(void);
 
 /* "Not now": the version is offered again in a week. */
 void update_later(void);

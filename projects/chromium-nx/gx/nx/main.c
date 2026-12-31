@@ -332,7 +332,7 @@ int main(int argc, char **argv)
 {
 	u64 begun = host_now_ns();
 	PadState pad;
-	int choice = 0;
+	int choice = 0, no_screen;
 	int to_menu;
 
 	nx_cores_init();
@@ -361,8 +361,11 @@ int main(int argc, char **argv)
 		nx_close_program();
 	}
 	/* Before all that takes time: the screen is black until then. */
-	if (nx_start_screen_open()) {
-		say("Stremio cannot use the screen and has to close.", LOG_IS);
+	if ((no_screen = nx_open_screen())) {
+		if (no_screen > 0)
+			say("The new version of Stremio could not use the screen.", "The version before is back. Start Stremio again.");
+		else
+			say("Stremio cannot use the screen and has to close.", LOG_IS);
 		nx_close_program();
 	}
 	host_log("gx: the screen was open %lu ms after the program began\n", (host_now_ns() - begun) / 1000000);

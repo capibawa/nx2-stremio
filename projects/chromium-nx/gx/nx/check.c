@@ -62,15 +62,31 @@ static int install_update(PadState *pad, const char **why)
 	return s.state == UPDATE_INSTALLED;
 }
 
+static char version[16];   /* a newer one */
+static int found;          /* update_begin()'s */
+
+/* Opens the start screen. Returns 0, -1 if that failed, or 1 if this version is
+ * new and got no screen, now or at the start before: the one before is back. */
+int nx_open_screen(void)
+{
+	found = update_begin(version);
+	if (found == UPDATE_HAD_NO_SCREEN && update_has_no_screen())
+		return 1;
+	if (nx_start_screen_open())
+		return update_has_no_screen() ? 1 : -1;
+	update_has_screen();
+	return 0;
+}
+
 /* What there is to say about updates before Linux starts, whose image one
  * replaces. */
 void nx_ask_about_updates(PadState *pad)
 {
-	char version[16], text[400];
+	char text[400];
 	const char *why;
 	int installed;
 
-	switch (update_begin(version)) {
+	switch (found) {
 	case UPDATE_DID_NOT_START:
 		if (nx_start_screen_ask(pad, "Stremio closed soon after the update\n\nTry version " GX_VERSION
 				     " again, or go back to the version you had before.",
