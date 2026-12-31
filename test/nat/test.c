@@ -190,7 +190,7 @@ int main(void)
 	/* A send that is stuck: nobody waits for it, the connection that loads goes on, others can send, and after five seconds it is given up. */
 	open_one(&conns[2], 5002); open_one(&conns[3], 5003);
 	CHECK(say(&conns[3], 'g', 10, 2000), "the question is not acked\n");
-	set_stuck('x'); longest_tx = longest_rx = 0; since = now_ms();
+	set_stuck('x'); pthread_mutex_lock(&guest); longest_tx = longest_rx = 0; pthread_mutex_unlock(&guest); since = now_ms();
 	say(&conns[2], 'x', 31, 20);
 	CHECK(WITHIN(1000, stuck_now() == 1), "nothing is stuck\n");
 	CHECK(say(&conns[1], 'u', 1 << 20, 1500), "others cannot send meanwhile\n");
