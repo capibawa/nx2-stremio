@@ -30,6 +30,7 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <lkl_host.h>
 #include "nat.h"
@@ -104,6 +105,7 @@ struct tcp_conn {
 	uint64_t active;                   /* last time anything went either way */
 	uint32_t life;                     /* which of the connections this slot has held */
 	uint64_t received;                 /* from the host, all of it */
+	uint64_t opened;
 	int large;                         /* its socket's buffer: 1 large, -1 the host gave none */
 	struct sender *sender;             /* the one in send() for it */
 };
@@ -452,7 +454,7 @@ static void tcp_open(struct nat *nat, uint16_t gport, uint32_t remote, uint16_t 
 	c->rport = rport;
 	c->rcv_nxt = seq + 1;
 	c->guest_window = window;
-	c->timer = c->active = now_ms();
+	c->timer = c->active = c->opened = now_ms();
 	c->life = ++nat->lives;
 	if (connect(c->fd, (struct sockaddr *)&sa, sizeof(sa)) && errno != EINPROGRESS) {
 		COMPLAIN("cannot connect to port %u (error %d)\n", rport, errno);
@@ -1011,6 +1013,22 @@ static int nat_rx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
 
 static int wake_socket(void);
 
+/* What a connection that brings much could bring at most: its window for each
+ * round trip. One that brings less waits for the server, or for the line. */
+static void say_window(const struct tcp_conn *c, uint64_t now)
+{
+	struct tcp_info info = { 0 };
+	socklen_t len = sizeof(info);
+
+	if (getsockopt(c->fd, IPPROTO_TCP, TCP_INFO, &info, &len)) {
+		COMPLAIN("the host does not tell of its connections (error %d)\n", errno);
+		return;
+	}
+	host_log("gx: network: a connection brought %u KB in %u ms; %u ms to the server and back, a window of %u KB, %u KB at most\n",
+		 (unsigned)(c->received >> 10), (unsigned)(now - c->opened), (unsigned)(info.tcpi_rtt / 1000),
+		 (unsigned)(info.tcpi_rcv_space >> 10), 65535U << info.tcpi_rcv_wscale >> 10);
+}
+
 /* How fast it comes, every 10 s in which there was much, and for how long of it
  * the program was the slower side. A film that stops while the program was
  * hardly ever the slower one waits for the network. */
@@ -1025,6 +1043,12 @@ static void say_speed(struct nat *nat, uint64_t now)
 		host_log("gx: network: %u MB in %u ms, for %u ms the program was slower\n",
 			 (unsigned)(nat->received >> 20), (unsigned)(now - nat->said_at),
 			 (unsigned)nat->held_ms);
+	for (int i = 0; i < MAX_TCP && nat->received >= 4 << 20; i++) {
+		const struct tcp_conn *c = &nat->tcp[i];
+
+		if (c->state == T_OPEN && !c->host_eof && c->received >= TCP_BUSY && now - c->active < 1000)
+			say_window(c, now);
+	}
 	nat->said_at = now;
 	nat->received = nat->held_ms = 0;
 }
