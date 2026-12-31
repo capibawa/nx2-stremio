@@ -40,16 +40,22 @@ libvlc_instance_t *bionic_libvlc_new(int argc, const char *const *argv)
 	return real(argc, args);
 }
 
-/* What VLC gets from the internet it gets through FilmServer, if it is a film. */
+/* What VLC gets from the internet it gets through FilmServer, if it is a film.
+ *
+ * When a film comes too late, VLC throws away what it has and goes on from there: the picture stands still until the next whole
+ * one, which can be 10 s away. Lateness beyond clock-jitter it takes as an error of the clock, and only shows what follows later. */
 libvlc_media_t *bionic_libvlc_media_new_location(libvlc_instance_t *instance, const char *address)
 {
 	libvlc_media_t *(*real)(libvlc_instance_t *, const char *) = original(&vlc, "libvlc_media_new_location");
 	JNIEnv *env = get_jni_env();
 	jstring ours = J__FilmServer__address(env, _JSTRING(address));
 	const char *chars = _CSTRING(ours);
+	void (*add_option)(libvlc_media_t *, const char *) = original(&vlc, "libvlc_media_add_option");
 	libvlc_media_t *media = real(instance, chars);
 
 	(*env)->ReleaseStringUTFChars(env, ours, chars);
+	if (media)
+		add_option(media, ":clock-jitter=-1");
 	return media;
 }
 
