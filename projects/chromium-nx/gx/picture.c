@@ -32,13 +32,14 @@ static int moved;                       /* since picture_take() */
 static unsigned missed;                 /* pictures never on the screen */
 static struct host_lock *lock;          /* all of the above */
 
-/* One of `pictures` is not needed any more. */
-static void put_last(int i)
+/* One of `pictures` is not needed any more: its memory is the next to be used,
+ * so that there is no more of it than is needed. */
+static void let_go(int i)
 {
 	struct picture p = pictures[i];
 
-	memmove(&pictures[i], &pictures[i + 1], (WAITING - i) * sizeof(p));
-	pictures[WAITING] = p;
+	memmove(&pictures[i], &pictures[i + 1], (waiting - i) * sizeof(p));
+	pictures[waiting--] = p;
 }
 
 /* What the player gives: said every five seconds. */
@@ -146,13 +147,9 @@ long picture_show(const struct gx_picture *in, int bits, const struct dovi *dovi
 
 	if (in->width < 2 || in->height < 2 || in->width > 8192 || in->height > 8192)
 		return -1;
-	if (size > p->room) {
-		free(p->y);
-		p->y = malloc(size);
-		p->room = p->y ? size : 0;
-		if (!p->y)
-			return -1;
-	}
+	p->y = picture_room(&p->room, size);
+	if (!p->y)
+		return -1;
 	for (int row = 0; row < height; row++)
 		picture_row(p->y + (size_t)row * width, in->y + (size_t)row * in->y_stride, width, 1, bits, row);
 	uv = p->y + (size_t)width * height;
@@ -182,8 +179,7 @@ long picture_show(const struct gx_picture *in, int bits, const struct dovi *dovi
 	host_lock_acquire(host_lock_once(&lock));
 	count_picture(p, now);
 	if (waiting == WAITING) {
-		put_last(1);
-		waiting--;
+		let_go(1);
 		missed++;
 	}
 	unused = pictures[++waiting];
@@ -242,8 +238,7 @@ const struct picture *picture_take(void)
 
 	host_lock_acquire(host_lock_once(&lock));
 	for (int first = 1; waiting && pictures[1].due <= by; first = 0) {
-		put_last(0);
-		waiting--;
+		let_go(0);
 		have = fresh = 1;
 		missed += !first;
 	}

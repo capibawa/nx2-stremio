@@ -23,6 +23,7 @@ struct dovi {
 /* The picture as the host shows it: rows that follow each other, U and V
  * taking turns. uv is y + width * height, width and height are even. */
 struct picture {
+	struct room *room;      /* where y is. draw() takes it once for each serial and leaves another: then y is no more */
 	uint8_t *y;
 	int width, height;
 	int left, top, right, bottom;   /* as it is when picture_take() is called */
@@ -31,9 +32,13 @@ struct picture {
 	int has_dovi;
 	struct dovi dovi;       /* instead of the colours */
 	unsigned serial;        /* another for every picture */
-	uint32_t room;
 	uint64_t due;           /* when it is to be given to the screen */
 };
+
+/* Room for so many bytes in memory that the GPU reads, as large as it was or
+ * larger (*room is NULL at first): where to write them, or NULL. It is slow to
+ * read. draw.c has it, and host_posix.c for a PC without Vulkan. */
+uint8_t *picture_room(struct room **room, size_t size);
 
 /* Whether there is a place for a video on the screen: a player is open. */
 int picture_placed(void);

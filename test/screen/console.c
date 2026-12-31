@@ -221,6 +221,15 @@ static void show_some(const char *what, int pictures, const struct picture *film
 	       screen_hdr ? " with HDR" : "", chains, trials_begun, trials_ended);
 }
 
+/* Another picture of it, black: its memory is draw.c's once it was shown. */
+static void film_comes(struct picture *film)
+{
+	size_t size = film->width * film->height * 3 / 2;
+
+	film->serial++;
+	memset(picture_room(&film->room, size), 0, size);
+}
+
 /* What the menus draw while the screen still has the picture that comes next: it does not wait for the screen. */
 static void *show_one(void *film) { host_present(pixels, 1920, 1080, 1920 * 4, 0, 1080, film, 1); return NULL; }
 static void draw_meanwhile(const struct picture *film)
@@ -256,7 +265,7 @@ static void draw_meanwhile(const struct picture *film)
 int main(void)
 {
 	struct picture film = {
-		.y = calloc(640 * 360 * 3 / 2, 1), .width = 640, .height = 360, .right = 1920, .bottom = 1080, .serial = 1,
+		.width = 640, .height = 360, .right = 1920, .bottom = 1080, .serial = 1,
 		.colours = { .space = GX_BT2020, .transfer = GX_PQ, .primaries = GX_BT2020 },
 	};
 
@@ -290,17 +299,17 @@ int main(void)
 	console_width = 3840, console_height = 2160;
 	show_some("in the dock, a TV of 4K", 40, NULL, 3840, 0, 0);
 	hdr_tv = 1;
+	film_comes(&film);
 	show_some("a film with HDR there", 40, &film, 3840, 1, 0);
-	film.serial++;
 	show_some("the menus again", 5, NULL, 3840, 0, 0);
 	console_width = 1920, console_height = 1080, hdr_tv = 0;
 	usleep(1100000);   /* it is asked once a second */
+	film_comes(&film);
 	show_some("in the hand, that film", 5, &film, 1920, 0, 0);
 	draw_meanwhile(&film);
-	film.serial++;
 	film.width = 1280;   /* another film, for which there is no memory at first: more pictures than the window has images */
 	film.height = 720;
-	film.y = calloc(1280 * 720 * 3 / 2, 1);
+	film_comes(&film);
 	refused_memory = 12;
 	show_some("a film without memory", 12, &film, 1920, 0, 0);
 	if (refused_memory) {

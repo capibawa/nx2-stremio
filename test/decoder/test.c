@@ -37,6 +37,7 @@ static const char *mode = "";
 struct fake { AVCodecContext *ctx; AVPacket *in[8]; bool last; int packets, held; AVFrame *ready[IMAGES], *out[IMAGES]; int count; uint64_t due; long given; bool h264, begun, rgb; long passed; };
 
 uint64_t host_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ULL + t.tv_nsec; }
+uint8_t *picture_room(struct room **room, size_t size) { return (uint8_t *)(*room = realloc(*room, size)); }
 void host_log(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); }
 void host_log_commit(void) {}
 int host_trial_begin(const char *name) { return !getenv("TRIAL_FAILED"); }

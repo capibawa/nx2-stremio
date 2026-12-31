@@ -803,6 +803,7 @@ uint64_t host_present_drawn(int width, int height, const struct picture *video, 
 	return !pixels || draw_read(pixels) ? 0 : host_present(pixels, width, height, width * 4, 0, height, video, now);
 }
 #else   /* without a driver for it the menus are GTK's own work (Cairo) */
+uint8_t *picture_room(struct room **room, size_t size) { return (uint8_t *)(*room = realloc(*room, size)); }
 void *vulkan_symbol(const char *name) { return NULL; }
 int vulkan_commit(uint32_t surface) { return 0; }
 int vulkan_window(const struct vulkan_place *places, int count, int width, int height) { return -1; }

@@ -11,6 +11,7 @@
 struct host_lock *host_lock_new(void) { return (struct host_lock *)1; }
 void host_lock_acquire(struct host_lock *l) { (void)l; }
 void host_lock_release(struct host_lock *l) { (void)l; }
+uint8_t *picture_room(struct room **room, size_t size) { return (uint8_t *)(*room = realloc(*room, size)); }
 void host_log(const char *fmt, ...) { (void)fmt; }
 uint64_t host_now_ns(void) { static uint64_t now; return now += 40000000; }
 

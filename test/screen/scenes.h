@@ -61,9 +61,12 @@ static struct picture scene_film(const struct scene *s, unsigned serial)
 	struct picture p = {
 		.width = w, .height = h, .left = s->left, .top = s->top, .right = s->right, .bottom = s->bottom, .turned = s->turned,
 		.colours = { .space = s->space, .transfer = s->transfer, .primaries = s->primaries, .full_range = s->full_range },
-		.has_dovi = s->dovi, .serial = serial, .y = malloc(w * h * 3 / 2),
+		.has_dovi = s->dovi, .serial = serial,
 	};
-	uint8_t *uv = p.y + w * h;
+	uint8_t *uv;
+
+	p.y = picture_room(&p.room, w * h * 3 / 2);
+	uv = p.y + w * h;
 
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++)

@@ -123,7 +123,6 @@ int main(int count, char **args)
 		free(pixels);
 		free(wrong);
 		free(before);
-		free(film.y);
 	}
 	printf("%d scenes\n", SCENES);
 }

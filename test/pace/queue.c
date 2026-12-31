@@ -21,6 +21,7 @@ struct host_lock *host_lock_new(void)
 }
 void host_lock_acquire(struct host_lock *l) { pthread_mutex_lock(&l->m); }
 void host_lock_release(struct host_lock *l) { pthread_mutex_unlock(&l->m); }
+uint8_t *picture_room(struct room **room, size_t size) { return (uint8_t *)(*room = realloc(*room, size)); }
 void host_log(const char *fmt, ...) { (void)fmt; }
 uint64_t host_now_ns(void)
 {

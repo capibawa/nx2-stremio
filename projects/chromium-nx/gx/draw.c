@@ -2,11 +2,13 @@
  * draw.c - the window and the film behind it, with Vulkan.
  *
  * Both are textures over the screen or a part of it. Their pixels go through
- * memory that the GPU sees too (struct room), one for each of the two pictures
- * that can be under way: the GPU still reads the last one's while the next is
- * written. Nothing here knows of the console: the PC draws the same
+ * memory that the GPU sees too (struct room). The window has one for each of the
+ * two pictures that can be under way: the GPU still reads the last one's while
+ * the next is written. A film's picture comes in one of its own
+ * (take_film()). Nothing here knows of the console: the PC draws the same
  * (test/screen).
  */
+#include <stdlib.h>
 #include <string.h>
 #include "gx.h"
 #include "draw.h"
@@ -117,6 +119,13 @@ static int room_for(struct room *room, VkDeviceSize size, VkBufferUsageFlags use
 		return -1;
 	room->size = size;
 	return 0;
+}
+
+uint8_t *picture_room(struct room **room, size_t size)
+{
+	if (!*room)
+		*room = calloc(1, sizeof(**room));
+	return *room && !room_for(*room, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT) ? (*room)->at : NULL;
 }
 
 static void texture_end(struct texture *t)
@@ -463,20 +472,21 @@ static struct film describe(const struct picture *f, const struct draw *d)
 	return to;
 }
 
-/* The film's picture, if it is another one, into the textures. */
+/* The film's picture, if it is another one, into the textures. Its room is this
+ * draw's now, for the GPU to read, and it gets the one that the GPU is done with. */
 static int take_film(const struct picture *f)
 {
-	size_t dots = (size_t)f->width * f->height;
+	struct room done = next->film;
 
 	if (luma.filled && f->serial == drawn)
 		return 0;
 	if (texture_for(&luma, f->width, f->height, VK_FORMAT_R8_UNORM, 0) < 0 ||
-	    texture_for(&chroma, f->width / 2, f->height / 2, VK_FORMAT_R8G8_UNORM, 0) < 0 ||
-	    room_for(&next->film, dots + dots / 2, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
+	    texture_for(&chroma, f->width / 2, f->height / 2, VK_FORMAT_R8G8_UNORM, 0) < 0)
 		return -1;
-	memcpy(next->film.at, f->y, dots + dots / 2);
+	next->film = *f->room;
+	*f->room = done;
 	fill(&luma, &next->film, 0, 1, 0, luma.height);
-	fill(&chroma, &next->film, dots, 2, 0, chroma.height);
+	fill(&chroma, &next->film, (VkDeviceSize)f->width * f->height, 2, 0, chroma.height);
 	drawn = f->serial;
 	return 0;
 }
