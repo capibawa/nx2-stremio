@@ -13,6 +13,12 @@
  * never reorders: no congestion control, a fixed window, and go-back-N from a
  * timer for the rare frame the kernel drops. Only what POSIX sockets offer is
  * used, so the same file serves the PC and the Switch.
+ *
+ * The kernel gives and takes frames while it holds its only processor, which
+ * all threads of the guest wait for. So it finds them in two queues here and
+ * never waits for a socket: the console's send() did not come back once, on a
+ * socket that does not block, and the whole program stood still. What the guest
+ * sends is given to the sockets by a thread of its own (struct sender).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -38,9 +44,7 @@
 			host_log("gx: nat: " __VA_ARGS__); \
 	} while (0)
 
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
-#endif
+#define SEND_FLAGS (MSG_NOSIGNAL | MSG_DONTWAIT)
 
 /* A program may keep a hundred connections open and ask for names by the dozen,
  * each question from a port of its own. */
@@ -65,6 +69,11 @@
 #define RETRANSMIT_MS 1000
 #define CONNECT_MS 30000
 #define UDP_IDLE_MS 60000
+/* The host has not taken a segment for so long: its connection is given up, and
+ * another thread sends for the others. So many threads may be stuck at once, as
+ * each keeps one of the console's sessions (nx/network.c). */
+#define STUCK_MS 2000
+#define MAX_STUCK 3
 
 #define TH_FIN 0x01
 #define TH_SYN 0x02
@@ -114,13 +123,34 @@ struct frame {
 	uint8_t data[FRAME_MAX];
 };
 
+/* One thread adds to it and one takes from it, so a frame may be written or read
+ * where it is; only the numbers are under nat->wire. */
+struct ring {
+	struct frame *frames;
+	int head, count;
+};
+
+/* The thread that gives the host what the guest sends. */
+struct sender {
+	struct nat *nat;
+	struct frame frame;
+	/* While it is in send(), without nat->lock: */
+	uint32_t life;                     /* the connection's; else 0 */
+	uint64_t since;
+	int close;                         /* the connection is gone, its socket is ours to close */
+	int stuck;                         /* another thread has taken over */
+};
+
 struct nat {
 	struct lkl_netdev dev;
-	pthread_mutex_t lock;
-	struct frame *queue;               /* frames for the kernel */
-	int head, count;
-	int wake_fd;                       /* a UDP socket connected to itself */
+	pthread_mutex_t wire;              /* the rings, closing and senders: never held for long */
+	pthread_cond_t sent;               /* a frame of the guest's, or closing */
+	struct ring to_guest, from_guest;
 	int closing;
+	int senders, stuck;                /* threads, and how many of them are stuck */
+	pthread_mutex_t lock;              /* all below */
+	struct sender *sender;
+	int wake_fd;                       /* a UDP socket connected to itself */
 	int room;                          /* a connection that was not read has room again */
 	uint64_t said_at, looked_at;       /* for the line about the speed */
 	uint64_t received, held_ms;
@@ -150,7 +180,7 @@ static void wake(struct nat *nat)
 	char c = 0;
 
 	if (nat->wake_fd >= 0)
-		send(nat->wake_fd, &c, 1, MSG_NOSIGNAL);
+		send(nat->wake_fd, &c, 1, SEND_FLAGS);
 }
 
 /* ---------- building frames for the kernel ---------- */
@@ -176,12 +206,49 @@ static uint16_t fold(uint32_t sum)
 	return ~sum;
 }
 
+/* Where the next frame goes, or NULL if the ring is full. */
+static struct frame *ring_slot(struct nat *nat, struct ring *r)
+{
+	struct frame *f;
+
+	pthread_mutex_lock(&nat->wire);
+	f = r->count == QUEUE_FRAMES ? NULL : &r->frames[(r->head + r->count) % QUEUE_FRAMES];
+	pthread_mutex_unlock(&nat->wire);
+	return f;
+}
+
+/* It is there now. */
+static void ring_add(struct nat *nat, struct ring *r)
+{
+	pthread_mutex_lock(&nat->wire);
+	r->count++;
+	pthread_mutex_unlock(&nat->wire);
+}
+
+/* The oldest frame, or NULL. */
+static struct frame *ring_first(struct nat *nat, struct ring *r)
+{
+	struct frame *f;
+
+	pthread_mutex_lock(&nat->wire);
+	f = r->count ? &r->frames[r->head] : NULL;
+	pthread_mutex_unlock(&nat->wire);
+	return f;
+}
+
+/* It is not needed any more. */
+static void ring_remove(struct nat *nat, struct ring *r)
+{
+	pthread_mutex_lock(&nat->wire);
+	r->head = (r->head + 1) % QUEUE_FRAMES;
+	r->count--;
+	pthread_mutex_unlock(&nat->wire);
+}
+
 /* The next free slot of the queue, or NULL if the kernel is not keeping up. */
 static struct frame *queue_slot(struct nat *nat)
 {
-	if (nat->count == QUEUE_FRAMES)
-		return NULL;
-	return &nat->queue[(nat->head + nat->count) % QUEUE_FRAMES];
+	return ring_slot(nat, &nat->to_guest);
 }
 
 /* Fills the Ethernet and IPv4 headers of an IPv4 frame whose payload (l4_len
@@ -219,7 +286,7 @@ static void queue_ip(struct nat *nat, struct frame *f, uint8_t proto, uint32_t s
 		put16(l4 + 6, check ? check : 0xffff);
 	}
 	f->len = 34 + l4_len;
-	nat->count++;
+	ring_add(nat, &nat->to_guest);
 }
 
 /* Queues a TCP segment; with options, a SYN-ACK announcing our MSS. Returns 0
@@ -255,9 +322,13 @@ static int queue_tcp(struct nat *nat, uint32_t remote, uint16_t rport, uint16_t 
 
 /* ---------- TCP ---------- */
 
-static void tcp_free(struct tcp_conn *c)
+static void tcp_free(struct nat *nat, struct tcp_conn *c)
 {
-	if (c->fd >= 0)
+	/* Not while it is in use: the host would give another connection the
+	 * same number. */
+	if (c->life && nat->sender && nat->sender->life == c->life)
+		nat->sender->close = 1;
+	else if (c->fd >= 0)
 		close(c->fd);
 	free(c->buf);
 	memset(c, 0, sizeof(*c));
@@ -269,7 +340,7 @@ static void tcp_reset(struct nat *nat, struct tcp_conn *c)
 {
 	queue_tcp(nat, c->remote, c->rport, c->gport, c->snd_nxt, c->rcv_nxt, TH_RST | TH_ACK,
 		  NULL, 0);
-	tcp_free(c);
+	tcp_free(nat, c);
 }
 
 static void tcp_ack(struct nat *nat, struct tcp_conn *c)
@@ -365,7 +436,7 @@ static void tcp_open(struct nat *nat, uint16_t gport, uint32_t remote, uint16_t 
 		else
 			COMPLAIN("no socket for a connection (error %d)\n", errno);
 		if (c)
-			tcp_free(c);
+			tcp_free(nat, c);
 		return;
 	}
 	set_nonblocking(c->fd);
@@ -386,9 +457,35 @@ static void tcp_open(struct nat *nat, uint16_t gport, uint32_t remote, uint16_t 
 	}
 }
 
-/* A segment from the guest. */
-static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size_t len)
+/* send() without nat->lock: nat_poll() goes on meanwhile. Whether the connection
+ * is still there after. */
+static int send_unlocked(struct sender *s, struct tcp_conn *c, const uint8_t *data, size_t len, ssize_t *sent)
 {
+	uint32_t life = c->life;
+	int fd = c->fd, error;
+	unsigned took;
+
+	s->life = life;
+	s->since = now_ms();
+	s->close = 0;
+	pthread_mutex_unlock(&s->nat->lock);
+	*sent = send(fd, data, len, SEND_FLAGS);
+	error = errno;
+	took = now_ms() - s->since;
+	if (took > 200)
+		COMPLAIN("the host took %u ms for %u bytes (%d, error %d)\n", took, (unsigned)len, (int)*sent, *sent < 0 ? error : 0);
+	pthread_mutex_lock(&s->nat->lock);
+	s->life = 0;
+	if (s->close)
+		close(fd);
+	errno = error;
+	return c->life == life;
+}
+
+/* A segment from the guest. */
+static void tcp_input(struct sender *s, uint32_t remote, const uint8_t *tcp, size_t len)
+{
+	struct nat *nat = s->nat;
 	uint16_t gport = get16(tcp), rport = get16(tcp + 2);
 	uint32_t seq = get32(tcp + 4), ack = get32(tcp + 8);
 	size_t hdr = (tcp[12] >> 4) * 4;
@@ -411,7 +508,7 @@ static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size
 		return;
 	}
 	if (flags & TH_RST) {
-		tcp_free(c);
+		tcp_free(nat, c);
 		return;
 	}
 	c->active = now_ms();
@@ -458,8 +555,10 @@ static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size
 		size_t taken = 0;
 
 		if (seq == c->rcv_nxt && data_len && !c->guest_fin) {
-			ssize_t n = send(c->fd, tcp + hdr, data_len, MSG_NOSIGNAL);
+			ssize_t n;
 
+			if (!send_unlocked(s, c, tcp + hdr, data_len, &n))
+				return;
 			if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
 				tcp_reset(nat, c);
 				return;
@@ -478,7 +577,7 @@ static void tcp_input(struct nat *nat, uint32_t remote, const uint8_t *tcp, size
 		tcp_ack(nat, c);
 	}
 	if (c->guest_fin && c->fin_acked) {
-		tcp_free(c);
+		tcp_free(nat, c);
 		return;
 	}
 	tcp_output(nat, c);
@@ -567,10 +666,10 @@ static void udp_timers(struct nat *nat, uint64_t now)
 		sa.sin_family = AF_INET;
 		sa.sin_port = htons(f->question_port);
 		sa.sin_addr.s_addr = htonl(nat->dns);
-		sendto(f->fd, f->question, f->question_len, MSG_NOSIGNAL, (struct sockaddr *)&sa, sizeof(sa));
+		sendto(f->fd, f->question, f->question_len, SEND_FLAGS, (struct sockaddr *)&sa, sizeof(sa));
 		if (nat->dns2) {
 			sa.sin_addr.s_addr = htonl(nat->dns2);
-			sendto(f->fd, f->question, f->question_len, MSG_NOSIGNAL, (struct sockaddr *)&sa,
+			sendto(f->fd, f->question, f->question_len, SEND_FLAGS, (struct sockaddr *)&sa,
 			       sizeof(sa));
 		}
 	}
@@ -694,14 +793,14 @@ static void udp_input(struct nat *nat, uint32_t remote, const uint8_t *udp, size
 		}
 		if (nat->dns2) {
 			sa.sin_addr.s_addr = htonl(nat->dns2);
-			sendto(f->fd, udp + 8, size, MSG_NOSIGNAL, (struct sockaddr *)&sa, sizeof(sa));
+			sendto(f->fd, udp + 8, size, SEND_FLAGS, (struct sockaddr *)&sa, sizeof(sa));
 		}
 		remote = nat->dns;
 	} else if (remote == NAT_GATEWAY) {
 		remote = INADDR_LOOPBACK;
 	}
 	sa.sin_addr.s_addr = htonl(remote);
-	sendto(f->fd, udp + 8, get16(udp + 4) - 8, MSG_NOSIGNAL, (struct sockaddr *)&sa, sizeof(sa));
+	sendto(f->fd, udp + 8, get16(udp + 4) - 8, SEND_FLAGS, (struct sockaddr *)&sa, sizeof(sa));
 }
 
 static void udp_host_event(struct nat *nat, struct udp_flow *f)
@@ -770,28 +869,15 @@ static void arp_input(struct nat *nat, const uint8_t *frame, size_t len)
 	memcpy(arp + 14, frame + 38, 4);   /* the address asked for */
 	memcpy(arp + 18, frame + 22, 10);  /* back to the asker */
 	f->len = 42;
-	nat->count++;
+	ring_add(nat, &nat->to_guest);
 }
 
-static int nat_tx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
+static void frame_input(struct sender *s)
 {
-	struct nat *nat = (struct nat *)nd;
-	uint8_t frame[FRAME_MAX], *ip = frame + 14;
-	size_t len = 0, total = 0, ihl, ip_len;
+	struct nat *nat = s->nat;
+	const uint8_t *frame = s->frame.data, *ip = frame + 14;
+	size_t len = s->frame.len, ihl, ip_len;
 
-	for (int i = 0; i < cnt; i++) {
-		size_t n = iov[i].iov_len;
-
-		total += n;
-		if (n > sizeof(frame) - len)
-			n = sizeof(frame) - len;
-		memcpy(frame + len, iov[i].iov_base, n);
-		len += n;
-	}
-	if (len < 34 || total > sizeof(frame))
-		return total;
-
-	pthread_mutex_lock(&nat->lock);
 	if (get16(frame + 12) == 0x0806) {
 		arp_input(nat, frame, len);
 	} else if (get16(frame + 12) == 0x0800 && (ip[0] >> 4) == 4) {
@@ -800,40 +886,139 @@ static int nat_tx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
 		/* Whole datagrams only: nothing the guest sends needs fragments. */
 		if (ihl >= 20 && ip_len >= ihl && ip_len <= len - 14 && !(get16(ip + 6) & 0x3fff)) {
 			if (ip[9] == IPPROTO_TCP && ip_len - ihl >= 20)
-				tcp_input(nat, get32(ip + 16), ip + ihl, ip_len - ihl);
+				tcp_input(s, get32(ip + 16), ip + ihl, ip_len - ihl);
 			else if (ip[9] == IPPROTO_UDP)
 				udp_input(nat, get32(ip + 16), ip + ihl, ip_len - ihl);
 		}
 	}
-	/* nat_poll() may be asleep without the connection that has room now. Its
-	 * next look could be 20 ms away, and 64 KB in 20 ms are 26 Mbit/s. */
-	if (nat->count || nat->room)
-		wake(nat);
-	pthread_mutex_unlock(&nat->lock);
+}
+
+static void send_frames(void *arg)
+{
+	struct sender *s = arg;
+	struct nat *nat = s->nat;
+
+	for (int stuck = 0; !stuck;) {
+		struct frame *f;
+
+		pthread_mutex_lock(&nat->wire);
+		while (!nat->from_guest.count && !nat->closing)
+			pthread_cond_wait(&nat->sent, &nat->wire);
+		if (nat->closing) {
+			pthread_mutex_unlock(&nat->wire);
+			break;
+		}
+		f = &nat->from_guest.frames[nat->from_guest.head];
+		pthread_mutex_unlock(&nat->wire);
+		/* Should it get stuck with this one, others go on after it. */
+		s->frame.len = f->len;
+		memcpy(s->frame.data, f->data, f->len);
+		ring_remove(nat, &nat->from_guest);
+
+		pthread_mutex_lock(&nat->lock);
+		frame_input(s);
+		/* nat_poll() may be asleep without the connection that has room
+		 * now. Its next look could be 20 ms away, and 64 KB in 20 ms
+		 * are 26 Mbit/s. */
+		if (nat->room || ring_first(nat, &nat->to_guest))
+			wake(nat);
+		stuck = s->stuck;
+		pthread_mutex_unlock(&nat->lock);
+	}
+	pthread_mutex_lock(&nat->wire);
+	nat->senders--;
+	nat->stuck -= s->stuck;
+	pthread_cond_broadcast(&nat->sent);
+	pthread_mutex_unlock(&nat->wire);
+	free(s);
+}
+
+static void start_sender(struct nat *nat)
+{
+	struct sender *s = calloc(1, sizeof(*s));
+
+	nat->sender = s;
+	if (!s)
+		return;
+	s->nat = nat;
+	pthread_mutex_lock(&nat->wire);
+	nat->senders++;
+	pthread_mutex_unlock(&nat->wire);
+	if (lkl_host_ops.thread_create(send_frames, s))
+		return;
+	COMPLAIN("no thread that sends\n");
+	pthread_mutex_lock(&nat->wire);
+	nat->senders--;
+	pthread_mutex_unlock(&nat->wire);
+	nat->sender = NULL;
+	free(s);
+}
+
+/* From nat_poll(): that somebody sends. */
+static void watch_sender(struct nat *nat, uint64_t now)
+{
+	struct sender *s = nat->sender;
+	int stuck;
+
+	if (s && (!s->life || now - s->since < STUCK_MS))
+		return;
+	if (s) {
+		pthread_mutex_lock(&nat->wire);
+		stuck = nat->stuck;
+		nat->stuck += stuck < MAX_STUCK;
+		pthread_mutex_unlock(&nat->wire);
+		if (stuck == MAX_STUCK)
+			return;
+		COMPLAIN("the host has not taken a segment for %u ms: that connection is given up\n", (unsigned)(now - s->since));
+		for (int i = 0; i < MAX_TCP; i++)
+			if (nat->tcp[i].life == s->life)
+				tcp_reset(nat, &nat->tcp[i]);
+		s->stuck = 1;
+	}
+	start_sender(nat);
+}
+
+/* From the kernel, which waits: see the top. */
+static int nat_tx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
+{
+	struct nat *nat = (struct nat *)nd;
+	struct frame *f = ring_slot(nat, &nat->from_guest);
+	size_t total = 0;
+
+	for (int i = 0; i < cnt; i++) {
+		if (f && total + iov[i].iov_len <= FRAME_MAX)
+			memcpy(f->data + total, iov[i].iov_base, iov[i].iov_len);
+		total += iov[i].iov_len;
+	}
+	/* Without a slot it is lost, as on any wire: TCP sends it again. */
+	if (!f || total < 34 || total > FRAME_MAX)
+		return total;
+	f->len = total;
+	pthread_mutex_lock(&nat->wire);
+	nat->from_guest.count++;
+	pthread_cond_signal(&nat->sent);
+	pthread_mutex_unlock(&nat->wire);
 	return total;
 }
 
+/* The same. */
 static int nat_rx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
 {
 	struct nat *nat = (struct nat *)nd;
-	struct frame *f;
+	struct frame *f = ring_first(nat, &nat->to_guest);
 	size_t done = 0;
-	int len = -1;
+	int len;
 
-	pthread_mutex_lock(&nat->lock);
-	if (nat->count) {
-		f = &nat->queue[nat->head];
-		len = f->len;
-		for (int i = 0; i < cnt && done < f->len; i++) {
-			size_t n = f->len - done < iov[i].iov_len ? f->len - done : iov[i].iov_len;
+	if (!f)
+		return -1;
+	len = f->len;
+	for (int i = 0; i < cnt && done < f->len; i++) {
+		size_t n = f->len - done < iov[i].iov_len ? f->len - done : iov[i].iov_len;
 
-			memcpy(iov[i].iov_base, f->data + done, n);
-			done += n;
-		}
-		nat->head = (nat->head + 1) % QUEUE_FRAMES;
-		nat->count--;
+		memcpy(iov[i].iov_base, f->data + done, n);
+		done += n;
 	}
-	pthread_mutex_unlock(&nat->lock);
+	ring_remove(nat, &nat->to_guest);
 	return len;
 }
 
@@ -873,16 +1058,20 @@ static int nat_poll(struct lkl_netdev *nd)
 	pthread_mutex_lock(&nat->lock);
 	for (;;) {
 		uint64_t now = now_ms();
-		int n = 0, ready;
+		int n = 0, ready, closing;
 
-		if (nat->closing) {
+		pthread_mutex_lock(&nat->wire);
+		closing = nat->closing;
+		pthread_mutex_unlock(&nat->wire);
+		if (closing) {
 			pthread_mutex_unlock(&nat->lock);
 			return LKL_DEV_NET_POLL_HUP;
 		}
+		watch_sender(nat, now);
 		tcp_timers(nat, now);
 		udp_timers(nat, now);
 		say_speed(nat, now);
-		if (nat->count) {
+		if (ring_first(nat, &nat->to_guest)) {
 			pthread_mutex_unlock(&nat->lock);
 			return LKL_DEV_NET_POLL_RX;
 		}
@@ -965,25 +1154,36 @@ static void nat_poll_hup(struct lkl_netdev *nd)
 {
 	struct nat *nat = (struct nat *)nd;
 
-	pthread_mutex_lock(&nat->lock);
+	/* nat_poll() looks for it at least every 20 ms. */
+	pthread_mutex_lock(&nat->wire);
 	nat->closing = 1;
-	wake(nat);
-	pthread_mutex_unlock(&nat->lock);
+	pthread_cond_broadcast(&nat->sent);
+	pthread_mutex_unlock(&nat->wire);
 }
 
 static void nat_free(struct lkl_netdev *nd)
 {
 	struct nat *nat = (struct nat *)nd;
+	int stuck;
 
+	pthread_mutex_lock(&nat->wire);
+	while (nat->senders > nat->stuck)
+		pthread_cond_wait(&nat->sent, &nat->wire);
+	stuck = nat->stuck;
+	pthread_mutex_unlock(&nat->wire);
+	if (stuck)
+		return;                    /* a thread may still come back to it */
+	nat->sender = NULL;
 	for (int i = 0; i < MAX_TCP; i++)
 		if (nat->tcp[i].state != T_FREE)
-			tcp_free(&nat->tcp[i]);
+			tcp_free(nat, &nat->tcp[i]);
 	for (int i = 0; i < MAX_UDP; i++)
 		if (nat->udp[i].fd >= 0)
 			close(nat->udp[i].fd);
 	if (nat->wake_fd >= 0)
 		close(nat->wake_fd);
-	free(nat->queue);
+	free(nat->to_guest.frames);
+	free(nat->from_guest.frames);
 	free(nat);
 }
 
@@ -1023,12 +1223,17 @@ struct lkl_netdev *nat_create(uint32_t dns, uint32_t dns2, uint8_t mac[6])
 
 	if (!nat)
 		return NULL;
-	nat->queue = malloc(QUEUE_FRAMES * sizeof(*nat->queue));
-	if (!nat->queue) {
+	nat->to_guest.frames = malloc(QUEUE_FRAMES * sizeof(struct frame));
+	nat->from_guest.frames = malloc(QUEUE_FRAMES * sizeof(struct frame));
+	if (!nat->to_guest.frames || !nat->from_guest.frames) {
+		free(nat->to_guest.frames);
+		free(nat->from_guest.frames);
 		free(nat);
 		return NULL;
 	}
 	pthread_mutex_init(&nat->lock, NULL);
+	pthread_mutex_init(&nat->wire, NULL);
+	pthread_cond_init(&nat->sent, NULL);
 	nat->dev.ops = &nat_ops;
 	nat->dns = ntohl(dns);
 	nat->dns2 = dns2 == dns ? 0 : ntohl(dns2);

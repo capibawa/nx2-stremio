@@ -24,13 +24,24 @@ int nx_net_add(void)
 		 * sized for large ones. */
 		SocketInitConfig config = *socketGetDefaultInitConfig();
 		Result rc;
+		u32 usual;
 
 		config.tcp_tx_buf_size = 0x4000;
 		config.tcp_rx_buf_size = 0x8000;
 		config.tcp_tx_buf_max_size = 0x100000;
 		config.tcp_rx_buf_max_size = 0x400000;   /* nat.c's TCP_LARGE fits in */
 		config.sb_efficiency = 8;
+		/* A session for each call at the same time: one is always
+		 * waiting for something to arrive, and nat.c may have some that
+		 * do not come back (MAX_STUCK). */
+		usual = config.num_bsd_sessions;
+		config.num_bsd_sessions = 8;
 		rc = socketInitialize(&config);
+		if (R_FAILED(rc)) {
+			host_log("gx: no %u sessions for sockets (%#x): %u\n", config.num_bsd_sessions, rc, usual);
+			config.num_bsd_sessions = usual;
+			rc = socketInitialize(&config);
+		}
 		if (R_FAILED(rc)) {
 			host_log("gx: no sockets with room for many connections (%#x): the usual ones\n", rc);
 			rc = socketInitializeDefault();
