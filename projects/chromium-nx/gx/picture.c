@@ -137,7 +137,7 @@ long picture_show(const struct gx_picture *in, int bits, const struct dovi *dovi
 	static struct picture written;
 	static unsigned serial;
 	struct picture *p = &written, unused;
-	uint64_t now = host_now_ns();
+	uint64_t now;
 	int width = in->width & ~1, height = in->height & ~1;
 	uint32_t size = (uint32_t)width * height * 3 / 2;
 	uint8_t *uv;
@@ -174,6 +174,7 @@ long picture_show(const struct gx_picture *in, int bits, const struct dovi *dovi
 	if (dovi)
 		p->dovi = *dovi;
 	p->serial = ++serial;
+	now = host_now_ns();                   /* it can be shown from here on, not before its copy */
 	p->due = pace_picture(now);
 	__atomic_store_n(&last_came, now, __ATOMIC_RELAXED);
 	host_lock_acquire(host_lock_once(&lock));
