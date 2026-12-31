@@ -85,6 +85,17 @@ final class IcuTimeZone extends TimeZone {
     }
 
     @Override
+    public boolean equals(Object other) {
+        return other instanceof IcuTimeZone && getID().equals(((IcuTimeZone) other).getID())
+                && hasSameRules((IcuTimeZone) other);
+    }
+
+    @Override
+    public int hashCode() {
+        return getID().hashCode();
+    }
+
+    @Override
     public Object clone() {
         IcuTimeZone other = (IcuTimeZone) super.clone();
         other.icuZone = icuZone.cloneAsThawed();

@@ -11,6 +11,8 @@
 # found by names that are put together while the app runs: ciphers, digests, certificates...
 -keep class com.android.org.bouncycastle.jcajce.provider.** { *; }
 -keep class com.android.org.bouncycastle.jce.provider.** { *; }
+# HttpURLConnection looks for some of its methods by name, and goes on without them: resuming connections with tickets is one
+-keep class com.wolfssl.provider.jsse.WolfSSLSocket { public *; }
 # reached by reflection or through sun.misc.Unsafe
 -keepclassmembers class * { <fields>; <init>(); }
 -keepclassmembers enum * { public static **[] values(); public static ** valueOf(java.lang.String); }

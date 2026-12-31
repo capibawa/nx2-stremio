@@ -33,6 +33,8 @@ public class T {
 		is("a zone's names", "Eastern Standard Time, GMT+01:00, true", new Part() { public Object run() { TimeZone z = TimeZone.getTimeZone("America/New_York");
 			return z.getDisplayName(false, TimeZone.LONG, Locale.US) + ", " + TimeZone.getTimeZone("Europe/Berlin").getDisplayName(false, TimeZone.SHORT, Locale.GERMANY) + ", " + z.useDaylightTime(); } });
 		is("a zone that is none, and one by hand", "GMT GMT+05:30", new Part() { public Object run() { return TimeZone.getTimeZone("Mars/Base").getID() + " " + TimeZone.getTimeZone("GMT+5:30").getID(); } });
+		is("equal zones, and one that is not", "true true false", new Part() { public Object run() { TimeZone z = TimeZone.getTimeZone("Europe/Paris");
+			return z.equals(TimeZone.getTimeZone("Europe/Paris")) + " " + z.clone().equals(z) + " " + z.equals(TimeZone.getTimeZone("Europe/Berlin")); } });
 		is("a time written and read", "2026-07-04 08:30 -0600, 1783175400000", new Part() { public Object run() throws Exception {
 			java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm Z", Locale.US); f.setTimeZone(TimeZone.getTimeZone("America/Mexico_City"));
 			String s = f.format(new Date(1783175400000L)); return s + ", " + f.parse(s).getTime(); } });
@@ -45,6 +47,8 @@ public class T {
 		is("an amount", "12.50 USD, 12,50", new Part() { public Object run() { return new java.text.DecimalFormat("0.0 \u00a4\u00a4", java.text.DecimalFormatSymbols.getInstance(Locale.US)).format((Object)12.5) + ", "
 			+ String.format(Locale.GERMANY, "%.2f", 12.5); } });
 		is("the time zones' version", "2026f", new Part() { public Object run() { return android.icu.util.TimeZone.getTZDataVersion(); } });
+		is("what HttpURLConnection looks for by name", "3", new Part() { public Object run() throws Exception { Class<?> c = Class.forName("com.wolfssl.provider.jsse.WolfSSLSocket"); int n = 0;
+			for (java.lang.reflect.Method m : c.getMethods()) if (Arrays.asList("setUseSessionTickets", "setAlpnProtocols", "getAlpnSelectedProtocol").contains(m.getName())) n++; return n; } });
 		System.exit(failed == 0 ? 0 : 1);
 	}
 }
