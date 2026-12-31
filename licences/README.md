@@ -34,7 +34,7 @@ Stremio's app isn't listed because it isn't part of a build. The console downloa
 
 ## Alpine Linux packages
 
-These packages are as Alpine built them, with two exceptions: one function in musl is changed, and ICU includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports) that a package was built from.
+These packages are as Alpine built them, with two exceptions: one function in musl is changed and its deliberate crashes call `abort`, and ICU includes fewer languages. Their licence texts are in `alpine/`, sorted by source package. The last column is the commit in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports) that a package was built from.
 
 | Package | Version | Licence | Commit |
 | --- | --- | --- | --- |
