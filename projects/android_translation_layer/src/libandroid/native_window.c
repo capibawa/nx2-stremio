@@ -70,19 +70,26 @@ typedef struct ANativeWindow_Buffer {
 	uint32_t reserved[6];
 } ANativeWindow_Buffer;
 
+static struct ANativeWindow *locked; // the last one
+static const uint8_t *locked_bits;
+static GMutex locked_lock;
+
 /**
  * Acquire a reference on the given {@link ANativeWindow} object. This prevents the object
  * from being deleted until the reference is removed.
  */
 void ANativeWindow_acquire(struct ANativeWindow *native_window)
 {
-	native_window->refcount++;
+	g_atomic_int_inc(&native_window->refcount);
 }
 
 void ANativeWindow_release(struct ANativeWindow *native_window)
 {
-	native_window->refcount--;
-	if (native_window->refcount == 0) {
+	if (g_atomic_int_dec_and_test(&native_window->refcount)) {
+		g_mutex_lock(&locked_lock);
+		if (locked == native_window)
+			locked = NULL;
+		g_mutex_unlock(&locked_lock);
 		if (native_window->place)
 			surface_place_unref(native_window->place);
 		free(native_window->bits);
@@ -239,10 +246,6 @@ static int perform(ANativeWindow *window, int operation, ...)
 	fprintf(stderr, "ANativeWindow: operation %d is not known\n", operation);
 	return -ENOSYS;
 }
-
-static ANativeWindow *locked; // the last one
-static const uint8_t *locked_bits;
-static GMutex locked_lock;
 
 bool window_shows_planes(const uint8_t *bits, const struct gx_picture *planes)
 {
