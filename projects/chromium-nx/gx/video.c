@@ -288,6 +288,8 @@ static int nothing_needs(const AVPacket *packet, enum AVCodecID codec)
  * demanding place: by how much is not known then, until one is on time. (Late
  * pictures alone do not say so: ExoPlayer wants the first at once, and the time
  * of the next few can be just past while many are waiting here.)
+ * The same goes for the pictures between a whole one and the place in the film
+ * that the player jumped to, of which it shows none.
  * 0: the packet is not to be decoded. */
 static int keep_up(struct decoder *d, const AVPacket *packet)
 {
@@ -787,6 +789,17 @@ long gx_video_show(long handle, long on_time)
 	return ret;
 }
 
+void gx_video_drop(long handle)
+{
+	struct decoder *d = decoder_of(handle);
+
+	if (!d || d->thread != WORKING)
+		return;
+	host_lock_acquire(d->lock);
+	d->late++;
+	host_lock_release(d->lock);
+}
+
 /* The picture last received, into three planes of the guest's: Y, U and V,
  * the last two at half the size each way. */
 long gx_video_copy(long handle, uint8_t *y, long y_stride, uint8_t *u, long u_stride,
@@ -867,7 +880,7 @@ void *video_symbol(const char *name)
 		{ "gx_video_describe", gx_video_describe },
 		{ "gx_video_send", gx_video_send },           { "gx_video_receive", gx_video_receive },
 		{ "gx_video_copy", gx_video_copy },           { "gx_video_flush", gx_video_flush },
-		{ "gx_video_show", gx_video_show },
+		{ "gx_video_show", gx_video_show },           { "gx_video_drop", gx_video_drop },
 		{ "gx_video_close", gx_video_close },
 	};
 

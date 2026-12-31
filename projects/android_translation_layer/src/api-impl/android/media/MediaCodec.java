@@ -72,6 +72,7 @@ public final class MediaCodec {
 	private BufferInfo offered; // not dequeued yet (without a callback)
 	private boolean outputTaken; // a picture is offered, or with the app, or to be shown
 	private boolean showWanted;
+	private boolean dropWanted; // the host is to know that it was not shown
 	private long showAtNs;
 	private int showOnTime; // 1: it was given ahead of its time, -1: late, 0: "at once"
 	private ByteBuffer outputBuffer; // the picture itself, without a surface
@@ -233,6 +234,7 @@ public final class MediaCodec {
 		offered = null;
 		outputTaken = false;
 		showWanted = false;
+		dropWanted = false;
 		ended = false;
 	}
 
@@ -398,10 +400,14 @@ public final class MediaCodec {
 		synchronized (lock) {
 			if (index != outputs || !outputTaken)
 				return; // from before a flush
+			/* VLC gives no time: it waits until a picture is due, and drops those that are late or from before the place
+			 * it jumped to. Others drop pictures too, but show the first at once, whenever it is due. */
+			boolean waits = callback == null;
 			showWanted = render && surface != null;
+			dropWanted = !render && surface != null && waits;
 			showAtNs = atNs;
-			showOnTime = atNs == 0 ? 0 : atNs - System.nanoTime() > 0 ? 1 : -1;
-			if (!showWanted)
+			showOnTime = atNs == 0 ? (waits ? 1 : 0) : atNs - System.nanoTime() > 0 ? 1 : -1;
+			if (!showWanted && !dropWanted)
 				outputTaken = false;
 			lock.notifyAll();
 		}
@@ -468,6 +474,7 @@ public final class MediaCodec {
 			Surface newSurface = null;
 			boolean flush = false;
 			boolean show = false;
+			boolean drop = false;
 			boolean receive = false;
 
 			synchronized (lock) {
@@ -483,6 +490,9 @@ public final class MediaCodec {
 				} else if (showWanted && early < 1000000) {
 					showWanted = false;
 					show = true;
+				} else if (dropWanted) {
+					dropWanted = false;
+					drop = true;
 				} else if (running && !queuedInputs.isEmpty() && !draining && sentAhead < AHEAD) {
 					input = queuedInputs.poll();
 				} else if (running && !outputTaken && !ended && (mayHaveMore || draining)) {
@@ -503,8 +513,11 @@ public final class MediaCodec {
 				sentAhead = 0;
 				mayHaveMore = false;
 				draining = false;
-			} else if (show) {
-				native_show(decoder, window, showOnTime);
+			} else if (show || drop) {
+				if (show)
+					native_show(decoder, window, showOnTime);
+				else
+					native_drop(decoder);
 				synchronized (lock) {
 					if (!flushWanted)
 						outputTaken = false;
@@ -642,6 +655,7 @@ public final class MediaCodec {
 	private static native int native_send(long decoder, ByteBuffer data, int size, long presentationTimeUs);
 	private static native int native_receive(long decoder, long[] picture);
 	private static native void native_show(long decoder, long window, int onTime);
+	private static native void native_drop(long decoder);
 	private static native boolean native_copy(long decoder, ByteBuffer to, int stride, int rows);
 	private static native void native_flush(long decoder);
 	private static native long native_setSurface(long oldWindow, Surface surface);

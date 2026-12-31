@@ -76,6 +76,8 @@ long gx_video_receive(long handle, struct gx_video_frame *out);
 long gx_video_copy(long handle, uint8_t *y, long y_stride, uint8_t *u, long u_stride, uint8_t *v, long v_stride);
 /* on_time: 1 if it was wanted for exactly now, -1 for a time that is past, 0 if the player did not say. */
 long gx_video_show(long handle, long on_time);
+/* The player threw it away: it is late, or from before the place it jumped to. */
+void gx_video_drop(long handle);
 void gx_video_flush(long handle);
 void gx_video_close(long handle);
 

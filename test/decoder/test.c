@@ -5,13 +5,15 @@
  * as the layer's MediaCodec does and counts the pictures.
  * As the console's, it passes over all H.264 before an IDR picture (tests 23
  * and 31: 54 and 57 packets of a video resumed in the middle).
- *   test FILE [seek|stall|refuse|middle|again MS|player MS [BEHIND]]
+ *   test FILE [seek|stall|refuse|middle|again MS|player MS [BEHIND]|vlc MS BEFORE]
  * middle: from the second whole picture on, and from it again after 100.
  * again: closed after 20 pictures, while each packet takes FFmpeg MS ms, and opened again.
  * player: a picture every MS ms, all of FFmpeg's threads together, a sixth less
  * without smoothing. They are shown when they are due and thrown away 30 ms
  * later, but for one every 100 ms, as ExoPlayer does. It pauses for a second in
  * the middle, or starts BEHIND ms late.
+ * vlc: as player, but the film was jumped to BEFORE ms after its beginning: it throws away what is before that, and its time begins with the first
+ * picture after it. It does not say when a picture is due, only shows it then.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,7 +105,7 @@ static void say_dovi(const struct dovi *d)
 	for (int r = 0; r < 3; r++) printf("dovi: %8.4f %8.4f %8.4f   %8.4f %8.4f %8.4f\n", d->to_eye[r], d->to_eye[r + 3], d->to_eye[r + 6], d->to_bt2020[r], d->to_bt2020[r + 3], d->to_bt2020[r + 6]);
 	if (f) { fwrite(d, sizeof(*d), 1, f); fclose(f); }
 }
-long picture_show(const struct gx_picture *p, int bits, const struct dovi *dovi, int turned) { if (!shown) printf("shown as range %d, space %d, transfer %d, primaries %d, %d quarter turns\n", p->colours.full_range, p->colours.space, p->colours.transfer, p->colours.primaries, turned); if (dovi && !shown) say_dovi(dovi); shown++; if (!strcmp(mode, "player")) return 0; uncopied += !same_as_copy(p, bits); bright += copy[p->width * (p->height / 2) + p->width / 2]; return 0; }
+long picture_show(const struct gx_picture *p, int bits, const struct dovi *dovi, int turned) { if (!shown) printf("shown as range %d, space %d, transfer %d, primaries %d, %d quarter turns\n", p->colours.full_range, p->colours.space, p->colours.transfer, p->colours.primaries, turned); if (dovi && !shown) say_dovi(dovi); shown++; if (!strcmp(mode, "player") || !strcmp(mode, "vlc")) return 0; uncopied += !same_as_copy(p, bits); bright += copy[p->width * (p->height / 2) + p->width / 2]; return 0; }
 
 static int open_now;
 Result videoDecoderCreate(VideoDecoder *d, const VideoDecoderConfig *c)
@@ -238,6 +240,7 @@ int main(int argc, char **argv)
 	if (argc > 2) mode = argv[2];
 	if (argc > 3) slow_ms = atol(argv[3]);
 	if (argc > 4) behind_ms = atol(argv[4]);
+	bool vlc = !strcmp(mode, "vlc"), plays = vlc || !strcmp(mode, "player"); int64_t opened_ns = host_now_ns();
 	avformat_open_input(&file, argv[1], NULL, NULL); avformat_find_stream_info(file, NULL);
 	v = av_find_best_stream(file, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0); st = file->streams[v];
 	codec = st->codecpar->codec_id == AV_CODEC_ID_H264 ? GX_VIDEO_H264 : st->codecpar->codec_id == AV_CODEC_ID_VP9 ? GX_VIDEO_VP9 : st->codecpar->codec_id == AV_CODEC_ID_HEVC ? GX_VIDEO_HEVC : GX_VIDEO_AV1;
@@ -274,20 +277,22 @@ int main(int argc, char **argv)
 			if (ret == 1) {
 				got++; disorder += f.pts <= last; last = f.pts; wrong += f.width != par->width || f.height != par->height;
 				if ((size_t)f.width * f.height * 3 / 2 > room) copy = realloc(copy, room = (size_t)f.width * f.height * 3 / 2);
-				if (strcmp(mode, "player") && gx_video_copy(h, copy, f.width, copy + f.width * f.height, f.width / 2, copy + f.width * f.height * 5 / 4, f.width / 2)) uncopied++;
+				if (!plays && gx_video_copy(h, copy, f.width, copy + f.width * f.height, f.width / 2, copy + f.width * f.height * 5 / 4, f.width / 2)) uncopied++;
 				if (whole) { long n = inexact(copy); numbers += n; uncopied += n < 0 || n > f.width * f.height / 150; }
 				if (!first) first = f.pts;
 				long on_time = 0;
-				if (!strcmp(mode, "player")) {
+				if (plays) {
 					int64_t early;
 
+					if (vlc && f.pts < first + behind_ms * 1000) { gx_video_drop(h); continue; }
+					if (vlc && !clock) { begun_ns = host_now_ns(); clock = begun_ns - f.pts * 1000; printf("the first after %lld ms\n", (long long)(begun_ns - opened_ns) / 1000000); }
 					if (!clock) { begun_ns = host_now_ns(); clock = begun_ns - f.pts * 1000 - behind_ms * 1000000; }
 					if (got == 60 && !behind_ms) { sleep(1); clock += 1000000000; }
 					early = f.pts * 1000 + clock - host_now_ns();
-					if (early < -30000000 && host_now_ns() - shown_ns < 100000000) { dropped++; continue; }
+					if (early < (vlc ? -21000000 : -30000000) && host_now_ns() - shown_ns < 100000000) { dropped++; if (vlc) gx_video_drop(h); continue; }
 					shown_ns = host_now_ns();
-					on_time = early > 0 ? 1 : -1;
-					if (on_time > 0 && !caught_up_ns) caught_up_ns = shown_ns;
+					on_time = vlc || early > 0 ? 1 : -1;
+					if (early > 0 && !caught_up_ns) caught_up_ns = shown_ns;
 					if (early > 0) nanosleep(&(struct timespec){ 0, early }, NULL);
 				}
 				gx_video_show(h, on_time);
@@ -313,7 +318,7 @@ int main(int argc, char **argv)
 	}
 	printf("first at %.2f s, %ld gaps; %ld packets, %ld pictures, %ld shown, %d out of order, %d of another size than the file says, last %.2f s, %ld waits, %ld refused, %ld copied wrong, brightness %ld; packets without smoothing: %ld, not given to FFmpeg: %ld\n", first / 1e6, gaps, packets, got, shown, disorder, wrong, last / 1e6, spins, refused, uncopied, bright / shown, unsmoothed, packets - taken);
 	if (whole) printf("from RGB: %ld numbers are 1 off\n", numbers);
-	if (!strcmp(mode, "player")) printf("%ld thrown away by the player, %lld ms at most from one shown to the next, on time after %lld ms\n", dropped, (long long)longest / 1000,
+	if (plays) printf("%ld thrown away by the player, %lld ms at most from one shown to the next, on time after %lld ms\n", dropped, (long long)longest / 1000,
 		caught_up_ns ? (long long)(caught_up_ns - begun_ns) / 1000000 : -1LL);
 	gx_video_close(h); free(copy);
 	av_packet_free(&p); av_bsf_free(&annexb); avformat_close_input(&file);

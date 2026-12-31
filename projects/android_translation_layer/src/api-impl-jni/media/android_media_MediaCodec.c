@@ -81,6 +81,11 @@ JNIEXPORT void JNICALL Java_android_media_MediaCodec_native_1show(JNIEnv *env, j
 		surface_place_show_decoded(((struct ANativeWindow *)_PTR(window))->place, decoder, on_time);
 }
 
+JNIEXPORT void JNICALL Java_android_media_MediaCodec_native_1drop(JNIEnv *env, jclass class, jlong decoder)
+{
+	gx_video_drop(decoder);
+}
+
 JNIEXPORT jboolean JNICALL Java_android_media_MediaCodec_native_1copy(JNIEnv *env, jclass class, jlong decoder, jobject to, jint stride, jint rows)
 {
 	uint8_t *y = (*env)->GetDirectBufferAddress(env, to), *u = y + (size_t)stride * rows, *v = u + (size_t)stride / 2 * (rows / 2);
