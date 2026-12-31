@@ -75,6 +75,7 @@ void nx_know_thread(Handle handle, const char *what)
 
 		if (__atomic_compare_exchange_n(&nx_known[i].handle, &none, handle, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
 			nx_known[i].what = what;
+			nx_known[i].used_ns = 0;
 			break;
 		}
 	}
@@ -168,7 +169,6 @@ struct library_thread {
 
 static const char library[] = "library";
 Handle nx_screen_thread;               /* the one that draws (screen.c) */
-static u64 library_ns;                 /* processor time of those that ended */
 
 static void *library_thread_start(void *p)
 {
@@ -183,23 +183,37 @@ static void *library_thread_start(void *p)
 	nx_know_thread(me, library);
 	ret = t.func(t.arg);
 	forget_thread(me);
-	__atomic_fetch_add(&library_ns, host_thread_cpu_ns(me), __ATOMIC_RELAXED);
 	return ret;
 }
 
-/* What the libraries' threads did since the last time: the video decoder's,
- * when it is FFmpeg. */
-void nx_report_libraries(void)
+/* Whether the app started a thread, and not we. */
+static int is_apps(Handle handle)
 {
-	static u64 last;
-	u64 sum = __atomic_load_n(&library_ns, __ATOMIC_RELAXED);
+	if (gx_main_thread && gx_main_thread->host_id == handle)   /* not in the table */
+		return 1;
+	for (int i = 0; i < GX_MAX_THREADS; i++)
+		if (gx_tp_tab[i].guest_tp != ~0UL && gx_tp_tab[i].thread && gx_tp_tab[i].thread->host_id == handle)
+			return 1;
+	return 0;
+}
 
-	for (int i = 0; i < MAX_KNOWN; i++)
-		if (nx_known[i].handle && nx_known[i].what == library)
-			sum += host_thread_cpu_ns(nx_known[i].handle);
-	if (sum > last + 100000000)
-		host_log("gx: the libraries' threads: %lu ms of a processor\n", (unsigned long)((sum - last) / 1000000));
-	last = sum;
+/* What all threads did since the last time. Of one that has ended meanwhile the
+ * system does not say it any more: it is left out. */
+struct thread_use nx_count_thread_use(void)
+{
+	struct thread_use use = { 0 };
+
+	for (int i = 0; i < MAX_KNOWN; i++) {
+		struct known *k = &nx_known[i];
+		Handle handle = k->handle;
+		u64 before = k->used_ns, now = handle ? host_thread_cpu_ns(handle) : 0;
+
+		if (now <= before)
+			continue;
+		k->used_ns = now;
+		*(k->what == library ? &use.libraries : is_apps(handle) ? &use.app : &use.ours) += now - before;
+	}
+	return use;
 }
 
 int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(void *), void *arg,

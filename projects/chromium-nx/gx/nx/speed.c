@@ -62,12 +62,15 @@ unsigned nx_processor_mhz(void)
 }
 
 /* The speed, and how busy each core was since the last time, with the
- * system's own work. A core tells its idle time only to a thread on it, and
- * the guest's threads would not make room there for one of their priority. */
+ * system's own work, and whose threads that was. A core tells its idle time only
+ * to a thread on it, and the guest's threads would not make room there for one
+ * of their priority. */
 void nx_say_load(void)
 {
 	extern char *fake_heap_start, *fake_heap_end;
-	static u64 idle_before[64], asked[64];
+	static u64 idle_before[64], asked[64], counted_at;
+	struct thread_use use = nx_count_thread_use();
+	u64 counted = host_now_ns(), since = counted - counted_at;
 	char busy[200] = "";
 	s32 preferred;
 	u64 allowed;
@@ -89,6 +92,10 @@ void nx_say_load(void)
 	}
 	svcSetThreadCoreMask(CUR_THREAD_HANDLE, preferred, allowed);
 	svcSetThreadPriority(CUR_THREAD_HANDLE, GUEST_PRIO);
+	if (counted_at && use.libraries + use.ours + use.app)   /* else the system does not say */
+		snprintf(busy + strlen(busy), sizeof(busy) - strlen(busy), ", by the libraries %d%%, by gx %d%%, by the app %d%%",
+			 (int)(use.libraries * 100 / since), (int)(use.ours * 100 / since), (int)(use.app * 100 / since));
+	counted_at = counted;
 	host_log("gx: processor: %u MHz, cores busy:%s; free: %lu MB for the app, %lu MB for the rest\n", nx_processor_mhz(), busy,
 		 (unsigned long)(nx_pool_free * GX_PAGE >> 20), (unsigned long)((fake_heap_end - fake_heap_start - mallinfo().uordblks) >> 20));
 }

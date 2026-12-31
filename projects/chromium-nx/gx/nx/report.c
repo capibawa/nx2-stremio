@@ -332,7 +332,6 @@ void nx_watchdog(void *arg)
 		nx_bury_threads();
 		video_report();
 		if (nx_profiling) {
-			nx_report_libraries();
 			gmem_report();
 			host_log("gx: disk: %lu MB in %lu reads, %lu ms\n", (unsigned long)(nx_disk_read_bytes >> 20), (unsigned long)nx_disk_reads,
 				 (unsigned long)(nx_disk_read_ns / 1000000));

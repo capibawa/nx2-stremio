@@ -82,6 +82,12 @@ extern unsigned long nx_kernel_counts[KERNEL_COUNTS];
 struct known {
 	Handle handle;
 	const char *what;
+	u64 used_ns;                    /* for nx_count_thread_use() */
+};
+/* Processor time, by whose threads took it: the libraries' (FFmpeg's in a
+ * film, and the graphics driver's), our own with the kernel's, the app's. */
+struct thread_use {
+	u64 libraries, ours, app;
 };
 extern int nx_core_list[64];
 extern int nx_core_count;
@@ -92,7 +98,7 @@ void nx_cores_init(void);
 void nx_bury_threads(void);
 int nx_count_threads(void);
 int nx_thread_start(void (*fn)(void *), void *arg, size_t stack);
-void nx_report_libraries(void);
+struct thread_use nx_count_thread_use(void);
 void nx_in_kernel(int in);
 void nx_free_cores(Handle thread);
 void nx_know_thread(Handle handle, const char *what);

@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * pace - when the pictures of a video are shown.
  *
@@ -139,7 +140,7 @@ static void spells_text(struct spells *s, char *text, size_t room)
 static void count_shown(double at, double took, int first_time)
 {
 	static struct spells pictures, all;
-	static double since, took_sum, took_least, took_most;
+	static double since, longest, took_sum, took_least, took_most;
 	static unsigned count;
 	char text[120], all_text[80];
 
@@ -147,7 +148,7 @@ static void count_shown(double at, double took, int first_time)
 		memset(&pictures, 0, sizeof(pictures));
 		memset(&all, 0, sizeof(all));
 		since = pictures.before = all.before = at;
-		count = took_sum = took_most = 0;
+		count = longest = took_sum = took_most = 0;
 		return;
 	}
 	spell(&all, at);
@@ -157,15 +158,16 @@ static void count_shown(double at, double took, int first_time)
 	count++;
 	if (!first_time)
 		return;
+	longest = fmax(longest, at - pictures.before);   /* the list may have no room for it */
 	spell(&pictures, at);
 	if (at - since < 5000 * MS)
 		return;
 	spells_text(&pictures, text, sizeof(text));
 	spells_text(&all, all_text, sizeof(all_text));
-	host_log("gx: screen: a picture every %.2f ms wanted; on it for%s; with what else was given (%u times each):%s; given %.1f ms before (%.1f to %.1f)\n",
-		 film.period / MS, text, times_each(), all_text, took_sum / count / MS, took_least / MS, took_most / MS);
+	host_log("gx: screen: a picture every %.2f ms wanted; on it for%s, %.0f ms at most; with what else was given (%u times each):%s; given %.1f ms before (%.1f to %.1f)\n",
+		 film.period / MS, text, longest / MS, times_each(), all_text, took_sum / count / MS, took_least / MS, took_most / MS);
 	since = at;
-	count = took_sum = took_most = 0;
+	count = longest = took_sum = took_most = 0;
 }
 
 void pace_taken(int first_time)

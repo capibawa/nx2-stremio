@@ -1013,8 +1013,10 @@ static int nat_rx(struct lkl_netdev *nd, struct iovec *iov, int cnt)
 
 static int wake_socket(void);
 
-/* What a connection that brings much could bring at most: its window for each
- * round trip. One that brings less waits for the server, or for the line. */
+/* About what a connection that brings much can bring: its window for each
+ * round trip. Not a limit: the time for one is an average over its last few
+ * requests, and may be more or less by now. One that brings much less waits for
+ * the server, or for the line. */
 static void say_window(const struct tcp_conn *c, uint64_t now)
 {
 	struct tcp_info info = { 0 };
