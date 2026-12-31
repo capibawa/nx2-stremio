@@ -320,7 +320,7 @@ int main(int argc, char **argv)
 	if (whole) printf("from RGB: %ld numbers are 1 off\n", numbers);
 	if (plays) printf("%ld thrown away by the player, %lld ms at most from one shown to the next, on time after %lld ms\n", dropped, (long long)longest / 1000,
 		caught_up_ns ? (long long)(caught_up_ns - begun_ns) / 1000000 : -1LL);
-	gx_video_close(h); free(copy);
+	video_report(); gx_video_close(h); free(copy);
 	av_packet_free(&p); av_bsf_free(&annexb); avformat_close_input(&file);
 	return 0;
 }

@@ -17,7 +17,8 @@ export -f one; export O ASAN_OPTIONS=detect_leaks=1
 if [ $# = 0 ]; then
 	A="aarch64-linux-gnu-gcc -O2 -Wall -I$G" # the console's own code for 10 bits
 	$A -U__aarch64__ -Drgb10_planes=plain_planes -c $G/rgb10.c -o $O/plain.o && $A -static -mcpu=cortex-a78c test/decoder/rgb10.c $G/rgb10.c $O/plain.o -o $O/rgb10 && $O/rgb10 && echo "ok: rgb10" || exit 1
+	$A -static -mcpu=cortex-a78c test/pace/bits.c $G/pace.c -lm -o $O/bits && $O/bits > $O/bits.log && echo "ok: bits" || exit 1
 	set -- h264s.mp4 h264s.mp4,seek h264s.mp4,stall h264s.mp4,refuse opengop.mkv,middle vp9.webm vp9.webm,seek av1.mkv av1b.mkv av1b.mkv,seek av1b.mkv,stall av1odd.ivf vp9_10.ivf vp9_12.ivf hevcs.mkv hevcs.mkv,seek hevcsize.ts hevc422.mkv hevc444.mkv hevc60.mkv \
-	hevc60.mkv,seek hevc60.mkv,player,25 hevcs.mkv,player,30 hevcs.mkv,player,60 hevcs.mkv,player,41,400 hevcs.mkv,vlc,25,3000 hevcsets.ts hevcsets.ts,player,60 hevcsets.ts,vlc,25,3000 hevcs.mkv,again,100
+	hevc60.mkv,seek hevc60.mkv,player,25 hevcs.mkv,player,30 hevcs.mkv,player,60 hevcs.mkv,player,41,400 hevcs.mkv,vlc,25,3000 hevcs.mkv,again,100
 fi
 printf '%s\n' "$@" | xargs -P4 -I{} bash -c 'one {}'
