@@ -32,12 +32,6 @@
 const trans, align=4
         .short          64, 83, 64, 36
         .short          89, 75, 50, 18
-        .short          90, 87, 80, 70
-        .short          57, 43, 25, 9
-        .short          90, 90, 88, 85
-        .short          82, 78, 73, 67
-        .short          61, 54, 46, 38
-        .short          31, 22, 13, 4
 endconst
 
 function ff_hevc_add_residual_4x4_8_neon, export=1
@@ -396,469 +390,369 @@ function ff_hevc_idct_8x8_\bitdepth\()_neon, export=1
 endfunc
 .endm
 
-.macro butterfly e, o, tmp_p, tmp_m
-        add             \tmp_p, \e, \o
-        sub             \tmp_m, \e, \o
-.endm
+// The transforms of 16x16 and 32x32 use SDOT, because the processor has two
+// units for it and only one for SMULL and SMLAL. As it multiplies bytes, each
+// coefficient is taken as 256 * high + low + 128, where high and low have a
+// sign: 128 times the factors' sum is added at the end. Nothing checks here
+// that the processor has dot products.
 
-// w13: in how many quarters of the rows there may be more than zeros
-.macro tr16_8x4 in0, in1, in2, in3, offset
-        sshll           v20.4s, \in0\().4h, #6 //e0
-        mov             v21.16b, v20.16b        //e1
-        movi            v22.4s, #0              //o0
-        movi            v23.4s, #0              //o1
-        smull2          v28.4s, \in0\().8h, v0.h[4]
-        smull2          v29.4s, \in0\().8h, v0.h[5]
-        smull2          v30.4s, \in0\().8h, v0.h[6]
-        smull2          v31.4s, \in0\().8h, v0.h[7]
-        cmp             w13, #1
-        b.le            1f
-
-        smull           v22.4s, \in1\().4h, v0.h[1]
-        smull           v23.4s, \in1\().4h, v0.h[3]
-        sum_sub         v28.4s, \in1\().8h, v0.h[5], +, 2
-        sum_sub         v29.4s, \in1\().8h, v0.h[7], -, 2
-        sum_sub         v30.4s, \in1\().8h, v0.h[4], -, 2
-        sum_sub         v31.4s, \in1\().8h, v0.h[6], -, 2
-        cmp             w13, #2
-        b.le            1f
-
-        sum_sub         v20.4s, \in2\().4h, v0.h[0], +
-        sum_sub         v21.4s, \in2\().4h, v0.h[0], -
-        sum_sub         v28.4s, \in2\().8h, v0.h[6], +, 2
-        sum_sub         v29.4s, \in2\().8h, v0.h[4], -, 2
-        sum_sub         v30.4s, \in2\().8h, v0.h[7], +, 2
-        sum_sub         v31.4s, \in2\().8h, v0.h[5], +, 2
-        cmp             w13, #3
-        b.le            1f
-
-        sum_sub         v22.4s, \in3\().4h, v0.h[3], +
-        sum_sub         v23.4s, \in3\().4h, v0.h[1], -
-        sum_sub         v28.4s, \in3\().8h, v0.h[7], +, 2
-        sum_sub         v29.4s, \in3\().8h, v0.h[6], -, 2
-        sum_sub         v30.4s, \in3\().8h, v0.h[5], +, 2
-        sum_sub         v31.4s, \in3\().8h, v0.h[4], -, 2
-1:
-        butterfly       v20.4s, v22.4s, v24.4s, v27.4s
-        butterfly       v21.4s, v23.4s, v25.4s, v26.4s
-        butterfly       v24.4s, v28.4s, v16.4s, v23.4s
-        butterfly       v25.4s, v29.4s, v17.4s, v22.4s
-        butterfly       v26.4s, v30.4s, v18.4s, v21.4s
-        butterfly       v27.4s, v31.4s, v19.4s, v20.4s
-        add             x4,  sp,  #\offset
-        st1             {v16.4s-v19.4s}, [x4], #64
-        st1             {v20.4s-v23.4s}, [x4]
-.endm
-
-.macro load16 in0, in1, in2, in3
-        ld1             {\in0}[0], [x1], x2
-        ld1             {\in0}[1], [x3], x2
-        ld1             {\in1}[0], [x1], x2
-        ld1             {\in1}[1], [x3], x2
-        ld1             {\in2}[0], [x1], x2
-        ld1             {\in2}[1], [x3], x2
-        ld1             {\in3}[0], [x1], x2
-        ld1             {\in3}[1], [x3], x2
-.endm
-
-.macro add_member in, t0, t1, t2, t3, t4, t5, t6, t7, op0, op1, op2, op3, op4, op5, op6, op7, p
-        sum_sub         v21.4s, \in, \t0, \op0, \p
-        sum_sub         v22.4s, \in, \t1, \op1, \p
-        sum_sub         v23.4s, \in, \t2, \op2, \p
-        sum_sub         v24.4s, \in, \t3, \op3, \p
-        sum_sub         v25.4s, \in, \t4, \op4, \p
-        sum_sub         v26.4s, \in, \t5, \op5, \p
-        sum_sub         v27.4s, \in, \t6, \op6, \p
-        sum_sub         v28.4s, \in, \t7, \op7, \p
-.endm
-
-.macro butterfly16 in0, in1, in2, in3, in4, in5, in6, in7
-        add             v20.4s, \in0, \in1
-        sub             \in0, \in0, \in1
-        add             \in1, \in2, \in3
-        sub             \in2, \in2, \in3
-        add             \in3, \in4, \in5
-        sub             \in4, \in4, \in5
-        add             \in5, \in6, \in7
-        sub             \in6, \in6, \in7
-.endm
-
-.macro store16 in0, in1, in2, in3
-        st1             {\in0}[0], [x1], x2
-        st1             {\in0}[1], [x3], x2
-        st1             {\in1}[0], [x1], x2
-        st1             {\in1}[1], [x3], x2
-        st1             {\in2}[0], [x1], x2
-        st1             {\in2}[1], [x3], x2
-        st1             {\in3}[0], [x1], x2
-        st1             {\in3}[1], [x3], x2
-.endm
-
-// in1, in3, in5 and in7 belong to the last rows, from the end
-.macro scale out0, out1, out2, out3, in0, in1, in2, in3, in4, in5, in6, in7, shift
-        sqrshrn         \out0\().4h, \in0, \shift
-        sqrshrn2        \out0\().8h, \in7, \shift
-        sqrshrn         \out1\().4h, \in2, \shift
-        sqrshrn2        \out1\().8h, \in5, \shift
-        sqrshrn         \out2\().4h, \in4, \shift
-        sqrshrn2        \out2\().8h, \in3, \shift
-        sqrshrn         \out3\().4h, \in6, \shift
-        sqrshrn2        \out3\().8h, \in1, \shift
-.endm
-
-// stores in0, in2, in4, in6 ascending from off1 and
-// stores in1, in3, in5, in7 descending from off2
-.macro store_to_stack off1, off2, in0, in2, in4, in6, in7, in5, in3, in1
-        add             x1, sp, #\off1
-        add             x3, sp, #\off2
-        mov             x2, #-16
-        mov             x4, #16
-        st1             {\in0}, [x1], x4
-        st1             {\in1}, [x3], x2
-        st1             {\in2}, [x1], x4
-        st1             {\in3}, [x3], x2
-        st1             {\in4}, [x1], x4
-        st1             {\in5}, [x3], x2
-        st1             {\in6}, [x1]
-        st1             {\in7}, [x3]
-.endm
-
-.macro tr_16x4 name, shift, offset, step
-function func_tr_16x4_\name
-        mov             x1,  x5
-        add             x3,  x5, #(\step * 64)
-        mov             x2,  #(\step * 128)
-        load16          v16.d, v17.d, v18.d, v19.d
-        movrel          x1,  trans
-        ld1             {v0.8h}, [x1]
-
-        tr16_8x4        v16, v17, v18, v19, \offset
-
-        add             x1,  x5, #(\step * 32)
-        add             x3,  x5, #(\step * 3 *32)
-        mov             x2,  #(\step * 128)
-        load16          v20.d, v17.d, v18.d, v19.d
-        movrel          x1, trans, 16
-        ld1             {v1.8h}, [x1]
-        smull           v21.4s, v20.4h, v1.h[0]
-        smull           v22.4s, v20.4h, v1.h[1]
-        smull           v23.4s, v20.4h, v1.h[2]
-        smull           v24.4s, v20.4h, v1.h[3]
-        smull           v25.4s, v20.4h, v1.h[4]
-        smull           v26.4s, v20.4h, v1.h[5]
-        smull           v27.4s, v20.4h, v1.h[6]
-        smull           v28.4s, v20.4h, v1.h[7]
-
-        add_member      v20.8h, v1.h[1], v1.h[4], v1.h[7], v1.h[5], v1.h[2], v1.h[0], v1.h[3], v1.h[6], +, +, +, -, -, -, -, -, 2
-        cmp             w13, #1
-        b.le            1f
-        add_member      v17.4h, v1.h[2], v1.h[7], v1.h[3], v1.h[1], v1.h[6], v1.h[4], v1.h[0], v1.h[5], +, +, -, -, -, +, +, +
-        add_member      v17.8h, v1.h[3], v1.h[5], v1.h[1], v1.h[7], v1.h[0], v1.h[6], v1.h[2], v1.h[4], +, -, -, +, +, +, -, -, 2
-        cmp             w13, #2
-        b.le            1f
-        add_member      v18.4h, v1.h[4], v1.h[2], v1.h[6], v1.h[0], v1.h[7], v1.h[1], v1.h[5], v1.h[3], +, -, -, +, -, -, +, +
-        add_member      v18.8h, v1.h[5], v1.h[0], v1.h[4], v1.h[6], v1.h[1], v1.h[3], v1.h[7], v1.h[2], +, -, +, +, -, +, +, -, 2
-        cmp             w13, #3
-        b.le            1f
-        add_member      v19.4h, v1.h[6], v1.h[3], v1.h[0], v1.h[2], v1.h[5], v1.h[7], v1.h[4], v1.h[1], +, -, +, -, +, +, -, +
-        add_member      v19.8h, v1.h[7], v1.h[6], v1.h[5], v1.h[4], v1.h[3], v1.h[2], v1.h[1], v1.h[0], +, -, +, -, +, -, +, -, 2
-1:
-        add             x4, sp, #\offset
-        ld1             {v16.4s-v19.4s}, [x4], #64
-        butterfly16     v16.4s, v21.4s, v17.4s, v22.4s, v18.4s, v23.4s, v19.4s, v24.4s
-    .if \shift > 0
-        scale           v29, v30, v31, v24, v20.4s, v16.4s, v21.4s, v17.4s, v22.4s, v18.4s, v23.4s, v19.4s, \shift
-        transpose_4x8H  v29, v30, v31, v24, v2, v3, v4, v5
-        mov             x1,  x6
-        add             x3,  x6, #24
-        mov             x2, #32
-        store16         v29.d, v30.d, v31.d, v24.d
-    .else
-        store_to_stack  \offset, (\offset + 240), v20.4s, v21.4s, v22.4s, v23.4s, v19.4s, v18.4s, v17.4s, v16.4s
-    .endif
-
-        add             x4, sp, #(\offset + 64)
-        ld1             {v16.4s-v19.4s}, [x4]
-        butterfly16     v16.4s, v25.4s, v17.4s, v26.4s, v18.4s, v27.4s, v19.4s, v28.4s
-   .if \shift > 0
-        scale           v29, v30, v31, v20, v20.4s, v16.4s, v25.4s, v17.4s, v26.4s, v18.4s, v27.4s, v19.4s, \shift
-        transpose_4x8H  v29, v30, v31, v20, v2, v3, v4, v5
-
-        add             x1,  x6, #8
-        add             x3,  x6, #16
-        mov             x2, #32
-        store16         v29.d, v30.d, v31.d, v20.d
-   .else
-        store_to_stack  (\offset + 64), (\offset + 176), v20.4s, v25.4s, v26.4s, v27.4s, v19.4s, v18.4s, v17.4s, v16.4s
-   .endif
-
-        ret
-endfunc
-.endm
-
-.macro idct_16x16 bitdepth
-function ff_hevc_idct_16x16_\bitdepth\()_neon, export=1
-//x0 - coeffs, w1 - col_limit
-        mov             x15, x30
-
-        // allocate a temp buffer
-        sub             sp,  sp,  #640
-
-        add             w14, w1,  #3
-        lsr             w14, w14, #2            // quarters of the columns
-        add             w13, w14, #1
-.irp i, 0, 1, 2, 3
-        add             x5,  x0, #(8 * \i)
-        add             x6,  sp, #(8 * \i * 16)
-        bl              func_tr_16x4_firstpass
-        sub             w13, w13, #1
-        cmp             w14, #(\i + 1)
-        b.le            1f
-.endr
-1:
-        mov             w13, w14
-.irp i, 0, 1, 2, 3
-        add             x5,  sp, #(8 * \i)
-        add             x6,  x0, #(8 * \i * 16)
-        bl              func_tr_16x4_secondpass_\bitdepth
-.endr
-
-        add             sp,  sp,  #640
-
-        ret             x15
-endfunc
-.endm
-
-.macro load32
-        add             x1,  x5, #64
-        add             x3,  x1, #128
-        mov             x2,  #256
-        ld1             {v4.d}[0],  [x1], x2
-        ld1             {v4.d}[1],  [x3], x2
-        ld1             {v5.d}[0],  [x1], x2
-        ld1             {v5.d}[1],  [x3], x2
-        ld1             {v6.d}[0],  [x1], x2
-        ld1             {v6.d}[1],  [x3], x2
-        ld1             {v7.d}[0],  [x1], x2
-        ld1             {v7.d}[1],  [x3], x2
-        ld1             {v16.d}[0], [x1], x2
-        ld1             {v16.d}[1], [x3], x2
-        ld1             {v17.d}[0], [x1], x2
-        ld1             {v17.d}[1], [x3], x2
-        ld1             {v18.d}[0], [x1], x2
-        ld1             {v18.d}[1], [x3], x2
-        ld1             {v19.d}[0], [x1], x2
-        ld1             {v19.d}[1], [x3], x2
-.endm
-
-.macro add_member32 in, t0, t1, t2, t3, op0, op1, op2, op3, p
-        sum_sub         v24.4s, \in, \t0, \op0, \p
-        sum_sub         v25.4s, \in, \t1, \op1, \p
-        sum_sub         v26.4s, \in, \t2, \op2, \p
-        sum_sub         v27.4s, \in, \t3, \op3, \p
-.endm
-
-.macro butterfly32 in0, in1, in2, in3, out
-        add             \out, \in0, \in1
-        sub             \in0, \in0, \in1
-        add             \in1, \in2, \in3
-        sub             \in2, \in2, \in3
-.endm
-
-.macro multiply in
-        smull           v24.4s, v4.4h, \in\().h[0]
-        smull           v25.4s, v4.4h, \in\().h[1]
-        smull           v26.4s, v4.4h, \in\().h[2]
-        smull           v27.4s, v4.4h, \in\().h[3]
-.endm
-
-.macro scale_store shift
-        ld1             {v28.8h-v31.8h}, [x4], #64
-        butterfly32     v28.4s, v24.4s, v29.4s, v25.4s, v2.4s
-        butterfly32     v30.4s, v26.4s, v31.4s, v27.4s, v3.4s
-        scale           v20, v21, v22, v23, v2.4s, v28.4s, v24.4s, v29.4s, v3.4s, v30.4s, v26.4s, v31.4s, \shift
-
-        transpose_4x8H  v20, v21, v22, v23, v24, v25, v26, v27
-        store16         v20.d, v21.d, v22.d, v23.d
-
-        // reload coefficients
-        ld1             {v2.4h-v3.4h}, [x9]
-.endm
-
-function tr_block1
-        multiply        v0
-        add_member32    v4.8h,  v0.h[1], v1.h[0], v1.h[3], v2.h[2], +, +, +, +, 2
-        add_member32    v5.4h,  v0.h[2], v1.h[3], v3.h[0], v3.h[2], +, +, +, -
-        add_member32    v5.8h,  v0.h[3], v2.h[2], v3.h[2], v1.h[3], +, +, -, -, 2
-        cmp             w13, #1
-        b.le            1f
-        add_member32    v6.4h,  v1.h[0], v3.h[1], v2.h[1], v0.h[0], +, +, -, -
-        add_member32    v6.8h,  v1.h[1], v3.h[3], v1.h[0], v1.h[2], +, -, -, -, 2
-        add_member32    v7.4h,  v1.h[2], v3.h[0], v0.h[0], v3.h[1], +, -, -, -
-        add_member32    v7.8h,  v1.h[3], v2.h[1], v1.h[1], v2.h[3], +, -, -, +, 2
-        cmp             w13, #2
-        b.le            1f
-        add_member32    v16.4h, v2.h[0], v1.h[2], v2.h[2], v1.h[0], +, -, -, +
-        add_member32    v16.8h, v2.h[1], v0.h[3], v3.h[3], v0.h[2], +, -, -, +, 2
-        add_member32    v17.4h, v2.h[2], v0.h[1], v2.h[3], v2.h[1], +, -, +, +
-        add_member32    v17.8h, v2.h[3], v0.h[2], v1.h[2], v3.h[3], +, -, +, -, 2
-        cmp             w13, #3
-        b.le            1f
-        add_member32    v18.4h, v3.h[0], v1.h[1], v0.h[1], v2.h[0], +, -, +, -
-        add_member32    v18.8h, v3.h[1], v2.h[0], v0.h[3], v0.h[1], +, -, +, -, 2
-        add_member32    v19.4h, v3.h[2], v2.h[3], v2.h[0], v1.h[1], +, -, +, -
-        add_member32    v19.8h, v3.h[3], v3.h[2], v3.h[1], v3.h[0], +, -, +, -, 2
-1:
-        ret
-endfunc
-
-function tr_block2
-        multiply        v1
-        add_member32    v4.8h,  v3.h[1], v3.h[3], v3.h[0], v2.h[1], +, -, -, -, 2
-        add_member32    v5.4h,  v2.h[1], v1.h[0], v0.h[0], v1.h[1], -, -, -, -
-        add_member32    v5.8h,  v0.h[0], v1.h[2], v3.h[1], v2.h[3], -, -, -, +, 2
-        cmp             w13, #1
-        b.le            1f
-        add_member32    v6.4h,  v2.h[0], v3.h[2], v1.h[1], v0.h[3], -, +, +, +
-        add_member32    v6.8h,  v3.h[2], v0.h[3], v1.h[3], v3.h[1], +, +, +, -, 2
-        add_member32    v7.4h,  v1.h[1], v1.h[3], v2.h[3], v0.h[0], +, +, -, -
-        add_member32    v7.8h,  v0.h[3], v3.h[1], v0.h[1], v3.h[3], +, -, -, +, 2
-        cmp             w13, #2
-        b.le            1f
-        add_member32    v16.4h, v3.h[0], v0.h[2], v3.h[2], v0.h[1], +, -, -, +
-        add_member32    v16.8h, v2.h[2], v2.h[0], v1.h[0], v3.h[2], -, -, +, +, 2
-        add_member32    v17.4h, v0.h[1], v3.h[0], v2.h[0], v0.h[2], -, +, +, -
-        add_member32    v17.8h, v1.h[3], v0.h[1], v2.h[2], v3.h[0], -, +, -, -, 2
-        cmp             w13, #3
-        b.le            1f
-        add_member32    v18.4h, v3.h[3], v2.h[1], v0.h[2], v1.h[0], +, +, -, +
-        add_member32    v18.8h, v1.h[2], v2.h[3], v3.h[3], v2.h[2], +, -, -, +, 2
-        add_member32    v19.4h, v0.h[2], v0.h[1], v0.h[3], v1.h[2], +, -, +, -
-        add_member32    v19.8h, v2.h[3], v2.h[2], v2.h[1], v2.h[0], +, -, +, -, 2
-1:
-        ret
-endfunc
-
-function tr_block3
-        multiply        v2
-        add_member32    v4.8h,  v1.h[2], v0.h[3], v0.h[0], v0.h[2], -, -, -, -, 2
-        add_member32    v5.4h,  v2.h[2], v3.h[3], v2.h[3], v1.h[2], -, -, +, +
-        add_member32    v5.8h,  v1.h[0], v0.h[2], v2.h[1], v3.h[3], +, +, +, -, 2
-        cmp             w13, #1
-        b.le            1f
-        add_member32    v6.4h,  v3.h[0], v2.h[2], v0.h[1], v1.h[3], +, -, -, -
-        add_member32    v6.8h,  v0.h[2], v2.h[0], v3.h[0], v0.h[0], -, -, +, +, 2
-        add_member32    v7.4h,  v3.h[2], v1.h[0], v2.h[0], v2.h[2], -, +, +, -
-        add_member32    v7.8h,  v0.h[0], v3.h[2], v0.h[2], v3.h[0], +, +, -, -, 2
-        cmp             w13, #2
-        b.le            1f
-        add_member32    v16.4h, v3.h[3], v0.h[1], v3.h[1], v0.h[3], -, -, +, +
-        add_member32    v16.8h, v0.h[1], v2.h[3], v1.h[3], v1.h[1], -, +, +, -, 2
-        add_member32    v17.4h, v3.h[1], v1.h[3], v0.h[3], v3.h[2], +, +, -, +
-        add_member32    v17.8h, v0.h[3], v1.h[1], v3.h[2], v2.h[0], +, -, +, +, 2
-        cmp             w13, #3
-        b.le            1f
-        add_member32    v18.4h, v2.h[3], v3.h[1], v1.h[2], v0.h[1], -, -, +, -
-        add_member32    v18.8h, v1.h[1], v0.h[0], v1.h[0], v2.h[1], -, +, -, +, 2
-        add_member32    v19.4h, v2.h[1], v3.h[0], v3.h[3], v3.h[1], +, -, +, +
-        add_member32    v19.8h, v1.h[3], v1.h[2], v1.h[1], v1.h[0], +, -, +, -, 2
-1:
-        ret
-endfunc
-
-function tr_block4
-        multiply        v3
-        add_member32    v4.8h,  v1.h[1], v2.h[0], v2.h[3], v3.h[2], -, -, -, -, 2
-        add_member32    v5.4h,  v0.h[0], v0.h[3], v2.h[0], v3.h[1], +, +, +, +
-        add_member32    v5.8h,  v2.h[0], v0.h[0], v1.h[1], v3.h[0], -, -, -, -, 2
-        cmp             w13, #1
-        b.le            1f
-        add_member32    v6.4h,  v3.h[3], v1.h[2], v0.h[2], v2.h[3], +, +, +, +
-        add_member32    v6.8h,  v2.h[1], v2.h[3], v0.h[0], v2.h[2], +, -, -, -, 2
-        add_member32    v7.4h,  v0.h[2], v3.h[3], v0.h[3], v2.h[1], -, -, +, +
-        add_member32    v7.8h,  v1.h[0], v2.h[2], v1.h[2], v2.h[0], +, +, -, -, 2
-        cmp             w13, #2
-        b.le            1f
-        add_member32    v16.4h, v2.h[3], v1.h[1], v2.h[1], v1.h[3], -, -, +, +
-        add_member32    v16.8h, v3.h[1], v0.h[1], v3.h[0], v1.h[2], -, +, -, -, 2
-        add_member32    v17.4h, v1.h[2], v1.h[0], v3.h[3], v1.h[1], +, -, +, +
-        add_member32    v17.8h, v0.h[1], v2.h[1], v3.h[1], v1.h[0], -, +, +, -, 2
-        cmp             w13, #3
-        b.le            1f
-        add_member32    v18.4h, v1.h[3], v3.h[2], v2.h[2], v0.h[3], +, -, -, +
-        add_member32    v18.8h, v3.h[2], v3.h[0], v1.h[3], v0.h[2], -, -, +, -, 2
-        add_member32    v19.4h, v2.h[2], v1.h[3], v1.h[0], v0.h[1], -, +, -, +
-        add_member32    v19.8h, v0.h[3], v0.h[2], v0.h[1], v0.h[0], +, -, +, -, 2
-1:
-        ret
-endfunc
-
-.macro tr_32x4 name, shift
-function func_tr_32x4_\name
-        mov             x10, x30
-        bl              func_tr_16x4_noscale
-
-        load32
-        movrel          x9, trans, 32
-        ld1             {v0.4h-v1.4h}, [x9], #16
-        ld1             {v2.4h-v3.4h}, [x9]
-        add             x4, sp, #2048
-        mov             x2, #64
-
-        bl              tr_block1
-        mov             x1, x11
-        add             x3, x11, #56
-        scale_store     \shift
-
-        bl              tr_block2
-        add             x1, x11, #8
-        add             x3, x11, #48
-        scale_store     \shift
-
-        bl              tr_block3
-        add             x1, x11, #16
-        add             x3, x11, #40
-        scale_store     \shift
-
-        bl              tr_block4
-        add             x1, x11, #24
-        add             x3, x11, #32
-        scale_store     \shift
-
-        ret             x10
-endfunc
-.endm
-
-.macro idct_32x32 bitdepth
-function ff_hevc_idct_32x32_\bitdepth\()_neon, export=1
-//x0 - coeffs, w1 - col_limit
-        mov             x15, x30
-        // allocate a temp buffer
-        sub             sp,  sp,  #2432
-
-        add             w14, w1,  #7
-        lsr             w14, w14, #3            // quarters of the columns
-        add             w12, w1,  #(4 + 7)
-.irp i, 0, 1, 2, 3, 4, 5, 6, 7
-        lsr             w13, w12, #3
-        sub             w12, w12, #4
-        add             x5, x0, #(8 * \i)
-        add             x11, sp, #(8 * \i * 32)
-        bl              func_tr_32x4_firstpass
-  .if \i & 1
-        cmp             w14, #((\i + 1) / 2)
-        b.le            1f
+// The factors of one output for the inputs of each group of eight: first those
+// for 0, 4, 2, 6 and 1, 5, 3, 7 (even, of 16 inputs), or for 1, 5, 3, 7 of 16
+// odd inputs. After them, what 128 comes to when the first 1, 2, 3 or all 4
+// registers of inputs are used, or in the even half every other one.
+.macro factors half, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p
+        .byte           \a, \b, \c, \d, \e, \f, \g, \h, \i, \j, \k, \l, \m, \n, \o, \p
+  .ifc \half, odd
+        .fill           4, 4, 128 * (\a + \b + \c + \d)
+        .fill           4, 4, 128 * (\a + \b + \c + \d + \e + \f + \g + \h)
+        .fill           4, 4, 128 * (\a + \b + \c + \d + \e + \f + \g + \h + \i + \j + \k + \l)
+        .fill           4, 4, 128 * (\a + \b + \c + \d + \e + \f + \g + \h + \i + \j + \k + \l + \m + \n + \o + \p)
+  .else
+        .fill           4, 4, 128 * (\a + \b + \c + \d)
+        .fill           4, 4, 128 * (\e + \f + \g + \h)
+        .fill           4, 4, 128 * (\a + \b + \c + \d + \i + \j + \k + \l)
+        .fill           4, 4, 128 * (\e + \f + \g + \h + \m + \n + \o + \p)
   .endif
-.endr
-1:
-        mov             w13, w14
-.irp i, 0, 1, 2, 3, 4, 5, 6, 7
-        add             x5, sp, #(8 * \i)
-        add             x11, x0, #(8 * \i * 32)
-        bl              func_tr_32x4_secondpass_\bitdepth
-.endr
+.endm
 
-        add             sp,  sp,  #2432
+const even_factors, align=4
+        factors even,  64,  83,  89,  75,  90,  80,  87,  70,  64,  36,  50,  18,  57,  25,  43,   9
+        factors even,  64,  36,  75, -18,  87,   9,  57, -43, -64, -83, -89, -50, -80, -70, -90, -25
+        factors even,  64, -36,  50, -89,  80, -70,   9, -87, -64,  83,  18,  75, -25,  90,  57,  43
+        factors even,  64, -83,  18, -50,  70, -87, -43,   9,  64, -36,  75, -89,  90, -80,  25, -57
+        factors even,  64, -83, -18,  50,  57, -25, -80,  90,  64, -36, -75,  89,  -9,  43, -87,  70
+        factors even,  64, -36, -50,  89,  43,  57, -90,  25, -64,  83, -18, -75, -87,   9,  70, -80
+        factors even,  64,  36, -75,  18,  25,  90, -70, -80, -64, -83,  89,  50,  43, -57,   9,  87
+        factors even,  64,  83, -89, -75,   9,  43, -25, -57,  64,  36, -50, -18,  70,  87, -80, -90
+endconst
+
+const odd_factors, align=4
+        factors odd,  90,  88,  90,  85,  82,  73,  78,  67,  61,  46,  54,  38,  31,  13,  22,   4
+        factors odd,  90,  67,  82,  46,  22, -31,  -4, -54, -73, -90, -85, -88, -78, -38, -61, -13
+        factors odd,  88,  31,  67, -13, -54, -90, -82, -78, -46,  38,  -4,  73,  90,  61,  85,  22
+        factors odd,  85, -13,  46, -67, -90, -22, -73,  38,  82,  54,  88,  -4, -61, -78, -90, -31
+        factors odd,  82, -54,  22, -90, -61,  78,  13,  85,  31, -90, -46, -67,   4,  88,  73,  38
+        factors odd,  78, -82,  -4, -73,  13,  67,  85, -22, -88,  31, -61,  90,  54, -90, -38, -46
+        factors odd,  73, -90, -31, -22,  78, -38,  67, -90, -13,  61,  82, -46, -88,  85,  -4,  54
+        factors odd,  67, -78, -54,  38,  85, -90, -22,   4,  90, -88,  13, -31,  82, -73,  46, -61
+        factors odd,  61, -46, -73,  82,  31, -13, -88,  90,  -4,  22, -90,  85, -38,  54, -78,  67
+        factors odd,  54,  -4, -85,  88, -46,  82, -61,  13, -90,  67,  38, -78, -22, -31,  90, -73
+        factors odd,  46,  38, -90,  54, -90,  61,  31, -88,  22, -85,  67,  13,  73,   4, -82,  78
+        factors odd,  38,  73, -88,  -4, -67, -46,  90, -31,  85,  13, -78,  61, -90,  22,  54, -82
+        factors odd,  31,  90, -78, -61,   4, -88,  54,  82, -38,  73, -22, -90,  67, -46, -13,  85
+        factors odd,  22,  85, -61, -90,  73,  -4, -38,  46, -78, -82,  90,  54, -13,  67, -31, -88
+        factors odd,  13,  61, -38, -78,  88,  85, -90, -73,  54,   4, -31,  22, -46, -82,  67,  90
+        factors odd,   4,  22, -13, -31,  38,  54, -46, -61,  67,  78, -73, -82,  85,  90, -88, -90
+endconst
+
+high0   .req v0
+high1   .req v1
+high2   .req v2
+high3   .req v3
+low0    .req v4
+low1    .req v5
+low2    .req v6
+low3    .req v7
+
+// Four inputs of four rows or columns: input a, b, c and d side by side
+.macro split i, ac, bd
+        trn1            low\i\().16b,  \ac\().16b, \bd\().16b
+        trn2            high\i\().16b, \ac\().16b, \bd\().16b
+        eor             low\i\().16b,  low\i\().16b, v30.16b
+.endm
+
+// first pass: four columns at x5, the inputs are the rows
+.macro load_rows i, a, b, c, d, stride
+        ldr             d16, [x5, #(\a * \stride)]
+        ldr             d17, [x5, #(\b * \stride)]
+        ldr             d18, [x5, #(\c * \stride)]
+        ldr             d19, [x5, #(\d * \stride)]
+        zip1            v16.8h, v16.8h, v18.8h
+        zip1            v17.8h, v17.8h, v19.8h
+        split           \i, v16, v17
+.endm
+
+// second pass: four rows at x5, where the first pass left four columns after
+// the other. The even or odd ones of columns 4 * strip to 4 * strip + 3
+.macro load_columns uzp, n, strip, size
+        ldr             q\n, [x5, #(\strip * \size * 8)]
+        ldr             q19, [x5, #(\strip * \size * 8 + 16)]
+        \uzp            v\n\().8h, v\n\().8h, v19.8h
+.endm
+
+.macro load_pair uzp, i, strip, size
+        load_columns    \uzp, 16, (\strip + 0), \size
+        load_columns    \uzp, 17, (\strip + 1), \size
+        split           \i, v16, v17
+.endm
+
+.macro load_even32 i0, i1, strip, stride
+  .if \stride
+        load_rows       \i0, (\strip * 4 + 0), (\strip * 4 + 8),  (\strip * 4 + 4), (\strip * 4 + 12), \stride
+        load_rows       \i1, (\strip * 4 + 2), (\strip * 4 + 10), (\strip * 4 + 6), (\strip * 4 + 14), \stride
+  .else
+        load_columns    uzp1, 16, (\strip + 0), 32
+        load_columns    uzp1, 17, (\strip + 1), 32
+    .if \strip + 2 < 2 * groups
+        load_columns    uzp1, 18, (\strip + 2), 32
+        load_columns    uzp1, 20, (\strip + 3), 32
+    .else
+        movi            v18.4s, #0
+        movi            v20.4s, #0
+    .endif
+        trn1            v21.8h, v16.8h, v17.8h
+        trn2            v22.8h, v16.8h, v17.8h
+        trn1            v23.8h, v18.8h, v20.8h
+        trn2            v24.8h, v18.8h, v20.8h
+        split           \i0, v21, v23
+        split           \i1, v22, v24
+  .endif
+.endm
+
+.macro load_odd32 i, stride
+  .if \stride
+        load_rows       \i, (\i * 8 + 1), (\i * 8 + 5), (\i * 8 + 3), (\i * 8 + 7), \stride
+  .else
+        load_pair       uzp2, \i, (\i * 2), 32
+  .endif
+.endm
+
+.macro load16 i0, i1, strip, stride
+  .if \stride
+        load_rows       \i0, (\strip * 4 + 0), (\strip * 4 + 4), (\strip * 4 + 2), (\strip * 4 + 6), \stride
+        load_rows       \i1, (\strip * 4 + 1), (\strip * 4 + 5), (\strip * 4 + 3), (\strip * 4 + 7), \stride
+  .else
+        load_pair       uzp1, \i0, \strip, 16
+        load_pair       uzp2, \i1, \strip, 16
+  .endif
+.endm
+
+.macro add_inputs n, i
+        sdot            v17.4s, high\i\().16b, v16.4b[\i]
+        sdot            v\n\().4s, low\i\().16b, v16.4b[\i]
+.endm
+
+// v\n: the sum over the inputs in the registers i, with the factors in v16
+.macro sum n, bias, i:vararg
+        ldr             q\n, [x9, #(16 * \bias)]
+        movi            v17.4s, #0
+  .irp r, \i
+        add_inputs      \n, \r
+  .endr
+        mla             v\n\().4s, v17.4s, v31.4s
+.endm
+
+.macro sum_even e, o
+        ldr             q16, [x9]
+  .if groups > 2
+        sum             \e, 3, 0, 2
+        sum             \o, 4, 1, 3
+  .else
+        sum             \e, 1, 0
+        sum             \o, 2, 1
+  .endif
+        add             x9, x9, #80
+.endm
+
+.macro sum_odd o
+        ldr             q16, [x9]
+  .if groups == 4
+        sum             \o, 4, 0, 1, 2, 3
+  .elseif groups == 3
+        sum             \o, 3, 0, 1, 2
+  .elseif groups == 2
+        sum             \o, 2, 0, 1
+  .else
+        sum             \o, 1, 0
+  .endif
+        add             x9, x9, #80
+.endm
+
+.macro transpose_store a, b, at, step, size
+        zip1            v20.8h, v\a\().8h, v\b\().8h
+        zip2            v21.8h, v\a\().8h, v\b\().8h
+        zip1            v\a\().8h, v20.8h, v21.8h
+        zip2            v\b\().8h, v20.8h, v21.8h
+        add             x3, \at, #(\size * 2)
+        str             d\b, [\at, #(\size * 4)]
+        str             d\a, [\at], #\step
+        st1             {v\a\().d}[1], [x3], x7
+        st1             {v\b\().d}[1], [x3]
+.endm
+
+// four outputs from the front and four from the back: v20-v23 +- v24-v27
+.macro output shift, size, stride
+        add             v16.4s, v20.4s, v24.4s
+        add             v28.4s, v21.4s, v25.4s
+        add             v17.4s, v22.4s, v26.4s
+        add             v29.4s, v23.4s, v27.4s
+        sub             v18.4s, v23.4s, v27.4s
+        sub             v22.4s, v22.4s, v26.4s
+        sub             v19.4s, v21.4s, v25.4s
+        sub             v20.4s, v20.4s, v24.4s
+        sqrshrn         v16.4h, v16.4s, #\shift
+        sqrshrn         v17.4h, v17.4s, #\shift
+        sqrshrn         v18.4h, v18.4s, #\shift
+        sqrshrn         v19.4h, v19.4s, #\shift
+        sqrshrn2        v16.8h, v28.4s, #\shift
+        sqrshrn2        v17.8h, v29.4s, #\shift
+        sqrshrn2        v18.8h, v22.4s, #\shift
+        sqrshrn2        v19.8h, v20.4s, #\shift
+  .if \stride
+        stp             q16, q17, [x11], #32
+        stp             q18, q19, [x12], #-32
+  .else
+        transpose_store 16, 17, x11, 8, \size
+        transpose_store 18, 19, x12, -8, \size
+  .endif
+.endm
+
+.macro tr_16x4_groups g, shift, stride
+\g:
+    .set groups, 2 * \g         // of the 32 point transform, whose even half this is
+        load16          0, 1, 0, \stride
+    .if \g > 1
+        load16          2, 3, 2, \stride
+    .endif
+1\g:
+        sum_even        20, 24
+        sum_even        21, 25
+        sum_even        22, 26
+        sum_even        23, 27
+        output          \shift, 16, \stride
+        subs            w10, w10, #1
+        b.ne            1\g\()b
+        ret
+.endm
+
+.macro tr_32x4_groups g, shift, stride
+\g:
+    .set groups, \g
+        load_even32     0, 1, 0, \stride
+    .if \g > 2
+        load_even32     2, 3, 4, \stride
+    .endif
+1\g:
+        sum_even        20, 24
+        sum_even        21, 25
+        sum_even        22, 26
+        sum_even        23, 27
+        add             v16.4s, v20.4s, v24.4s
+        add             v17.4s, v21.4s, v25.4s
+        add             v18.4s, v22.4s, v26.4s
+        add             v19.4s, v23.4s, v27.4s
+        sub             v20.4s, v20.4s, v24.4s
+        sub             v21.4s, v21.4s, v25.4s
+        sub             v22.4s, v22.4s, v26.4s
+        sub             v23.4s, v23.4s, v27.4s
+        stp             q16, q17, [x1], #32
+        stp             q18, q19, [x1], #32
+        stp             q21, q20, [x3], #-32
+        stp             q23, q22, [x3], #-32
+        subs            w10, w10, #1
+        b.ne            1\g\()b
+
+        load_odd32      0, \stride
+    .if \g > 1
+        load_odd32      1, \stride
+    .endif
+    .if \g > 2
+        load_odd32      2, \stride
+    .endif
+    .if \g > 3
+        load_odd32      3, \stride
+    .endif
+        movrel          x9, odd_factors
+        mov             x1, sp
+        mov             w10, #4
+2\g:
+        sum_odd         24
+        sum_odd         25
+        sum_odd         26
+        sum_odd         27
+        ldp             q20, q21, [x1], #32
+        ldp             q22, q23, [x1], #32
+        output          \shift, 32, \stride
+        subs            w10, w10, #1
+        b.ne            2\g\()b
+        ret
+.endm
+
+// Four columns of inputs at x5 (first pass, with the stride of the rows), or
+// four rows (second pass, no stride), to x11. In the first eight inputs, or in
+// w13 times as many, there may be more than zeros.
+.macro tr_16x4 name, shift, stride
+function func_tr_16x4_\name
+        movrel          x9, even_factors
+        mov             w10, #2
+        cmp             w13, #1
+        b.gt            2f
+        tr_16x4_groups  1, \shift, \stride
+        tr_16x4_groups  2, \shift, \stride
+endfunc
+.endm
+
+.macro tr_32x4 name, shift, stride
+function func_tr_32x4_\name
+        movrel          x9, even_factors
+        mov             w10, #2
+        mov             x1, sp
+        add             x3, sp, #(256 - 32)
+        cmp             w13, #2
+        b.lt            1f
+        b.eq            2f
+        cmp             w13, #3
+        b.eq            3f
+        tr_32x4_groups  4, \shift, \stride
+        tr_32x4_groups  3, \shift, \stride
+        tr_32x4_groups  2, \shift, \stride
+        tr_32x4_groups  1, \shift, \stride
+endfunc
+.endm
+
+.macro idct size, bitdepth
+function ff_hevc_idct_\size\()x\size\()_\bitdepth\()_neon, export=1
+//x0 - coeffs, w1 - col_limit
+        mov             x15, x30
+        sub             sp,  sp,  #(\size * \size * 2 + 256)
+        movi            v30.16b, #128
+        movi            v31.4s, #1, lsl #8
+        mov             x5,  x0
+        add             x6,  sp, #256
+        mov             w2,  #(\size / 8)
+        add             w14, w1, #7
+        lsr             w14, w14, #3
+        cmp             w14, w2
+        csel            w14, w14, w2, lt        // eights of columns
+        lsl             w8,  w14, #1
+        add             w4,  w1, #(4 + 7)
+1:
+        lsr             w13, w4, #3
+        cmp             w13, w2
+        csel            w13, w13, w2, lt
+        mov             x11, x6
+        add             x12, x6, #(\size * 8 - 32)
+        bl              func_tr_\size\()x4_firstpass
+        sub             w4,  w4, #4
+        add             x5,  x5, #8
+        add             x6,  x6, #(\size * 8)
+        subs            w8,  w8, #1
+        b.ne            1b
+
+        mov             w13, w14
+        add             x5,  sp, #256
+        mov             x7,  #(\size * 4)
+        mov             w8,  #(\size / 4)
+2:
+        mov             x11, x0
+        add             x12, x0, #(\size * 2 - 8)
+        bl              func_tr_\size\()x4_secondpass_\bitdepth
+        add             x5,  x5, #32
+        add             x0,  x0, #(\size * 8)
+        subs            w8,  w8, #1
+        b.ne            2b
+
+        add             sp,  sp,  #(\size * \size * 2 + 256)
         ret             x15
 endfunc
 .endm
@@ -871,26 +765,24 @@ idct_8x8 8
 idct_8x8 10
 idct_8x8 12
 
-tr_16x4 firstpass, 7, 512, 1
-tr_16x4 secondpass_8, 20 - 8, 512, 1
-tr_16x4 secondpass_10, 20 - 10, 512, 1
-tr_16x4 secondpass_12, 20 - 12, 512, 1
-tr_16x4 noscale, 0, 2048, 4
+ENABLE_DOTPROD
 
-idct_16x16 8
-idct_16x16 10
-idct_16x16 12
+tr_16x4 firstpass, 7, 32
+tr_16x4 secondpass_8, 20 - 8, 0
+tr_16x4 secondpass_10, 20 - 10, 0
+tr_16x4 secondpass_12, 20 - 12, 0
 
-.ltorg
-tr_32x4 firstpass, 7
-tr_32x4 secondpass_8, 20 - 8
-tr_32x4 secondpass_10, 20 - 10
-tr_32x4 secondpass_12, 20 - 12
-.ltorg
+tr_32x4 firstpass, 7, 64
+tr_32x4 secondpass_8, 20 - 8, 0
+tr_32x4 secondpass_10, 20 - 10, 0
+tr_32x4 secondpass_12, 20 - 12, 0
 
-idct_32x32 8
-idct_32x32 10
-idct_32x32 12
+.irp bitdepth, 8, 10, 12
+idct 16, \bitdepth
+idct 32, \bitdepth
+.endr
+
+DISABLE_DOTPROD
 
 .macro tr4_luma_shift r0, r1, r2, r3, shift
         saddl           v0.4s, \r0, \r2         // c0 = src0 + src2
