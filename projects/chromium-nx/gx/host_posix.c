@@ -568,7 +568,7 @@ long gx_card_app(void *data, long size, long at)
 		return -1;
 	done = pread(fd, data, size, at);
 	close(fd);
-	return done < 0 ? 0 : done;
+	return done;
 }
 
 void *host_symbol(const char *name)

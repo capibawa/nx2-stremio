@@ -90,7 +90,8 @@ void gx_start_say(const char *text, long done);
 long gx_start_ask(const char *text, int again);
 /* Reads from Stremio's app if the user put it on the SD card, as
  * /switch/nx2-stremio/stremio.apk: at most size bytes, from the byte at on.
- * Gives how many it read, or -1 if there is no such file. One thread at a time. */
+ * Gives how many it read, or -1 if there is no such file or it cannot be read.
+ * One thread at a time. */
 long gx_card_app(void *data, long size, long at);
 
 #endif

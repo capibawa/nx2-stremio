@@ -84,14 +84,18 @@ long gx_card_app(void *data, long size, long at)
 	static u8 piece[256 << 10] __attribute__((aligned(0x1000)));
 	FsFile file;
 	u64 done = 0;
+	Result rc;
 
 	if (!image_open(&file, GX_DIR "/stremio.apk", FsOpenMode_Read))
 		return -1;
 	if (size > (long)sizeof(piece))
 		size = sizeof(piece);
-	if (R_FAILED(fsFileRead(&file, at, piece, size, FsReadOption_None, &done)))
-		done = 0;
+	rc = fsFileRead(&file, at, piece, size, FsReadOption_None, &done);
 	fsFileClose(&file);
+	if (R_FAILED(rc)) {
+		host_log("gx: stremio.apk cannot be read (%#x)\n", rc);
+		return -1;
+	}
 	memcpy(data, piece, done);
 	return done;
 }

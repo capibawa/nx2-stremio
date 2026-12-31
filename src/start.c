@@ -58,6 +58,7 @@ static const struct problem
 	OTHER_APP = { 1, "The download is not the right version of Stremio\n\nTry again. If this comes back, install a newer release of this port." },
 	OTHER_ON_CARD = { 0, "stremio.apk on the SD card is not the right version\n\nDelete it, and Stremio is downloaded. Or put the right one "
 			     "there: the readme says which." },
+	CARD = { 1, "The SD card cannot be read\n\nTry again. If this comes back, copy stremio.apk to the card once more, or delete it there." },
 	CARD_FULL = { 0, "The SD card is too full\n\nStremio needs 400 MB. Make some room, then start it again." },
 	MIXED = { 0, "The files on the SD card are not from the same release\n\nCopy nx2-stremio.nro and nx2-stremio.img from the same "
 		     "download to\n/switch/nx2-stremio" },
@@ -257,7 +258,7 @@ static unsigned char *fetch(long *size)
 		long n = from_card ? gx_card_app(package + done, piece, done) : wolfSSL_read(s.connection, package + done, piece);
 
 		if (n <= 0) {
-			failed = bad(from_card ? &OTHER_ON_CARD : &STOPPED, "the app ends after %ld of %ld bytes", done, *size);
+			failed = bad(!from_card ? &STOPPED : n ? &CARD : &OTHER_ON_CARD, "the app ends after %ld of %ld bytes", done, *size);
 			break;
 		}
 		done += n;
