@@ -1,7 +1,8 @@
 /*
- * bits - picture.c's way from 10 or 12 bits, and from planes of any size, to
+ * bits - picture.c's way from 9 to 12 bits, and from planes of any size, to
  * what the screen is given: every number against the plain calculation, and
- * four neighbours of one value against that value.
+ * four neighbours of one value against that value. test/decoder/run.sh runs it
+ * for the console's processor, too.
  */
 #include <stdio.h>
 #include <time.h>
@@ -61,11 +62,30 @@ static int check(int width, int height, int bits, int across, int down, int pair
 	return wrong;
 }
 
+/* A row of any width, whose numbers are `step` apart, and nothing written beside it. */
+static int check_row(int width, int step, int bits, int row)
+{
+	uint16_t numbers[200];
+	uint8_t *from = (uint8_t *)numbers, to[101];
+	int wrong;
+
+	for (int x = 0; x < 200; x++)
+		numbers[x] = bits == 8 ? rand() : rand() % 7 ? rand() & ((1 << bits) - 1) : (1 << bits) - 1;
+	to[width] = 7;
+	picture_row(to, from, width, step, bits, row);
+	wrong = to[width] != 7;
+	for (int x = 0; x < width; x++)
+		wrong += to[x] != expected(AT(from, x * step), bits, x, row);
+	return wrong;
+}
+
 int main(void)
 {
 	int wrong = 0, lost = 0;
 
-	for (int bits = 8; bits <= 12; bits += 2) {
+	for (int bits = 8; bits <= 12; bits++) {
+		for (int i = 0; i < 101 * 4; i++)
+			wrong += check_row(i / 4, 1 + i % 2, bits, i >> 1 & 1);
 		wrong += check(64, 36, bits, 1, 1, 0) + check(1922, 806, bits, 1, 1, 0) + check(102, 50, bits, 1, 0, 0) + check(98, 34, bits, 0, 0, 0) + check(70, 22, bits, 1, 1, 1);
 		if (bits == 8)
 			continue;
@@ -74,7 +94,7 @@ int main(void)
 
 			for (int i = 0; i < 4; i++)
 				sum += expected(value, bits, i & 1, i >> 1);
-			lost += sum != value >> (bits - 10);
+			lost += sum != value * 4 >> (bits - 8);
 		}
 	}
 	printf("%d values not kept by four neighbours\n", lost);

@@ -1,3 +1,4 @@
+/* Changed in December 2026 to run Stremio on the Switch 2. */
 /*
  * picture - a video shown behind the window.
  *
@@ -15,6 +16,9 @@
 #include "gx.h"
 #include "pace.h"
 #include "picture.h"
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 
 /* 50 ms of 60 pictures a second: longer than any is made to wait. */
 enum { WAITING = 3 };
@@ -61,53 +65,63 @@ static void count_picture(const struct picture *p, uint64_t now)
 	count = missed = longest = 0;
 }
 
-typedef uint16_t wide __attribute__((vector_size(16), aligned(2), may_alias));
-typedef uint8_t narrow __attribute__((vector_size(8), aligned(1), may_alias));
-
-static inline narrow in_8_bits(const uint16_t *from, const wide *more, int shift)
-{
-	wide v = (*(const wide *)from + *more) >> shift;
-
-	return __builtin_convertvector(v - (v >> 8), narrow);   /* 256 is 255 */
-}
-
 /* What more than 8 bits lose is spread over four neighbours, by 0 to 3
  * quarters added to each: a picture of 4K shown at half its size has all of it
- * back, and elsewhere a dark sky does not fall into steps. */
+ * back, and elsewhere a dark sky does not fall into steps. These are for
+ * 16 bits, of which the upper 8 are taken: for a row, and for the next. */
+static const uint16_t quarters[2][8] = {
+	{ 0, 128, 0, 128, 0, 128, 0, 128 }, { 192, 64, 192, 64, 192, 64, 192, 64 },
+};
+
+static inline uint8_t in_8_bits(const uint8_t *from, int at, int bits, int more)
+{
+	int number = bits > 8 ? ((const uint16_t *)from)[at] : from[at];
+	int v = ((number << (16 - bits)) + more) >> 8;
+
+	return v > 255 ? 255 : v;
+}
+
+#ifdef __aarch64__
+/* What in_8_bits() gives, for eight at once and in the upper byte of each: a
+ * film of 4K has 300 million a second. */
+static inline uint8x16_t eight(const uint8_t *from, int at, int bits, const uint16_t *more)
+{
+	uint16x8_t numbers = bits > 8 ? vld1q_u16((const uint16_t *)from + at) : vmovl_u8(vld1_u8(from + at));
+
+	return vreinterpretq_u8_u16(vqaddq_u16(vqshlq_u16(numbers, vdupq_n_s16(16 - bits)), vld1q_u16(more)));
+}
+#endif
+
 void picture_row(uint8_t *to, const uint8_t *from, int count, int step, int bits, int row)
 {
-	const uint16_t *numbers = (const uint16_t *)from;
-	int shift = bits - 8, x = 0;
-	uint16_t even = (row & 1 ? 3 : 0) << shift >> 2, odd = (row & 1 ? 1 : 2) << shift >> 2;
-	const wide more = { even, odd, even, odd, even, odd, even, odd };
+	const uint16_t *more = quarters[row & 1];
+	int x = 0;
 
 	if (bits == 8 && step == 1) {
 		memcpy(to, from, count);
 		return;
 	}
-	/* 300 million numbers a second in a film of 4K: sixteen at once. */
-	for (; step == 1 && x <= count - 16; x += 16) {
-		*(narrow *)(to + x) = in_8_bits(numbers + x, &more, shift);
-		*(narrow *)(to + x + 8) = in_8_bits(numbers + x + 8, &more, shift);
-	}
-	for (; x < count; x++) {
-		int v = bits == 8 ? from[x * step] : (numbers[x * step] + (x & 1 ? odd : even)) >> shift;
-
-		to[x] = v > 255 ? 255 : v;
-	}
+#ifdef __aarch64__
+	for (; step == 1 && x <= count - 16; x += 16)
+		vst1q_u8(to + x, vuzp2q_u8(eight(from, x, bits, more), eight(from, x + 8, bits, more)));
+#endif
+	for (; x < count; x++)
+		to[x] = in_8_bits(from, x * step, bits, more[x & 1]);
 }
 
-/* U and V in turns. */
-static void pair_rows(uint8_t *to, const uint8_t *u, const uint8_t *v, int count)
+/* U and V in turns, `count` of each. */
+static void pair_rows(uint8_t *to, const uint8_t *u, const uint8_t *v, int count, int step, int bits, int row)
 {
+	const uint16_t *more = quarters[row & 1];
 	int x = 0;
 
-	for (; x + 8 <= count; x += 8)
-		*(wide *)(to + 2 * x) = __builtin_convertvector(*(const narrow *)(u + x), wide) |
-					__builtin_convertvector(*(const narrow *)(v + x), wide) << 8;
+#ifdef __aarch64__
+	for (; step == 1 && x <= count - 8; x += 8)
+		vst1q_u8(to + 2 * x, vtrn2q_u8(eight(u, x, bits, more), eight(v, x, bits, more)));
+#endif
 	for (; x < count; x++) {
-		to[2 * x] = u[x];
-		to[2 * x + 1] = v[x];
+		to[2 * x] = in_8_bits(u, x * step, bits, more[x & 1]);
+		to[2 * x + 1] = in_8_bits(v, x * step, bits, more[x & 1]);
 	}
 }
 
@@ -142,19 +156,11 @@ long picture_show(const struct gx_picture *in, int bits, const struct dovi *dovi
 	uv = p->y + (size_t)width * height;
 	for (int row = 0; row < height / 2; row++, uv += width) {
 		const uint8_t *u = in->u + (size_t)row * in->uv_stride, *v = in->v + (size_t)row * in->uv_stride;
-		uint8_t us[4096], vs[4096];   /* half of the widest */
 
-		if (bits == 8 && in->uv_step == 2 && v == u + 1) {
+		if (bits == 8 && in->uv_step == 2 && v == u + 1)
 			memcpy(uv, u, width);
-			continue;
-		}
-		if (bits > 8 || in->uv_step > 1) {
-			picture_row(us, u, width / 2, in->uv_step, bits, row);
-			picture_row(vs, v, width / 2, in->uv_step, bits, row);
-			u = us;
-			v = vs;
-		}
-		pair_rows(uv, u, v, width / 2);
+		else
+			pair_rows(uv, u, v, width / 2, in->uv_step, bits, row);
 	}
 	p->width = width;
 	p->height = height;
