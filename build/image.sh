@@ -44,7 +44,7 @@ find $S/usr/{lib,bin} $S/lib -type f -size +8k ! -name '*.odex' | while read -r 
 # the console's loader has to find every library and every name in it
 L=/usr/lib/java/dex/android_translation_layer/natives:/usr/lib/art:/usr/lib
 for f in $S/usr/bin/* $ART/natives/*; do chroot $S /lib/ld-musl-aarch64.so.1 --library-path $L --preload /usr/lib/art/libart.so --list ${f#$S}; done > out/log/image.loaded 2>&1 || true
-! grep ^Error out/log/image.loaded
+if grep ^Error out/log/image.loaded; then exit 1; fi
 # the version, which has to be the console program's, and what the app has to be compiled for again
 sed -n 's/^#define GX_VERSION "\(.*\)"$/\1/p' projects/chromium-nx/gx/version.h > $S/usr/share/stremio/version
 cat $LAYER/{api-impl,ghax}.jar $ART/oat/arm64/core.odex $S/usr/share/stremio/compiler $S/usr/bin/dex2oat $S/usr/lib/art/libart.so | sha256sum | cut -c1-64 > $S/usr/share/stremio/layer

@@ -1,6 +1,8 @@
 # art.sh: Android's runtime for the console, from projects/art_standalone, into out/art/: libart.so (with what Android has in some fifteen libraries beside it),
 # dex2oat (with ART's compiler and VIXL in it), libjavacore.so and libopenjdk.so (what Java's core library has in C), libandroidfw.so (an app's resources, for the layer)
-set -eE -o pipefail; TOP=$PWD R=$PWD/projects/art_standalone O=$PWD/out/art V=$PWD/out/downloads/vixl-8.0.0/src S=/arm64/dev; rm -rf $O/new; mkdir -p $O/{gen,new}; cd $R
+set -eE -o pipefail; TOP=$PWD R=$PWD/projects/art_standalone O=$PWD/out/art V=$PWD/out/downloads/vixl-8.0.0/src S=/arm64/dev; rm -rf $O/new; mkdir -p $O/{gen,new}
+# what another compiler made is made again
+clang --version | cmp -s - $O/compiler || { rm -rf $O/o; clang --version > $O/compiler; }; cd $R
 T="--target=aarch64-alpine-linux-musl --sysroot=$S --gcc-toolchain=$S/usr"
 C="-O2 -fPIC -fstrict-aliasing -fno-omit-frame-pointer -ffunction-sections -fdata-sections -w -DANDROID -DNDEBUG -D_FILE_OFFSET_BITS=64 -D_LARGEFILE64_SOURCE -D_GNU_SOURCE -Ilibbase/include -Isystem/core/include -Ilibnativehelper/include -Ilibnativehelper/include/nativehelper"
 ART="-std=gnu++17 -fno-rtti -fvisibility=protected -Wno-invalid-offsetof -D__STDC_FORMAT_MACROS -D__STDC_CONSTANT_MACROS -DBUILDING_LIBART=1 -DVIXL_INCLUDE_TARGET_A64 -DVIXL_CODE_BUFFER_MALLOC
