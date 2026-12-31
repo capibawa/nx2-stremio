@@ -2,6 +2,7 @@ package android.atl.net.https;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.ProtocolException;
 import java.net.URL;
@@ -68,10 +69,17 @@ final class Connection extends HttpsURLConnection {
 		return true;
 	}
 
+	/** For a request to the server: not if the player gave up while the film was asked. */
+	private HttpsURLConnection asked() throws IOException {
+		if (Thread.currentThread().isInterrupted())
+			throw new InterruptedIOException();
+		return base;
+	}
+
 	@Override
 	public InputStream getInputStream() throws IOException {
 		if (in == null && !answered()) {
-			InputStream plain = base.getInputStream();
+			InputStream plain = asked().getInputStream();
 			Film film = Film.of(base, url, headers);
 			in = film != null ? film.firstReader() : plain;
 		}
@@ -81,7 +89,7 @@ final class Connection extends HttpsURLConnection {
 	@Override
 	public void connect() throws IOException {
 		if (!answered())
-			base.connect();
+			asked().connect();
 	}
 
 	@Override
@@ -96,7 +104,7 @@ final class Connection extends HttpsURLConnection {
 	public int getResponseCode() throws IOException {
 		if (answered())
 			return answer.containsKey("Content-Range") ? HTTP_PARTIAL : HTTP_OK;
-		int code = base.getResponseCode();
+		int code = asked().getResponseCode();
 		String to = code / 100 == 3 && "GET".equals(base.getRequestMethod()) ? base.getHeaderField("Location") : null;
 		if (to != null)
 			Film.sent(url, to);

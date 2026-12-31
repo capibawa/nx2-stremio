@@ -37,6 +37,7 @@ final class Film {
 	private static final int BLOCKS = 64;            // kept, besides the film's first and last: fonts in it can be 40 MB
 	private static final int AHEAD = BLOCK;          // loaded before the player asks
 	private static final long KEPT_MS = 20000;       // when nobody uses it
+	private static final long AGAIN_MS = 500;
 
 	private static final ScheduledExecutorService later = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
 		@Override
@@ -47,7 +48,7 @@ final class Film {
 		}
 	});
 
-	private static Film last;                        // the one that was asked for last, while something of it is kept
+	private static volatile Film last;               // the one that was asked for last, while something of it is kept
 
 	/* ExoPlayer follows the server to another address by itself, each time from the first: where it was sent to, and from where. */
 	private static final Map<String, URL> sent = new LinkedHashMap<String, URL>() {
@@ -127,9 +128,13 @@ final class Film {
 		source.connection = connection;
 		source.in = PartsStream.of(connection, url, headers, connection.getInputStream());
 		film.start(source);
+		Film before;
 		synchronized (Film.class) {
+			before = last;
 			last = film;
 		}
+		if (before != null)
+			before.leave();
 		return film;
 	}
 
@@ -192,7 +197,7 @@ final class Film {
 				}
 			} catch (IOException e) {
 				why = e;
-			} catch (RuntimeException e) {
+			} catch (RuntimeException | Error e) {   // of memory, for one: the player waits for this thread
 				why = new IOException(e);
 			}
 			synchronized (Film.this) {
@@ -275,7 +280,7 @@ final class Film {
 				long[] range = PartsStream.range(c);
 				if (range == null || range[0] != from || range[1] != size)
 					throw new IOException("answer " + c.getResponseCode());
-				in = PartsStream.of(c, to, headers, c.getInputStream());
+				in = PartsStream.of(c, url, headers, c.getInputStream());
 				good = true;
 			} finally {
 				if (!good)
@@ -290,17 +295,29 @@ final class Film {
 		void close() {
 			closed = true;
 			sources.remove(this);
-			if (connection != null && !over)
-				connection.disconnect();         // ends a wait for the server
+			if (in instanceof PartsStream)
+				((PartsStream)in).stop();
+			disconnect();
 			Film.this.notifyAll();
+		}
+
+		/** Ends a wait for the server. Again until it has: OkHttp does nothing while it connects, and may ask another of the server's addresses then. */
+		private void disconnect() {
+			if (over || connection == null)
+				return;
+			connection.disconnect();
+			later.schedule(new Runnable() {
+				@Override
+				public void run() {
+					synchronized (Film.this) {
+						disconnect();
+					}
+				}
+			}, AGAIN_MS, TimeUnit.MILLISECONDS);
 		}
 	}
 
 	private synchronized Source start(Source source) {
-		for (Source old : new ArrayList<>(sources)) {
-			if (old.users == 0 && old.in instanceof PartsStream && ((PartsStream)old.in).goesOn())   // that would be in the way
-				old.close();
-		}
 		closeSpare();
 		sources.add(source);
 		requests++;
@@ -310,13 +327,17 @@ final class Film {
 
 	/**
 	 * Some servers take many connections for an attack. Of the requests that no player uses only the one that brought most stays:
-	 * players look somewhere else and come back.
+	 * players look somewhere else and come back. None that loads parts, which would be in the way of what is wanted now.
 	 */
 	private void closeSpare() {
 		Source most = null;
 		for (Source source : new ArrayList<>(sources)) {
 			if (source.users > 0)
 				continue;
+			if (source.in instanceof PartsStream && ((PartsStream)source.in).goesOn()) {
+				source.close();
+				continue;
+			}
 			Source less = most != null && most.at - most.from > source.at - source.from ? source : most;
 			if (less != source)
 				most = source;
@@ -442,15 +463,8 @@ final class Film {
 				if (source != null)
 					source.leave();
 				Film.this.notifyAll();
-				if (--readers > 0)
-					return;
-				final int before = asked;
-				later.schedule(new Runnable() {
-					@Override
-					public void run() {
-						forget(Film.this, before);
-					}
-				}, KEPT_MS, TimeUnit.MILLISECONDS);
+				readers--;
+				leave();
 			}
 		}
 	}
@@ -496,19 +510,34 @@ final class Film {
 		}
 	}
 
-	/** If nobody has asked for it since. */
-	private static void forget(Film film, int before) {
-		synchronized (Film.class) {
-			synchronized (film) {
-				if (film.readers > 0 || film.asked != before)
-					return;
-				Log.i(TAG, "the player asked " + film.asked + " times, the server was asked " + film.requests + " times; all but the first took it " + film.answersMs + " ms");
-				if (last == film)
-					last = null;
-				film.blocks.clear();
-				for (Source source : new ArrayList<>(film.sources))
-					source.close();
-			}
+	/** Nothing is kept of a film that nobody reads: at once if there is another, else after a while without a request. */
+	private synchronized void leave() {
+		if (readers > 0)
+			return;
+		if (last != this) {
+			forget();
+			return;
 		}
+		final int before = asked;
+		later.schedule(new Runnable() {
+			@Override
+			public void run() {
+				synchronized (Film.class) {
+					synchronized (Film.this) {
+						if (readers > 0 || asked != before || last != Film.this)
+							return;
+						last = null;
+						forget();
+					}
+				}
+			}
+		}, KEPT_MS, TimeUnit.MILLISECONDS);
+	}
+
+	private void forget() {
+		Log.i(TAG, "the player asked " + asked + " times, the server was asked " + requests + " times; all but the first took it " + answersMs + " ms");
+		blocks.clear();
+		for (Source source : new ArrayList<>(sources))
+			source.close();
 	}
 }

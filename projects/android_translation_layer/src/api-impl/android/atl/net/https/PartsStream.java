@@ -9,10 +9,12 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.util.ArrayDeque;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -68,8 +70,8 @@ final class PartsStream extends InputStream {
 	private InputStream in;                  // of the only connection; null while the parts are read
 	private long inEnd;                      // where the parts begin
 	private long position;                   // in the file
-	private boolean closed;
-	private final ArrayDeque<Part> parts = new ArrayDeque<>();
+	private volatile boolean closed;
+	private final Deque<Part> parts = new ConcurrentLinkedDeque<>();
 	private final ArrayDeque<byte[]> spare = new ArrayDeque<>();   // of parts that were read
 	private long planned;                    // where the next part begins
 
@@ -107,6 +109,13 @@ final class PartsStream extends InputStream {
 	/** Whether it still loads when nobody reads it. */
 	boolean goesOn() {
 		return !parts.isEmpty();
+	}
+
+	/** From any thread: what is read or waited for now fails, and it is not the server's fault. Its reader still has to close it. */
+	void stop() {
+		closed = true;
+		for (Part part : parts)
+			part.cancel();
 	}
 
 	private PartsStream(HttpsURLConnection connection, URL url, Map<String, String> headers, InputStream in, long start, long end) {
@@ -241,7 +250,7 @@ final class PartsStream extends InputStream {
 				throw new InterruptedIOException();
 			}
 			if (filled <= at)
-				throw failure;
+				throw failure != null ? failure : new IOException("closed");
 			return filled - at;
 		}
 	}
@@ -259,6 +268,8 @@ final class PartsStream extends InputStream {
 			Part part = new Part(planned, bytes);
 			planned += bytes.length;
 			parts.add(part);
+			if (closed)                      // stop() may not have seen it
+				part.cancel();
 			threads.execute(part);
 		}
 	}
@@ -353,7 +364,7 @@ final class PartsStream extends InputStream {
 			return in != null ? readOne(to, offset, count) : readParts(to, offset, count);
 		} catch (IOException e) {
 			boolean stopped = e instanceof InterruptedIOException && !(e instanceof SocketTimeoutException);   // OkHttp takes the thread's mark away
-			if (inEnd == end || stopped || Thread.currentThread().isInterrupted())
+			if (closed || inEnd == end || stopped || Thread.currentThread().isInterrupted())
 				throw e;
 			goOnWithOne(e);
 			return readOne(to, offset, count);

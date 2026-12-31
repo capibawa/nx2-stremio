@@ -13,6 +13,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
@@ -37,9 +38,16 @@ public final class FilmServer implements Runnable {
 
 	private final ServerSocket socket;
 	private final String secret;                     // other programs could ask, too
-	private String address;                          // of the film
-	private int number;                              // of the film
+	private int number;                              // of the last film
 	private int told;                                // to the log
+
+	/* Where the films are, by the folder that each has here. The one before can still play when the next is made. */
+	private final Map<String, String> addresses = new LinkedHashMap<String, String>() {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+			return size() > 8;
+		}
+	};
 
 	private FilmServer() throws IOException {
 		socket = new ServerSocket(0, 8, InetAddress.getByAddress(new byte[]{127, 0, 0, 1}));
@@ -73,12 +81,14 @@ public final class FilmServer implements Runnable {
 	}
 
 	private synchronized String serve(String address, String path) {
-		if (!address.equals(this.address)) {
-			this.address = address;
-			number++;
-		}
+		if (!address.equals(addresses.get(folder(number))))
+			addresses.put(folder(++number), address);
 		/* players go by the end of the name */
-		return "http://127.0.0.1:" + socket.getLocalPort() + "/" + secret + "/" + number + "/" + path.substring(path.lastIndexOf('/') + 1);
+		return "http://127.0.0.1:" + socket.getLocalPort() + folder(number) + path.substring(path.lastIndexOf('/') + 1);
+	}
+
+	private String folder(int number) {
+		return "/" + secret + "/" + number + "/";
 	}
 
 	@Override
@@ -131,7 +141,7 @@ public final class FilmServer implements Runnable {
 			}
 			String address;
 			synchronized (this) {
-				address = request.length == 3 && request[1].startsWith("/" + secret + "/" + number + "/") ? this.address : null;
+				address = request.length == 3 ? addresses.get(request[1].substring(0, request[1].lastIndexOf('/') + 1)) : null;
 			}
 			if (address == null || !"GET".equals(request[0])) {
 				say(out, "HTTP/1.1 404 Not Found", "Content-Length: 0");
